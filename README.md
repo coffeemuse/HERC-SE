@@ -127,7 +127,7 @@ setup creates five default user IDs, each with the user role of the same name:
 |---|---|---|---|
 | OPERATOR | PASSWORD | Operator | Messages, Activate, Deactivate, Reset Normal/Clear, Load, Mount Media, integrated consoles, view activation profiles |
 | ADVANCED | PASSWORD | Advanced Operator | Operator tasks, plus Start/Stop All, PSW Restart, Interrupt, CP Start/Stop, Object Locking Settings |
-| SYSPROG | PASSWORD | System Programmer | Advanced Operator tasks, plus Customize/Delete Activation Profiles, Media Library, Store Status, Alter/Display, Hercules commands, OSA Advanced Facilities and OSA/SF, Grouping, SE API token |
+| SYSPROG | PASSWORD | System Programmer | Advanced Operator tasks, plus Customize/Delete Activation Profiles, Media Library, Store Status, Alter/Display, Hercules commands, OSA Advanced Facilities (with OSA/SF), Grouping, SE API token |
 | ACSADMIN | PASSWORD | Access Administrator | User Profiles, Add/Remove Object Definition, Grouping, SE API token. It cannot operate the hardware. |
 | SERVICE | SERVMODE | Service Representative | Hardware tasks as the system programmer, except customizing profiles and Grouping; Add Object Definition |
 
@@ -163,33 +163,56 @@ Programmer to operate the hardware.
   device group is an OSE channel (non-QDIO), e.g. `0E20.2 LCS -n /dev/net/tun
   192.168.201.2`. **Add Device** on a profile's I/O page writes either. The host
   needs `/dev/net/tun` and the right to create tap interfaces.
-  * **OSA Advanced Facilities** (System Programmer, Service; CHPID Operations, or
-    the Advanced Facilities button in a channel path's Details). It lists the OSA
-    channels of the selection, and works on one that is online. Its choices:
+  * **OSA Advanced Facilities** (System Programmer, Service; Operational
+    Customization or CHPID Operations, or the Advanced Facilities button in a
+    channel path's Details). The windows follow *Open Systems Adapter/Support
+    Facility on the Hardware Management Console* (SC14-7580) and the
+    OSA-Express Implementation Guide (SG24-5948); see
+    [docs/REFERENCES.md](docs/REFERENCES.md). Channels that are not online are
+    reported first; then "Select a channel ID and click OK" lists the others.
+    The Advanced Facilities window has:
     * View code level.
-    * Card trace/log/dump facilities: Hercules `qeth`/`ctc debug`, with the trace
-      records in Hardware Messages.
-    * Card specific advanced facilities: query port status, view port parameters,
-      display or alter the MAC address, and display or alter OAT entries.
+    * Card trace/log/dump facilities: Display or alter trace mask (Hercules
+      `qeth`/`ctc debug`, records in Hardware Messages) and Read trace buffer,
+      which collects the records in a file on the SE. Read log buffer and Read
+      MIB buffer are greyed out.
+    * Card specific advanced facilities: Query port status, View port
+      parameters, Display or alter MAC address, Enable or disable ports (detaches
+      or re-attaches the card's devices), Run port diagnostics (on a disabled
+      port), Display OAT entries and, for an OSE channel, Set card mode and the
+      OSA/SF functions below. Debug utilities is greyed out.
+    * Reset to defaults: removes the MAC address, card mode and OAT set here.
 
     The MAC address is kept in the device statement and used from the next
-    activation, or after Configure Channel Path Off and On. Enabling or disabling
-    ports, setting the card mode and OSA-ICC are not emulated, and are shown
-    greyed out.
-  * **OSA/SF** customizes the OSA Address Table of an OSE channel. It has three
-    notebook pages:
-    * OAT Entries: IP entries take an even/odd device pair each, with an optional
-      home IP address and PRI/SEC default router; SNA entries take one device each.
-    * MAC Addresses: HWADD per port.
-    * Routes: ROUTE per port.
+    activation, or after Configure Channel Path Off and On.
+  * **OSA/SF** is part of the card specific facilities of an OSE channel, as on
+    the HMC; it configures the OSA Address Table (OAT):
+    * Panel configuration options: Edit OAT entries (one row per unit address;
+      Select Action edits a row as a TCP/IP entry, which takes an even/odd pair,
+      default entry indicator and up to eight home IP addresses, or as an SNA
+      entry), Edit SNA timers, Validate panel values and Display validate panel
+      errors.
+    * Manual configuration options: import, export, create, edit and validate
+      the configuration source file in the manual's format (`<OSE>`,
+      `<OSE_PORTn>`, `<OAT_TABLE>`, `<CSS_IID>`, `<OATENTRY>`). Validation puts its
+      messages in the file before the statements they are about; codes 1-999 are
+      warnings and 1000 and up errors, with the manual's numbers and texts.
+      `HERCULES_ROUTE= <net> <mask>` in a port section adds a route for Hercules'
+      host interface.
+    * Activate configuration loads the last validated configuration: it writes
+      `<data>/oat/<image>-<chpid>.oat`, points the LCS statement's `-o` option at
+      it and restarts the card. Display activate configuration errors shows what
+      Hercules reported. Every device of the channel must be in exactly one entry
+      (code 3990): Hercules does not start the card otherwise.
 
-    Every device of the channel must be in exactly one entry: Hercules sizes the
-    card's device group from the table and does not start the card otherwise.
-    **Save** writes the table to `<data>/oat/<image>-<chpid>.oat` and points the
-    LCS statement's `-o` option at it. The table is used from the next activation,
-    or straight away with **Save and Activate**, which configures the channel path
-    off and on. An OSD channel builds its OAT as the operating system registers
-    addresses, so OSA/SF shows those addresses and does not change them.
+    An OSD channel builds its OAT as the operating system registers addresses,
+    so Display OAT entries shows those (QDIO CONTROL and QDIO DATA) and they
+    cannot be edited.
+
+    | | |
+    |---|---|
+    | ![Card specific advanced facilities](screenshots/27-osa-advanced-facilities.png) | ![Edit OAT entry (as TCP/IP)](screenshots/28-osa-sf.png) |
+    | ![Source file with validation messages](screenshots/29-osa-sf-source-file.png) | |
 * **Change Management > System Information** (everyone): the CPC's machine type,
   model and serial number, the Hercules build that emulates it, the host machine
   (processor, cores, memory, load, data disk) and each image's CPs, storage,

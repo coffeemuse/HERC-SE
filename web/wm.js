@@ -95,9 +95,15 @@ const WM = (() => {
 
   function close(win) {
     if (win.opts.onClose && win.opts.onClose(win) === false) return;
+    const wasActive = win.el.classList.contains("active");
     win.el.remove();
     if (win.icon) win.icon.remove();
     windows.delete(win);
+    // as on OS/2, the window below the closed one becomes the active window
+    if (wasActive) {
+      const next = [...windows].filter((w) => !w.icon).sort((a, b) => (Number(b.el.style.zIndex) || 0) - (Number(a.el.style.zIndex) || 0))[0];
+      if (next) focus(next);
+    }
     changed();
   }
 

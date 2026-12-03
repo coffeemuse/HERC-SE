@@ -58,7 +58,6 @@ TASK_ROLES = {
     "chpid_pd": _ALL,                       # Channel Problem Determination (view)
     "system_info": _ALL,                    # System Information
     "osa_facilities": _SYS,                 # OSA Advanced Facilities
-    "osa_sf": _SYS,                         # OSA/SF (OAT customization)
     "media_library": _SYS,                  # Access Removable Media: upload, create, delete
     "mount_media": _OPS,                    # mount and unload media on an image's devices
     "add_object": {_AC, _SV}, "change_object": {_AC, _SV}, "remove_object": {_AC},
@@ -80,6 +79,8 @@ ACTION_TASK = {
     "mount": "mount_media",
     "configure_chpid": "configure_chpid",
     "osa_trace": "osa_facilities", "osa_mac": "osa_facilities",
+    "osa_read_trace": "osa_facilities", "osa_port": "osa_facilities", "osa_diag": "osa_facilities",
+    "osa_mode": "osa_facilities", "osa_activate": "osa_facilities", "osa_reset": "osa_facilities",
 }
 
 # An HMC talking to an SE with the SE's API token ("machine") has already

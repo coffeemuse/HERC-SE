@@ -23,8 +23,8 @@ from . import __version__
 from .common import ACTION_TASK, Console, ConfigFile
 from .console import TelnetConsole, console_devices
 from .hercules import HERCULES_BIN, HerculesImage, build_config
-from .media import (MediaLibrary, chpid_type, device_class, option, parse_devlist, profile_devices, OPTION_RE,
-                    OSA_TYPES, lcs_options, set_lcs_option, mac_error, parse_oat, check_oat, format_oat)
+from .media import MediaLibrary, chpid_type, device_class, option, parse_devlist, profile_devices, OPTION_RE
+from .osa import OsaFacilities
 
 NAME_RE = re.compile(r"^[A-Z0-9][A-Z0-9_]{0,7}$")
 CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
@@ -63,6 +63,7 @@ class SupportElement:
         for name in self.config.data.get("images", {}):
             self._make_image(name)
         self.media = MediaLibrary(self)
+        self.osa = OsaFacilities(self)
 
     @property
     def cpc(self) -> dict:
@@ -159,9 +160,7 @@ class SupportElement:
         r.add_post("/api/cpcs/{cpc}/images/{image}/actions/{action}", self.action)
         r.add_get("/api/cpcs/{cpc}/images/{image}/devices", self.devices)
         r.add_get("/api/cpcs/{cpc}/sysinfo", self.sysinfo)
-        r.add_get("/api/cpcs/{cpc}/images/{image}/osa/{chpid}", self.osa)
-        r.add_get("/api/cpcs/{cpc}/images/{image}/osa/{chpid}/oat", self.get_oat)
-        r.add_put("/api/cpcs/{cpc}/images/{image}/osa/{chpid}/oat", self.put_oat)
+        self.osa.routes(r)
         r.add_get("/api/cpcs/{cpc}/images/{image}/profile", self.get_profile)
         r.add_put("/api/cpcs/{cpc}/images/{image}/profile", self.put_profile)
         r.add_delete("/api/cpcs/{cpc}/images/{image}/profile", self.delete_profile)
@@ -237,6 +236,7 @@ class SupportElement:
             img.mounted = {}
             img.offline_chpids = set()
             img.osa_debug = set()
+            img.osa_disabled = set()
             await img.activate(prof)
             ld = profile.get("load", {})
             if profile.get("auto_load") and ld.get("address"):
@@ -293,42 +293,11 @@ class SupportElement:
             await img._hw("SE0020I", f"Channel path {chpid} configured {'on' if online else 'off'} ({len(devs)} device(s))")
             self.console.log_event(user, f"Configured channel path {chpid} of {self.cpc['name']}.{img.name} {'on' if online else 'off'}")
             await self._emit({"type": "inventory"})
-        elif action in ("osa_trace", "osa_mac"):
-            chpid, devs = self._osa(img, profile, body)
-            if action == "osa_trace":
-                on = bool(body.get("on"))
-                live = parse_devlist(await img.query(f"devlist {devs[0]['devnum']}"))
-                if not live or "Uninitialized" in live[0]["info"]:
-                    return web.json_response({"error": f"The OSA card on channel path {chpid} did not start: its device statement or "
-                                                       "OAT was not accepted by Hercules. See the Hardware Messages."}, status=409)
-                cmd = "ctc" if devs[0]["type"].upper() == "LCS" else "qeth"
-                await img.command(f"{cmd} debug {'on' if on else 'off'} {devs[0]['devnum']}")
-                (img.osa_debug.add if on else img.osa_debug.discard)(chpid)
-                self.console.log_event(user, f"OSA {chpid} of {self.cpc['name']}.{img.name}: card trace {'on' if on else 'off'}")
-            else:
-                # Alter MAC address: kept in the device statement, used from the
-                # next activation or Configure Channel Path Off/On.
-                mac = str(body.get("hwaddr", "")).strip().upper().replace("-", ":")
-                if mac and mac_error(mac):
-                    return web.json_response({"error": mac_error(mac)}, status=400)
-                lcs = devs[0]["type"].upper() == "LCS"
-                lines = profile["devices"]
-                for i, line in enumerate(lines):
-                    parts = line.split()
-                    if devs[0]["devnum"] in [x["devnum"] for x in profile_devices([line])]:
-                        if lcs:
-                            parts = parts[:2] + set_lcs_option(parts[2:], "mac", mac)
-                        else:
-                            low = [p.lower() for p in parts]
-                            if "hwaddr" in low:
-                                j = low.index("hwaddr")
-                                del parts[j:j + 2]
-                            if mac:
-                                parts += ["hwaddr", mac]
-                        lines[i] = " ".join(parts)
-                        break
-                self.config.save()
-                self.console.log_event(user, f"OSA {chpid} of {self.cpc['name']}.{img.name}: MAC address set to {mac or 'the default'}")
+        elif action.startswith("osa_"):
+            r = await self.osa.action(user, img, profile, action, body)
+            if isinstance(r, web.Response):
+                return r
+            result.update(r)
         elif action == "load":
             ld = {
                 "address": clean(body.get("address", ""), "Load address"),
@@ -426,7 +395,7 @@ class SupportElement:
             d["media"] = os.path.basename(d["file"]) if d["file"].startswith(self.media.dir + os.sep) else ""
         return web.json_response({"live": live, "devices": sorted(devs, key=lambda d: d["devnum"])})
 
-    async def _configure(self, img, chpid, devs, online):
+    async def _configure(self, img, chpid, devs, online, track=True):
         """Configure a channel path's devices off (detach) or on (attach from
         the profile, with any media mounted since)."""
         for d in devs:
@@ -439,154 +408,13 @@ class SupportElement:
             elif parse_devlist(await img.query(f"devlist {d['devnum']}")):
                 # detaching one device of a group can take its partners with it
                 await img.command(f"detach {d['devnum']}")
+        if not track:
+            return
+        img.osa_disabled.discard(chpid)
         if online:
             img.offline_chpids.discard(chpid)
         else:
             img.offline_chpids.add(chpid)
-
-    def _osa(self, img, profile, body, online=True):
-        """The OSA channel path a request names, and its devices: QETH (OSD,
-        QDIO) or LCS (OSE, non-QDIO)."""
-        chpid = str(body.get("chpid", "")).upper().zfill(2)
-        devs = [d for d in profile_devices(profile.get("devices", []))
-                if d["chpid"] == chpid and d["type"].upper() in OSA_TYPES]
-        if not devs:
-            raise web.HTTPBadRequest(text=json.dumps({"error": f"Channel path {chpid} is not an OSA channel"}), content_type="application/json")
-        if online and (not img.running or chpid in img.offline_chpids):
-            raise web.HTTPConflict(text=json.dumps({"error": f"OSA advanced facilities can be used only on OSA channels that are online. Channel path {chpid} is not online."}),
-                                   content_type="application/json")
-        return chpid, devs
-
-    async def osa(self, request):
-        """OSA Advanced Facilities: an OSA channel's card, port and address
-        table, from its device statement and Hercules' QETH device."""
-        self.console.require(request, "osa_facilities")
-        img = self.image(request)
-        profile = self.config.data["images"][img.name]
-        chpid, devs = self._osa(img, profile, {"chpid": request.match_info["chpid"]})
-        args = devs[0]["args"]
-        first = devs[0]["devnum"]
-        live = parse_devlist(await img.query(f"devlist {first}"))
-        lcs = devs[0]["type"].upper() == "LCS"
-        if lcs:
-            o = lcs_options(args)
-            oat = [{"type": "Entry", "address": " ".join(x for x in (e["devnum"], e["mode"], f"port {e['port']}", e["type"], e["ip"]) if x)}
-                   for e in self._read_oat(img, chpid, devs)["entries"]]
-            params = {"iface": o.get("if") or "(automatic)", "hwaddr": o.get("mac") or "(the interface's own)",
-                      "ipaddr": o.get("ip", ""), "netmask": "", "mtu": "1500", "oat": o.get("oat", "")}
-        else:
-            oat = []
-            for line in await img.query(f"qeth addr {first}"):
-                m = re.search(r"registered (MAC|IP) address (\S+)", line)
-                if m:
-                    oat.append({"type": m.group(1), "address": m.group(2)})
-            params = {"iface": option(args, "iface") or option(args, "ifname") or "(automatic)",
-                      "hwaddr": option(args, "hwaddr") or "(generated by Hercules)",
-                      "ipaddr": option(args, "ipaddr"), "netmask": option(args, "netmask"),
-                      "mtu": option(args, "mtu") or "1500"}
-        params["statement"] = " ".join([devs[0]["devnum"], devs[0]["type"], *args])
-        if not hasattr(self, "_hercules_version"):
-            await self._load_hercules_version()
-        return web.json_response({
-            "chpid": chpid, "type": "OSE" if lcs else "OSD", "devices": [d["devnum"] for d in devs],
-            "port": {"id": 0, "type": "Ethernet", "se_control": False,
-                     "state": "Not started: Hercules did not accept the card's definition (see Hardware Messages)"
-                     if not live or "Uninitialized" in live[0]["info"] else "Enabled",
-                     "hercules": live[0]["info"] if live else ""},
-            "params": params,
-            "trace": chpid in img.osa_debug,
-            "oat": oat,
-            "code_level": self._hercules_version[:2]})
-
-    def _oat_path(self, img, chpid, devs):
-        """The OAT file an LCS statement names if it lies in the console's
-        own OAT directory, else where OSA/SF would write one."""
-        d = os.path.join(self.data_dir, "oat")
-        named = lcs_options(devs[0]["args"]).get("oat", "")
-        if named and os.path.dirname(os.path.abspath(named)) == d:
-            return named
-        return os.path.join(d, f"{img.name}-{chpid}.oat")
-
-    def _read_oat(self, img, chpid, devs):
-        named = lcs_options(devs[0]["args"]).get("oat", "")
-        for path in (named, self._oat_path(img, chpid, devs)):
-            if path and os.path.isfile(path):
-                try:
-                    with open(path, encoding="utf-8", errors="replace") as f:
-                        oat = parse_oat(f.read())
-                    oat["file"] = path
-                    return oat
-                except OSError:
-                    pass
-        # no OAT file: Hercules builds a single IP entry from the statement
-        o = lcs_options(devs[0]["args"])
-        return {"entries": [{"devnum": devs[0]["devnum"], "mode": o.get("mode", "IP").upper(), "port": 0,
-                             "type": "NO" if o.get("mode", "IP").upper() == "IP" else "", "ip": o.get("ip", "")}],
-                "hwadd": [], "routes": [], "errors": [], "file": ""}
-
-    async def get_oat(self, request):
-        """OSA/SF: the OSA Address Table of an OSA channel.  For OSE (LCS) it
-        is the customized table; for OSD (QDIO) it is built by the operating
-        system as it registers addresses, so it can be displayed only."""
-        self.console.require(request, "osa_facilities")
-        img = self.image(request)
-        profile = self.config.data["images"][img.name]
-        chpid, devs = self._osa(img, profile, {"chpid": request.match_info["chpid"]}, online=False)
-        online = img.running and chpid not in img.offline_chpids
-        if devs[0]["type"].upper() != "LCS":
-            regs = []
-            if online:
-                for line in await img.query(f"qeth addr {devs[0]['devnum']}"):
-                    m = re.search(r"registered (MAC|IP) address (\S+)", line)
-                    if m:
-                        regs.append({"type": m.group(1), "address": m.group(2)})
-            return web.json_response({"chpid": chpid, "type": "OSD", "editable": False, "online": online,
-                                      "devices": [d["devnum"] for d in devs], "registered": regs})
-        oat = self._read_oat(img, chpid, devs)
-        return web.json_response({"chpid": chpid, "type": "OSE", "editable": True, "online": online,
-                                  "devices": [d["devnum"] for d in devs], **oat})
-
-    async def put_oat(self, request):
-        """OSA/SF: save an OSE channel's OAT; with "activate", configure the
-        channel path off and on so the card loads it now."""
-        user = self.console.require(request, "osa_facilities")
-        img = self.image(request)
-        profile = self.config.data["images"][img.name]
-        chpid, devs = self._osa(img, profile, {"chpid": request.match_info["chpid"]}, online=False)
-        if devs[0]["type"].upper() != "LCS":
-            return web.json_response({"error": f"Channel path {chpid} is an OSD (QDIO) channel. Its OAT is built by the "
-                                               "operating system as it registers addresses, and cannot be customized."}, status=409)
-        try:
-            body = await request.json()
-        except ValueError:
-            body = {}
-        oat, err = check_oat(body, [d["devnum"] for d in devs])
-        if err:
-            return web.json_response({"error": err}, status=400)
-        path = self._oat_path(img, chpid, devs)
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        tmp = path + ".part"
-        with open(tmp, "w", encoding="utf-8") as f:
-            f.write(format_oat(oat, f"{self.cpc['name']}.{img.name} channel path {chpid}"))
-        os.replace(tmp, path)
-        # point the LCS statement at the file
-        for i, line in enumerate(profile["devices"]):
-            if devs[0]["devnum"] in [x["devnum"] for x in profile_devices([line])]:
-                parts = line.split()
-                profile["devices"][i] = " ".join(parts[:2] + set_lcs_option(parts[2:], "oat", path))
-                break
-        self.config.save()
-        self.console.log_event(user, f"OSA/SF: saved the OAT of channel path {chpid} of {self.cpc['name']}.{img.name} "
-                                     f"({len(oat['entries'])} entries)")
-        activated = False
-        if body.get("activate") and img.running and chpid not in img.offline_chpids:
-            devs = self._osa(img, profile, {"chpid": chpid}, online=False)[1]
-            await self._configure(img, chpid, devs, False)
-            await self._configure(img, chpid, devs, True)
-            await img._hw("SE0021I", f"OSA/SF: OAT of channel path {chpid} activated ({len(oat['entries'])} entries)")
-            self.console.log_event(user, f"OSA/SF: activated the OAT of channel path {chpid} of {self.cpc['name']}.{img.name}")
-            activated = True
-        return web.json_response({"ok": True, "file": path, "activated": activated})
 
     async def _load_hercules_version(self):
         try:

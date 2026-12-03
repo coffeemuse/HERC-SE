@@ -874,9 +874,9 @@ const TASK_LISTS = {
   se: {
     daily: { name: "Daily", tasks: [...MSG, "activate", "reset_normal", "deactivate", "start_all", "stop_all", "details"] },
     recovery: { name: "CPC Recovery", tasks: [...MSG, "start_all", "stop_all", "reset_normal", "reset_clear", "load", "mount", "psw_restart", "interrupt"] },
-    custom: { name: "CPC Operational Customization", tasks: [...MSG, "profiles", "new_profile"] },
+    custom: { name: "CPC Operational Customization", tasks: [...MSG, "profiles", "new_profile", "osa_facilities"] },
     config: { name: "CPC Configuration", tasks: [...MSG, "details", "media_library"] },
-    chpid: { name: "CHPID Operations", tasks: [...MSG, "configure_chpid", "chpid_pd", "osa_facilities", "osa_sf", "details"] },
+    chpid: { name: "CHPID Operations", tasks: [...MSG, "configure_chpid", "chpid_pd", "osa_facilities", "details"] },
     change: { name: "Change Management", tasks: [...MSG, "system_info"] },
     toolbox: { name: "CP Toolbox", tasks: [...MSG, "start_cp", "stop_cp", "display", "store_status", "psw_restart", "interrupt", "hercules"] },
     monitor: { name: "Monitor", tasks: [...MSG, "activity"] },
@@ -884,8 +884,8 @@ const TASK_LISTS = {
   hmc: {
     daily: { name: "Daily", tasks: [...MSG, "activate", "reset_normal", "deactivate", "start_all", "stop_all", "grouping", "details"] },
     recovery: { name: "Recovery", tasks: [...MSG, "console3270", "consoleAscii", "load", "mount", "psw_restart", "reset_clear", "reset_normal", "single_object", "start_all", "stop_all", "interrupt"] },
-    custom: { name: "Operational Customization", tasks: [...MSG, "profiles", "new_profile", "media_library"] },
-    chpid: { name: "CHPID Operations", tasks: [...MSG, "configure_chpid", "chpid_pd", "osa_facilities", "osa_sf", "details"] },
+    custom: { name: "Operational Customization", tasks: [...MSG, "profiles", "new_profile", "media_library", "osa_facilities"] },
+    chpid: { name: "CHPID Operations", tasks: [...MSG, "configure_chpid", "chpid_pd", "osa_facilities", "details"] },
     change: { name: "Change Management", tasks: [...MSG, "system_info"] },
     objdef: { name: "Object Definition", tasks: [...MSG, "add_object", "remove_object"] },
     monitor: { name: "Monitor", tasks: [...MSG, "activity"] },
@@ -902,8 +902,7 @@ const TASKS = {
   load: { label: "Load", icon: ICONS.load, target: "image", help: "IPL from a device number or a .ins file" },
   configure_chpid: { label: "Configure Channel Path On/Off", icon: ICONS.chpidOnOff, target: "chpid", help: "Configure the selected channel paths on or off. Off detaches their devices from the image; the operating system is told, as for a real channel path." },
   chpid_pd: { label: "Channel Problem Determination", icon: ICONS.chpidPd, target: "chpid", help: "The devices on the selected channel paths: status, what is mounted and the I/O count" },
-  osa_facilities: { label: "OSA Advanced Facilities", icon: ICONS.osa, target: ["chpid", "image", "cpc"], help: "Facilities of an OSA channel (Hercules QETH or LCS): code level, card trace, port status and parameters, MAC address and OAT entries" },
-  osa_sf: { label: "OSA/SF", icon: ICONS.osaSf, target: ["chpid", "image", "cpc"], help: "OSA Support Facility: customize the OSA Address Table (OAT) of an OSE channel (Hercules LCS), or display the addresses registered on an OSD channel" },
+  osa_facilities: { label: "OSA Advanced Facilities", icon: ICONS.osa, target: ["chpid", "image", "cpc"], help: "Advanced facilities of an OSA channel (Hercules QETH or LCS): code level, card trace, port status and parameters, MAC address, and, for an OSE channel, OSA/SF configuration of the OSA Address Table (OAT)" },
   system_info: { label: "System Information", icon: ICONS.sysinfo, target: ["cpc", "image"], help: "The CPC's machine type, model and serial number, the Hercules build, the host machine's processors and storage, and each image's resources" },
   mount: { label: "Mount Media", icon: ICONS.mount, target: "image", help: "Mount a tape, DASD or card file from the media library on a device of an active image, or unload a tape" },
   media_library: { label: "Media Library", icon: ICONS.media, target: ["cpc", "image"], help: "Upload, create, download and delete the tape, DASD and card image files kept on the CPC's Support Element" },
@@ -977,7 +976,7 @@ async function runTask(id, sel = selected()) {
   ({ single_object: singleObject, add_object: addObject, remove_object: objectDefs, hwmsg: openHwMessages, osmsg: openOsMessages,
      console3270: (s) => openConsoles(s, "3270"), consoleAscii: (s) => openConsoles(s, "ascii"), grouping: groupingTask,
      load: openLoad, details: openDetails, mount: mountMedia, media_library: mediaLibrary,
-     configure_chpid: configureChpids, osa_facilities: (s) => osaFacilities(s), osa_sf: (s) => osaFacilities(s, osaSf), chpid_pd: (s) => s.forEach((o) => chpidDetails(o, true)), system_info: systemInfo, activity: openActivity,
+     configure_chpid: configureChpids, osa_facilities: (s) => osaFacilities(s), chpid_pd: (s) => s.forEach((o) => chpidDetails(o, true)), system_info: systemInfo, activity: openActivity,
      profiles: openProfiles, new_profile: newProfile, display: openDisplay, hercules: openHercules })[id](sel);
 }
 
@@ -1371,7 +1370,7 @@ function chpidDetails(o, devicesFirst) {
     width: 720, height: 440, icon: devicesFirst ? ICONS.chpidPd : ICONS.details, onClose: () => S.listeners.delete(listener),
     content: (c) => c.append(nb.el, h("div", { class: "buttons right" },
       ...(OSA_TYPES.includes(chpidRecord(o)?.type) && can("osa_facilities")
-        ? [h("button", { onclick: () => osaFacilities([o]) }, "Advanced Facilities..."), h("button", { onclick: () => osaSf(o) }, "OSA/SF...")] : []),
+        ? [h("button", { onclick: () => osaFacilities([o]) }, "Advanced Facilities...")] : []),
       h("button", { class: "default", onclick: () => win.close() }, "OK"))),
   });
   S.listeners.add(listener);
@@ -1419,9 +1418,11 @@ function configureChpids(sel) {
 }
 
 // ------------------------------------------------- OSA Advanced Facilities
-// OSA channels are Hercules QETH devices (OSD: QDIO) and LCS devices (OSE:
-// non-QDIO).  The first window lists the OSA channels of the selection; the
-// facilities work on one channel that is online.
+// After "OSA/SF on the Hardware Management Console" (SC14-7580-02, HMC 2.13.0)
+// and the OSA-Express Implementation Guide (SG24-5948, appendix C).  OSA
+// channels are Hercules QETH devices (OSD) and LCS devices (OSE).  OSA/SF is
+// part of the task: Card specific advanced facilities has the panel and manual
+// configuration of an OSE channel, Activate configuration and Display OAT entries.
 const OSA_TYPES = ["OSD", "OSE"];
 function chpidRecord(o) {
   const cpc = S.cpcs.find((c) => c.id === o.cpc.id);
@@ -1438,225 +1439,607 @@ function osaChannels(sel) {
   return out.map((o) => ({ o, c: chpidRecord(o) })).filter((x) => x.c && OSA_TYPES.includes(x.c.type));
 }
 const osaPath = (o, rest = "") => imgPath(o.cpc.id, o.image.name, `osa/${o.chpid}${rest}`);
+const osaAction = (o, action, body = {}) => api("POST", imgPath(o.cpc.id, o.image.name, "actions/" + action), { chpid: o.chpid, ...body });
+const osaTitle = (name, o) => `${name} - ${o.cpc.name}`;
+const osaChan = (o) => (S.cpcs.find((c) => c.id === o.cpc.id)?.images.length > 1 ? `${o.chpid} (${o.image.name})` : o.chpid);
+function saveText(name, text, type = "text/plain") {
+  const a = h("a", { href: URL.createObjectURL(new Blob([text], { type })), download: name });
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+const osaFail = (title) => (e) => showError(e.message, title);
 
-function osaFacilities(sel, then = osaAdvanced) {
+// The task: the OSA channels of the selected CPCs, images or channel paths.
+// Channels that are not available are listed first, as on the HMC.
+async function osaFacilities(sel) {
   const chans = osaChannels(sel);
-  const title = then === osaSf ? "OSA/SF" : "OSA Advanced Facilities";
-  if (!chans.length) return showError("The selected objects have no OSA channel paths. An OSA channel is a QETH device (channel type OSD) " +
-    "or an LCS device (channel type OSE) in the image's activation profile.", title);
-  const online = (x) => x.c.status === "Operating";
-  const onlyOne = chans.length === 1 && (online(chans[0]) || then === osaSf);
-  if (onlyOne) return then(chans[0].o);
-  let cur = Math.max(0, chans.findIndex(online));
-  const body = h("tbody");
-  const fill = () => body.replaceChildren(...chans.map((x, i) => h("tr", {
-    class: (i === cur ? "sel " : "") + (online(x) ? "" : "disabled"),
-    onclick: () => { cur = i; fill(); }, ondblclick: () => { cur = i; ok(); } },
-    h("td", {}, "0." + x.o.chpid), h("td", {}, `${x.o.cpc.name}.${x.o.image.name}`), h("td", {}, x.c.type),
-    h("td", {}, online(x) ? "Online" : x.c.status === "Stopped" ? "Unavailable (configured off)" : "Unavailable (image not active)"))));
+  const cpcName = chans[0]?.o.cpc.name || sel[0]?.cpc?.name || "";
+  const title = osaTitle("OSA Advanced Facilities", { cpc: { name: cpcName } });
+  if (!chans.length) return showError("The selected objects have no OSA channels. An OSA channel is a QETH device group (channel type OSD) " +
+    "or an LCS device group (channel type OSE) in an image's activation profile.", "OSA Advanced Facilities");
+  const ok = chans.filter((x) => x.c.status === "Operating");
+  const off = chans.filter((x) => x.c.status !== "Operating");
+  if (off.length) await messageBox(title, "The following channels are not available:\n\n" +
+    off.map((x) => `${osaChan(x.o)}  ${x.c.type}  ${x.c.status === "Stopped" ? "configured off" : "image not active"}`).join("\n") +
+    "\n\nOSA advanced facilities can be used only on channels that are online.", [["OK"]], { width: 480, height: 200 + off.length * 16 });
+  if (!ok.length) return;
+  if (ok.length === 1 && sel.length === 1 && sel[0].kind === "chpid") return osaMain(ok[0].o);
+  const name = "osach-" + Math.random().toString(36).slice(2);
+  const radios = ok.map((x, i) => h("input", { type: "radio", name, checked: i === 0 }));
   const win = WM.create({
-    title, width: 600, height: 360, icon: ICONS.osa,
-    content: (c) => c.append(
-      h("p", {}, then === osaSf ? "Select the OSA channel whose OSA Address Table (OAT) you want to customize, then click OK."
-        : "Select an OSA channel, then click OK. Advanced facilities can be used only on OSA channels that are online; unavailable channels are listed in grey."),
+    title, width: 420, height: 200 + ok.length * 24, icon: ICONS.osa, noMin: true,
+    content: (c) => c.append(h("p", {}, 'Select a channel ID and click "OK".'),
       h("div", { class: "listbox sunken" }, h("table", { class: "details" },
-        h("thead", {}, h("tr", {}, ...["Channel ID", "Image", "Channel type", "State"].map((t) => h("th", {}, t)))), body)),
-      h("div", { class: "buttons right" }, h("button", { class: "default", onclick: ok }, "OK"), h("button", { onclick: () => win.close() }, "Cancel"))),
+        h("thead", {}, h("tr", {}, h("th", {}, "Select"), h("th", {}, "Channel ID"), h("th", {}, "Channel Type"))),
+        h("tbody", {}, ...ok.map((x, i) => h("tr", { ondblclick: () => { radios[i].checked = true; go(); } },
+          h("td", {}, radios[i]), h("td", {}, osaChan(x.o)), h("td", {}, x.c.type)))))),
+      h("div", { style: { flex: 1 } }),
+      h("div", { class: "buttons" }, h("button", { class: "default", onclick: go }, "OK"), h("button", { onclick: () => win.close() }, "Cancel"))),
   });
-  fill();
-  function ok() {
-    const x = chans[cur];
-    if (!online(x) && then !== osaSf) return showError(`OSA advanced facilities can be used only on OSA channels that are online. Channel path 0.${x.o.chpid} is ${x.c.status === "Stopped" ? "configured off" : "not active"}.`, title);
-    win.close(); then(x.o);
-  }
+  function go() { const i = radios.findIndex((r) => r.checked); win.close(); osaMain(ok[i].o); }
 }
 
-// A list of radio-button choices with OK / Cancel, as the facilities panels.
-function choiceWindow(title, intro, choices, icon = ICONS.osa) {
-  const name = "ch-" + Math.random().toString(36).slice(2);
-  const radios = choices.map((c, i) => h("input", { type: "radio", name, disabled: !!c.disabled, checked: i === choices.findIndex((x) => !x.disabled) }));
+// "Select a function and click OK": a header, radio choices, OK / Cancel.
+// Choices that Hercules cannot emulate are shown, greyed out.
+function functionWindow(title, header, choices, { keep = false, intro = 'Select a function and click "OK".', legend = "" } = {}) {
+  const name = "fn-" + Math.random().toString(36).slice(2);
+  const first = choices.findIndex((x) => !x.disabled);
+  const radios = choices.map((c, i) => h("input", { type: "radio", name, disabled: !!c.disabled, checked: i === first }));
+  const list = choices.map((c, i) => h("label", { class: c.disabled ? "disabled" : "", style: { display: "block", margin: "3px 0" },
+    title: c.disabled ? c.disabled : "", ondblclick: () => !c.disabled && ok() }, radios[i], " " + c.label));
   const win = WM.create({
-    title, width: 560, height: 120 + choices.length * 30, icon, noMin: true,
-    content: (cnt) => cnt.append(h("p", {}, intro),
-      h("fieldset", {}, ...choices.map((c, i) => h("label", { class: c.disabled ? "disabled" : "", style: { display: "block", margin: "4px 0" },
-        title: c.note || "", ondblclick: () => !c.disabled && ok() }, radios[i], " " + c.label + (c.note ? `  (${c.note})` : "")))),
+    title, width: 520, height: 170 + header.length * 20 + choices.length * 24, icon: ICONS.osa, noMin: true,
+    content: (cnt) => cnt.append(kv(header), h("p", { style: { margin: "6px 0 2px" } }, intro),
+      legend ? h("fieldset", {}, h("legend", {}, legend), ...list) : h("div", {}, ...list),
       h("div", { style: { flex: 1 } }),
-      h("div", { class: "buttons right" }, h("button", { class: "default", onclick: ok }, "OK"), h("button", { onclick: () => win.close() }, "Cancel"))),
+      h("div", { class: "buttons" }, h("button", { class: "default", onclick: ok }, "OK"), h("button", { onclick: () => win.close() }, "Cancel"))),
   });
-  function ok() { const i = radios.findIndex((r) => r.checked); if (i >= 0) { win.close(); choices[i].run(); } }
+  function ok() { const i = radios.findIndex((r) => r.checked); if (i < 0) return; if (!keep) win.close(); choices[i].run(); }
   return win;
 }
+const NOT_EMULATED = "Not emulated by Hercules";
 
-function osaAdvanced(o) {
-  choiceWindow(`Advanced Facilities - ${o.cpc.name}.${o.image.name} CHPID 0.${o.chpid}`,
-    "Select one of the following, then click OK.", [
-      { label: "View code level", run: () => osaCodeLevel(o) },
-      { label: "Card trace/log/dump facilities...", run: () => osaTrace(o) },
-      { label: "Card specific advanced facilities...", run: () => osaCardSpecific(o) },
-      { label: "OSA/SF: customize the OSA Address Table (OAT)...", run: () => osaSf(o) },
-    ]);
-}
-
-async function osaInfo(o, title) {
+async function osaCard(o, title) {
   try { return await api("GET", osaPath(o)); } catch (e) { showError(e.message, title); return null; }
 }
 
-function infoWindow(title, el, width = 560, height = 340) {
-  const win = WM.create({ title, width, height, icon: ICONS.osa,
-    content: (c) => c.append(el, h("div", { style: { flex: 1 } }), h("div", { class: "buttons right" }, h("button", { class: "default", onclick: () => win.close() }, "OK"))) });
+// The standard channel Advanced Facilities window (SC14-7580 figure 2).
+async function osaMain(o) {
+  const title = osaTitle("Advanced Facilities", o);
+  const r = await osaCard(o, title); if (!r) return;
+  functionWindow(title, [["Channel ID:", osaChan(o)], ["Channel type:", r.type], ["Card description:", r.description]], [
+    { label: "View code level", run: () => osaCodeLevel(o, r) },
+    { label: "Card trace/log/dump facilities...", run: () => osaTraceFacilities(o, r) },
+    { label: "Card specific advanced facilities...", run: () => osaCardSpecific(o, r) },
+    { label: "Reset to defaults...", run: () => osaReset(o, r) },
+  ], { keep: true });
+}
+
+function okWindow(title, el, width = 520, height = 300, extra = []) {
+  const win = WM.create({ title, width, height, icon: ICONS.osa, noMin: true,
+    content: (c) => c.append(el, h("div", { style: { flex: 1 } }),
+      h("div", { class: "buttons" }, h("button", { class: "default", onclick: () => win.close() }, "OK"), ...extra)) });
   return win;
 }
 
-async function osaCodeLevel(o) {
-  const r = await osaInfo(o, "View Code Level"); if (!r) return;
-  infoWindow(`View Code Level - CHPID 0.${o.chpid}`, h("div", {},
-    kv([["Channel path", "0." + r.chpid], ["Channel type", r.type], ["Devices", r.devices.join(" ")],
-      ["Card", r.type === "OSD" ? "Hercules QETH (OSA-Express, QDIO)" : "Hercules LCS (OSA-Express, non-QDIO)"]]),
+function osaCodeLevel(o, r) {
+  okWindow(osaTitle("View Code Level", o), h("div", {},
+    kv([["Channel ID:", osaChan(o)], ["Channel type:", r.type], ["Card description:", r.description], ["Code level:", r.code_level[0] || "-"]]),
     h("pre", { class: "mono sunken", style: { background: "#fff", padding: "6px", userSelect: "text", whiteSpace: "pre-wrap" } }, r.code_level.join("\n"))));
 }
 
-async function osaTrace(o) {
-  const r = await osaInfo(o, "Card Trace/Log/Dump Facilities"); if (!r) return;
-  choiceWindow(`Card Trace/Log/Dump Facilities - CHPID 0.${o.chpid}`,
-    `The card trace is currently ${r.trace ? "on" : "off"}. Trace records (Hercules ${r.type === "OSD" ? "QETH" : "CTC/LCS"} debug output) appear in the image's Hardware Messages.`, [
-      { label: "Enable card trace", disabled: r.trace, run: () => setTrace(true) },
-      { label: "Disable card trace", disabled: !r.trace, run: () => setTrace(false) },
-      { label: "Dump card", disabled: true, note: "not emulated" },
-    ]);
-  function setTrace(on) {
-    api("POST", imgPath(o.cpc.id, o.image.name, "actions/osa_trace"), { chpid: o.chpid, on })
-      .then(() => messageBox("Card Trace/Log/Dump Facilities", `The card trace for channel path 0.${o.chpid} is now ${on ? "on" : "off"}.`, [["OK"]]))
-      .catch((e) => showError(e.message, "Card Trace/Log/Dump Facilities"));
+async function osaReset(o, r) {
+  if (!(await messageBox(osaTitle("Reset to Defaults", o),
+    `Reset channel ${osaChan(o)} to its default settings?\n\nThis removes the customized settings of the card: ` +
+    (r.type === "OSE" ? "the OSA address table (OAT) configured with OSA/SF, " : "") +
+    "the MAC address set with Display or alter MAC address, and the card mode. An online card is restarted.",
+    [["Yes", true], ["No", false]], { width: 500, height: 250 }))) return;
+  osaAction(o, "osa_reset").then(() => messageBox(osaTitle("Reset to Defaults", o), `Channel ${osaChan(o)} was reset to its default settings.`, [["OK"]]))
+    .catch(osaFail("Reset to Defaults"));
+}
+
+// Card Trace/Log/Dump Facilities (SG24-5948 figure C-5).
+function osaTraceFacilities(o, r) {
+  const title = osaTitle("Card Trace/Log/Dump Facilities", o);
+  functionWindow(title, [["Channel ID:", osaChan(o)], ["Channel type:", r.type], ["Card description:", r.description]], [
+    { label: "Display or alter trace mask...", run: () => osaTraceMask(o) },
+    { label: "Read trace buffer", run: () => osaReadTrace(o) },
+    { label: "Read log buffer", disabled: NOT_EMULATED },
+    { label: "Read MIB buffer", disabled: NOT_EMULATED },
+  ], { keep: true });
+}
+
+async function osaTraceMask(o) {
+  const title = osaTitle("Display or Alter Trace Mask", o);
+  const r = await osaCard(o, title); if (!r) return;
+  const name = "tm-" + Math.random().toString(36).slice(2);
+  const on = h("input", { type: "radio", name, checked: r.trace }), off = h("input", { type: "radio", name, checked: !r.trace });
+  const win = WM.create({
+    title, width: 500, height: 280, icon: ICONS.osa, noMin: true,
+    content: (c) => c.append(kv([["Channel ID:", osaChan(o)], ["Channel type:", r.type], ["Current trace mask:", r.trace ? "All (Hercules device trace on)" : "None (trace off)"]]),
+      h("fieldset", {}, h("legend", {}, "Trace mask"), h("label", { style: { display: "block" } }, on, " All: trace every frame and command (Hercules debug on)"),
+        h("label", { style: { display: "block" } }, off, " None: trace off")),
+      h("p", { class: "hint" }, "Trace records go to the image's Hardware Messages; Read trace buffer collects them in a file."),
+      h("div", { style: { flex: 1 } }),
+      h("div", { class: "buttons" }, h("button", { class: "default", onclick: apply }, "Apply"), h("button", { onclick: () => win.close() }, "Cancel"))),
+  });
+  function apply() {
+    osaAction(o, "osa_trace", { on: on.checked }).then(() => { win.close(); messageBox(title, `The trace mask of channel ${osaChan(o)} is set.`, [["OK"]]); })
+      .catch(osaFail(title));
   }
 }
 
-function osaCardSpecific(o) {
-  choiceWindow(`Card Specific Advanced Facilities - CHPID 0.${o.chpid}`, "Select one of the following, then click OK.", [
-    { label: "Query port status", run: () => osaPort(o) },
-    { label: "View port parameters", run: () => osaParams(o) },
-    { label: "Display or alter MAC address", run: () => osaMac(o) },
-    { label: "Display or alter OAT entries (OSA/SF)", run: () => osaSf(o) },
-    { label: "Enable or disable ports", disabled: true, note: "not emulated: the port is always enabled" },
-    { label: "Set card mode", disabled: true, note: "not emulated: Ethernet" },
-  ]);
+async function osaReadTrace(o) {
+  const title = osaTitle("Read Trace Buffer", o);
+  if (!(await messageBox(title, `Read the trace buffer of channel ${osaChan(o)}?\n\nThe trace data is written to a file on the Support Element.`,
+    [["Yes", true], ["No", false]], { width: 460, height: 210 }))) return;
+  osaAction(o, "osa_read_trace").then(async (r) => {
+    const b = await messageBox(title, `Command completed.\n\n${r.records} trace records were written to ${r.file} on the Support Element.`,
+      [["OK", false], ["Save to this computer", true]], { width: 500, height: 220 });
+    if (b) saveText(r.file, r.text);
+  }).catch(osaFail(title));
 }
 
-async function osaPort(o) {
-  const r = await osaInfo(o, "Query Port Status"); if (!r) return;
-  infoWindow(`Query Port Status - CHPID 0.${o.chpid}`, kv([["Port", String(r.port.id)], ["Port type", r.port.type],
-    ["Port state", r.port.state], ["SE control mode", r.port.se_control ? "Yes" : "No"], ["Hercules", r.port.hercules || "-"]]));
+// Advanced Facilities card-specific window (SC14-7580 figures 3 and 4).
+function osaCardSpecific(o, r) {
+  const ose = r.type === "OSE";
+  functionWindow(osaTitle("Advanced Facilities", o), [["Channel ID:", osaChan(o)], ["LAN port type:", r.lan_port_type]], [
+    { label: "Query port status...", run: () => osaPortStatus(o) },
+    { label: "View port parameters...", run: () => osaPortParams(o) },
+    { label: "Display or alter MAC address...", run: () => osaMac(o) },
+    { label: "Enable or disable ports...", run: () => osaEnablePorts(o) },
+    { label: "Run port diagnostics", run: () => osaDiagnostics(o) },
+    ...(ose ? [
+      { label: "Set card mode...", run: () => osaCardMode(o) },
+      { label: "Panel configuration options...", run: () => osaPanelOptions(o, r) },
+      { label: "Manual configuration options...", run: () => osaManualOptions(o, r) },
+      { label: "Activate configuration", run: () => osaActivate(o) },
+      { label: "Display activate configuration errors...", run: () => osaActivateErrors(o) },
+    ] : []),
+    { label: "Debug utilities...", disabled: NOT_EMULATED },
+    { label: "Display OAT entries...", run: () => osaDisplayOat(o) },
+  ], { keep: true });
 }
 
-async function osaParams(o) {
-  const r = await osaInfo(o, "View Port Parameters"); if (!r) return;
-  const p = r.params;
-  infoWindow(`View Port Parameters - CHPID 0.${o.chpid}`, kv([["Host interface", p.iface], ["MAC address", p.hwaddr],
-    ["IP address", p.ipaddr || "-"], ["Netmask", p.netmask || "-"], ["MTU", p.mtu],
-    ...(r.type === "OSE" ? [["OAT file", p.oat || "(none: one IP entry from the statement)"]] : []),
-    ["Device statement", p.statement]]), 620, 340);
+async function osaPortStatus(o) {
+  const title = osaTitle("Query Port Status", o);
+  const r = await osaCard(o, title); if (!r) return;
+  const p = r.port;
+  const table = (cols, row) => h("table", { class: "details" }, h("thead", {}, h("tr", {}, ...cols.map((c) => h("th", {}, c)))),
+    h("tbody", {}, h("tr", {}, ...row.map((v) => h("td", {}, String(v))))));
+  okWindow(title, h("div", {}, kv([["Channel ID:", osaChan(o)], ["LAN port type:", r.lan_port_type]]),
+    table(["Port ID", "Type", "Port State", "Disabled", "External Disable", "Port Host Program Disabled"], [p.id, p.type, p.state, p.disabled, p.external_disable, p.host_disabled]),
+    table(["Port ID", "SE Control Mode", "Port Configuration Change", "Port Failure", "Link Threshold Exceeded", "Link Monitor Definition Error Code"],
+      [p.id, p.se_control, p.config_change, p.failure, p.link_threshold, p.link_monitor_error])), 760, 280);
+}
+
+async function osaPortParams(o) {
+  const title = osaTitle("View Port Parameters", o);
+  const r = await osaCard(o, title); if (!r) return;
+  const p = r.params, n = (v) => (v == null ? "Not available" : String(v));
+  okWindow(title, h("div", { style: { overflow: "auto" } }, kv([["Channel path:", osaChan(o)], ["LAN port type:", r.lan_port_type],
+    ["Local MAC address:", p.local_mac], ["Universal MAC address:", p.universal_mac], ["Configured speed, mode:", p.configured_mode],
+    ["Active speed, mode:", p.active_mode], ["TCP port name:", p.tcp_port_name], ["Exclusive owner ID:", p.owner_id],
+    ["Exclusive owner MAC address:", p.owner_mac], ["Total packets transmitted:", n(p.tx_packets)], ["Total packets received:", n(p.rx_packets)],
+    ["Total octets transmitted:", n(p.tx_octets)], ["Total octets received:", n(p.rx_octets)],
+    ["Host interface:", p.iface || "-"], ["Device statement:", p.statement]])), 600, 440);
 }
 
 async function osaMac(o) {
-  const r = await osaInfo(o, "Display or Alter MAC Address"); if (!r) return;
-  const mac = h("input", { type: "text", value: /^[0-9A-F:]{17}$/i.test(r.params.hwaddr) ? r.params.hwaddr : "", style: { width: "14em" }, placeholder: "02:00:00:00:00:01" });
+  const title = osaTitle("Display or Alter MAC Address", o);
+  const r = await osaCard(o, title); if (!r) return;
+  const mac = h("input", { type: "text", value: r.mac_override, style: { width: "14em" }, placeholder: "02:00:00:00:00:01" });
   const err = h("div", { class: "error" });
   const win = WM.create({
-    title: `Display or Alter MAC Address - CHPID 0.${o.chpid}`, width: 540, height: 280, icon: ICONS.osa, noMin: true,
-    content: (c) => c.append(kv([["Current MAC address", r.params.hwaddr]]),
-      h("div", { class: "form" }, ...field("New MAC address", mac, "locally administered (first byte 02, 06, 0A...); empty for the default")),
-      h("p", { class: "hint" }, "The new address is kept in the image's activation profile and is used from the next activation, or after you configure the channel path off and on."),
+    title, width: 560, height: 330, icon: ICONS.osa, noMin: true,
+    content: (c) => c.append(kv([["Channel ID:", osaChan(o)], ["LAN port type:", r.lan_port_type], ["Port number:", "0"],
+      ["Local MAC address:", r.params.local_mac], ["Universal MAC address:", r.params.universal_mac]]),
+      h("div", { class: "form" }, ...field("New local MAC address", mac, "locally administered (first byte 02, 06, 0A, ...); empty: the universal address")),
+      h("p", { class: "hint" }, "The address is kept in the image's activation profile. It is used from the next activation of the image, or after Configure Channel Path Off and On."),
       err, h("div", { style: { flex: 1 } }),
-      h("div", { class: "buttons right" }, h("button", { class: "default", onclick: save }, "Save"), h("button", { onclick: () => win.close() }, "Cancel"))),
+      h("div", { class: "buttons" }, h("button", { class: "default", onclick: apply }, "Apply"), h("button", { onclick: () => win.close() }, "Cancel"))),
   });
-  async function save() {
-    try {
-      await api("POST", imgPath(o.cpc.id, o.image.name, "actions/osa_mac"), { chpid: o.chpid, hwaddr: mac.value.trim() });
-      win.close();
-      messageBox("Display or Alter MAC Address", `The MAC address of channel path 0.${o.chpid} is set to ${mac.value.trim() || "the default"}. ` +
-        "It takes effect at the next activation, or after Configure Channel Path Off and On.", [["OK"]], { width: 480, height: 200 });
-    } catch (e) { err.textContent = e.message; }
+  function apply() {
+    osaAction(o, "osa_mac", { hwaddr: mac.value.trim() }).then(() => { win.close();
+      messageBox(title, `The MAC address of channel ${osaChan(o)} is set to ${mac.value.trim() || "the universal address"}.`, [["OK"]]); })
+      .catch((e) => { err.textContent = e.message; });
   }
 }
 
-// An editable table: columns [{key, label, options?, width?}], rows mutated in place.
-function editTable(cols, rows, blank) {
-  const body = h("tbody");
-  let cur = 0;
-  const cell = (r, c) => {
-    const el = c.options
-      ? h("select", {}, ...c.options.map((v) => h("option", { value: v, selected: String(r[c.key]) === String(v) }, v)))
-      : h("input", { type: "text", value: r[c.key] ?? "", style: { width: c.width || "100%" } });
-    el.addEventListener("change", () => { r[c.key] = c.options && typeof c.options[0] === "number" ? Number(el.value) : el.value.trim(); if (c.onchange) { c.onchange(r); fill(); } });
-    return el;
-  };
-  const fill = () => body.replaceChildren(...rows.map((r, i) => h("tr", { class: i === cur ? "sel" : "", onmousedown: () => { cur = i; [...body.children].forEach((tr, j) => tr.classList.toggle("sel", j === i)); } },
-    ...cols.map((c) => h("td", {}, (c.when && !c.when(r)) ? "" : cell(r, c))))));
-  fill();
-  return {
-    el: h("div", {}, h("div", { class: "listbox sunken", style: { minHeight: "120px" } }, h("table", { class: "details" },
-      h("thead", {}, h("tr", {}, ...cols.map((c) => h("th", {}, c.label)))), body)),
-      h("div", { class: "buttons" },
-        h("button", { onclick: () => { rows.push(blank()); cur = rows.length - 1; fill(); } }, "Add"),
-        h("button", { onclick: () => { if (rows.length) { rows.splice(cur, 1); cur = Math.max(0, cur - 1); fill(); } } }, "Delete"))),
-    fill,
-  };
-}
-
-// OSA/SF: the OSA Address Table.  OSE (LCS) channels have a customized OAT
-// that Hercules reads from a file when the card starts; OSD (QDIO) channels
-// build theirs as the operating system registers addresses.
-async function osaSf(o) {
-  const title = `OSA/SF - ${o.cpc.name}.${o.image.name} CHPID 0.${o.chpid}`;
-  let r;
-  try { r = await api("GET", osaPath(o, "/oat")); } catch (e) { return showError(e.message, "OSA/SF"); }
-  if (!r.editable) {
-    const rows = r.registered.map((x) => h("tr", {}, h("td", {}, x.type === "MAC" ? "MAC" : "IP"), h("td", { class: "mono" }, x.address)));
-    return infoWindow(title, h("div", {},
-      h("p", {}, "This is an OSD (QDIO) channel. Its OAT is built by the operating system as it registers addresses, so it can be displayed but not customized."),
-      h("div", { class: "listbox sunken" }, h("table", { class: "details" }, h("thead", {}, h("tr", {}, h("th", {}, "Entry"), h("th", {}, "Registered address"))),
-        h("tbody", {}, ...(rows.length ? rows : [h("tr", {}, h("td", { colspan: 2 }, r.online ? "No addresses are registered." : "The channel is not online."))]))))), 560, 360);
-  }
-  const devs = r.devices;
-  const entries = r.entries.map((e) => ({ ...e })), hwadd = r.hwadd.map((x) => ({ ...x })), routes = r.routes.map((x) => ({ ...x }));
-  const ports = [0, 1, 2, 3];
-  const ent = editTable([
-    { key: "devnum", label: "Device", options: devs },
-    { key: "mode", label: "Mode", options: ["IP", "SNA"], onchange: (x) => { if (x.mode === "SNA") { x.type = ""; x.ip = ""; } else x.type = x.type || "NO"; } },
-    { key: "port", label: "Port", options: ports },
-    { key: "type", label: "Router", options: ["NO", "PRI", "SEC"], when: (x) => x.mode === "IP" },
-    { key: "ip", label: "Home IP address", when: (x) => x.mode === "IP" },
-  ], entries, () => ({ devnum: devs.find((d) => !entries.some((e) => e.devnum === d)) || devs[0], mode: "IP", port: 0, type: "NO", ip: "" }));
-  const hw = editTable([{ key: "port", label: "Port", options: ports }, { key: "mac", label: "MAC address" }], hwadd, () => ({ port: 0, mac: "02:00:00:00:00:01" }));
-  const rt = editTable([{ key: "port", label: "Port", options: ports }, { key: "net", label: "Network" }, { key: "mask", label: "Mask" }], routes,
-    () => ({ port: 0, net: "", mask: "255.255.255.0" }));
-  const err = h("div", { class: "error" }, (r.errors || []).join("\n"));
-  const nb = notebook([
-    { title: "OAT Entries", tab: "OAT Entries", el: h("div", {}, h("p", { class: "hint" },
-      "An IP entry uses an even/odd device pair: its own device reads and the other device of the pair writes. Router PRI or SEC makes it the primary or secondary default router. An SNA entry uses one device. Every device of the channel must be in exactly one entry: Hercules starts the card only when they all match."), ent.el) },
-    { title: "MAC Addresses", tab: "MAC Addresses", el: h("div", {}, h("p", { class: "hint" }, "A locally administered MAC address for a port (HWADD). Without one, the port uses its interface's own address."), hw.el) },
-    { title: "Routes", tab: "Routes", el: h("div", {}, h("p", { class: "hint" }, "Networks routed to a port's interface on the host (ROUTE)."), rt.el) },
-  ]);
+// Enable Disable Port (SG24-5948 figure C-10).
+async function osaEnablePorts(o) {
+  const title = osaTitle("Enable Disable Port", o);
+  const r = await osaCard(o, title); if (!r) return;
+  const n1 = "ps-" + Math.random().toString(36).slice(2), n2 = n1 + "c";
+  const en = h("input", { type: "radio", name: n1, checked: r.port.disabled !== "Yes" }), dis = h("input", { type: "radio", name: n1, checked: r.port.disabled === "Yes" });
+  const con = h("input", { type: "radio", name: n2, checked: r.port.se_control === "Yes" }), coff = h("input", { type: "radio", name: n2, checked: r.port.se_control !== "Yes" });
   const win = WM.create({
-    title, width: 720, height: 560, icon: ICONS.osa,
-    content: (c) => c.append(
-      kv([["Channel type", "OSE (non-QDIO, Hercules LCS)"], ["Devices", devs.join(" ")], ["OAT file", r.file || "(none yet: Hercules builds one IP entry from the device statement)"]]),
-      nb.el, err,
-      h("div", { class: "buttons right" },
+    title, width: 540, height: 340, icon: ICONS.osa, noMin: true,
+    content: (c) => c.append(kv([["Channel ID:", osaChan(o)], ["LAN port type:", r.lan_port_type]]),
+      h("p", {}, h("b", {}, "Attention: "), "Make sure the port is not being used by other partitions before it is disabled."),
+      h("div", { class: "form" }, ...field("Port number", h("select", {}, h("option", {}, "0")))),
+      h("fieldset", {}, h("legend", {}, "Port status command"), h("label", {}, en, " Enable port  "), h("label", {}, dis, " Disable port")),
+      h("fieldset", {}, h("legend", {}, "Support element control mode command"), h("label", {}, con, " Set control on  "), h("label", {}, coff, " Set control off")),
+      h("div", { style: { flex: 1 } }),
+      h("div", { class: "buttons" }, h("button", { class: "default", onclick: go }, "OK"), h("button", { onclick: () => win.close() }, "Cancel"))),
+  });
+  function go() {
+    osaAction(o, "osa_port", { enable: en.checked, se_control: con.checked }).then(() => { win.close();
+      messageBox(title, `Port 0 of channel ${osaChan(o)} is ${en.checked ? "enabled" : "disabled"}.` +
+        (dis.checked ? " The card's devices are detached from the image until the port is enabled." : ""), [["OK"]], { width: 460, height: 200 }); })
+      .catch(osaFail(title));
+  }
+}
+
+function osaDiagnostics(o) {
+  const title = osaTitle("Run Port Diagnostics", o);
+  osaAction(o, "osa_diag").then((r) => messageBox(title, r.passed ? `Port diagnostics for channel ${osaChan(o)} completed successfully.`
+    : `Port diagnostics for channel ${osaChan(o)} found problems:\n\n${r.problems.join("\n")}`, [["OK"]], { width: 480, height: 220, error: !r.passed }))
+    .catch(osaFail(title));
+}
+
+async function osaCardMode(o) {
+  const title = osaTitle("Set Card Mode or Speed", o);
+  const r = await osaCard(o, title); if (!r) return;
+  const sel = h("select", {}, ...r.card_modes.map((m) => h("option", { selected: m === r.card_mode }, m)));
+  const win = WM.create({
+    title, width: 500, height: 260, icon: ICONS.osa, noMin: true,
+    content: (c) => c.append(kv([["Channel ID:", osaChan(o)], ["LAN port type:", r.lan_port_type], ["Port number:", "0"]]),
+      h("div", { class: "form" }, ...field("Speed/Mode", sel)),
+      h("p", { class: "hint" }, "These settings override auto-negotiation. Hercules' host interface has no line speed, so the setting is kept and shown, and does not change the card."),
+      h("div", { style: { flex: 1 } }),
+      h("div", { class: "buttons" }, h("button", { class: "default", onclick: apply }, "Apply"), h("button", { onclick: () => win.close() }, "Cancel"))),
+  });
+  function apply() { osaAction(o, "osa_mode", { mode: sel.value }).then(() => win.close()).catch(osaFail(title)); }
+}
+
+// ------------------------------------------------------------- OSA/SF
+async function osaConfig(o, title) {
+  try { return await api("GET", osaPath(o, "/config")); } catch (e) { showError(e.message, title); return null; }
+}
+
+// Panel Configuration Options (SC14-7580 figure 5).
+function osaPanelOptions(o, r) {
+  const title = osaTitle("Panel Configuration Options", o);
+  const win = functionWindow(title, [["Channel ID:", osaChan(o)], ["LAN port type:", r.lan_port_type]], [
+    { label: "Edit OAT entries", run: () => osaEditOat(o) },
+    { label: "Edit SNA timers", run: () => osaSnaTimers(o) },
+    { label: "Validate panel values", run: () => osaValidatePanel(o) },
+    { label: "Display validate panel errors", run: () => osaPanelErrors(o) },
+  ], { keep: true, intro: "", legend: "Configuration file options" });
+  win.client.append(h("p", { class: "hint" }, "Note: After the panel values have been validated, you must use the Activate Configuration function on the Advanced Facilities panel to make them active, or your present changes will be lost."));
+}
+
+const ROUTER_LABEL = { PRIMARY: "PRI", SECONDARY: "SEC", NONE: "None" };
+
+// Edit OAT Entries (SC14-7580 figure 6): one row per unit address of the
+// channel, entries of other images below; Select Action edits a row.
+async function osaEditOat(o) {
+  const title = osaTitle("Edit OAT Entries", o);
+  const cfg = await osaConfig(o, title); if (!cfg) return;
+  let entries = cfg.panel.entries.map((e) => ({ ...e, ips: [...(e.ips || [])] }));
+  const iid = parseInt(cfg.iid, 16);
+  const body = h("tbody"), name = "oat-" + Math.random().toString(36).slice(2);
+  let rows = [], cur = 0;
+  const devOf = (ua) => cfg.units.find((u) => u.ua === ua)?.device;
+  const ua2 = (ua) => (parseInt(ua, 16) + 1).toString(16).toUpperCase().padStart(2, "0");
+  function build() {
+    rows = [];
+    const covered = new Set();
+    for (const u of cfg.units) {
+      if (covered.has(u.ua)) continue;
+      const e = entries.find((x) => x.css === 0 && x.iid === iid && x.ua === u.ua);
+      if (e && e.type === "TCPIP") covered.add(ua2(u.ua));
+      rows.push({ ua: u.ua, css: 0, iid, e });
+    }
+    for (const e of entries) if (!(e.css === 0 && e.iid === iid && cfg.units.some((u) => u.ua === e.ua))) rows.push({ ua: e.ua, css: e.css, iid: e.iid, e });
+    cur = Math.min(cur, rows.length - 1);
+    body.replaceChildren(...rows.map((r, i) => {
+      const e = r.e, mine = r.css === 0 && r.iid === iid;
+      const uas = e?.type === "TCPIP" ? `${r.ua}, ${ua2(r.ua)}` : r.ua;
+      const devs = mine ? (e?.type === "TCPIP" ? [devOf(r.ua), devOf(ua2(r.ua)) || "----"] : [devOf(r.ua)]).join(", ") : "----";
+      const radio = h("input", { type: "radio", name, checked: i === cur, onchange: () => { cur = i; } });
+      return h("tr", { onclick: () => { cur = i; radio.checked = true; } },
+        h("td", {}, radio), h("td", {}, r.css.toString(16).toUpperCase().padStart(2, "0")), h("td", {}, r.iid.toString(16).toUpperCase().padStart(2, "0")),
+        h("td", {}, uas), h("td", {}, devs), h("td", {}, mine ? cfg.lpar : "UNKNOWN"), h("td", {}, e ? String(e.port) : ""),
+        h("td", {}, e ? (e.type === "TCPIP" ? "TCP/IP" : "SNA") : ""),
+        h("td", {}, !e ? "" : e.type === "SNA" ? "N/A" : !e.ips.length ? "NONE" : e.ips.length === 1 ? e.ips[0] : "MULTIPLE"),
+        h("td", {}, !e ? "" : e.type === "SNA" ? "N/A" : ROUTER_LABEL[e.router] || "None"));
+    }));
+  }
+  const action = h("select", {}, h("option", { value: "" }, "--- Select Action ---"),
+    ...["Edit as SNA Entry", "Edit as TCP/IP Entry", "Invalidate Entry", "Invalidate all Entries", "Export Data"].map((a) => h("option", {}, a)));
+  action.addEventListener("change", () => { const a = action.value; action.value = ""; doAction(a); });
+  const err = h("div", { class: "error" });
+  const win = WM.create({
+    title, width: 860, height: 470, icon: ICONS.osaSf,
+    content: (c) => c.append(kv([["Channel ID:", osaChan(o)], ["LAN port type:", "OSE"]]),
+      h("div", { class: "buttons" }, action),
+      h("div", { class: "listbox sunken", style: { flex: 1 } }, h("table", { class: "details" },
+        h("thead", {}, h("tr", {}, ...["Select", "CSS", "IID", "Unit Address", "Device Number", "LPAR Name", "Port Number", "Session Type", "IP Address", "Router Indicator"].map((t) => h("th", {}, t)))), body)),
+      err,
+      h("div", { class: "buttons" }, h("button", { class: "default", onclick: save }, "Save"), h("button", { onclick: () => win.close() }, "Cancel"))),
+  });
+  build();
+  function doAction(a) {
+    const r = rows[cur];
+    if (a === "Invalidate all Entries") { entries = []; build(); return; }
+    if (a === "Export Data") {
+      const lines = [["CSS", "IID", "Unit Address", "Device Number", "LPAR Name", "Port Number", "Session Type", "IP Address", "Router Indicator"].join(","),
+        ...[...body.children].map((tr) => [...tr.children].slice(1).map((td) => `"${td.textContent}"`).join(","))];
+      return saveText(`oat-${o.image.name}-${o.chpid}.csv`, lines.join("\n") + "\n", "text/csv");
+    }
+    if (!r) return;
+    if (a === "Invalidate Entry") { entries = entries.filter((e) => e !== r.e); build(); return; }
+    if (a === "Edit as SNA Entry" || a === "Edit as TCP/IP Entry") osaEditEntry(o, cfg, r, a === "Edit as SNA Entry" ? "SNA" : "TCPIP", (e) => {
+      entries = entries.filter((x) => x !== r.e && !(x.css === e.css && x.iid === e.iid && x.ua === e.ua));
+      entries.push(e); build();
+    });
+  }
+  async function save() {
+    try { await api("PUT", osaPath(o, "/config"), { entries }); win.close(); }
+    catch (e) { err.textContent = e.message; }
+  }
+}
+
+// Edit OAT Entry (as TCP/IP) and (as SNA) (SC14-7580 figures 7 and 8).
+function osaEditEntry(o, cfg, row, type, done) {
+  const e = row.e && row.e.type === type ? row.e : null;
+  const hex2 = (n) => n.toString(16).toUpperCase().padStart(2, "0");
+  const port = h("input", { type: "number", min: 0, max: 1, value: e ? e.port : 0, style: { width: "4em" } });
+  const css = h("select", {}, ...[0, 1, 2, 3].map((n) => h("option", { value: n, selected: n === row.css }, hex2(n))));
+  const iid = h("select", {}, ...[...Array(16).keys()].map((n) => h("option", { value: n, selected: n === row.iid }, hex2(n))));
+  const uas = [...new Set([...cfg.units.map((u) => u.ua), row.ua])].sort();
+  const ua = h("select", {}, ...uas.map((u) => h("option", { selected: u === row.ua }, u)));
+  const fields = [...field("Port Number", port), ...field("CSS", css), ...field("Image Number", iid), ...field("Unit Address", ua)];
+  let router, ips = [];
+  if (type === "TCPIP") {
+    const name = "rt-" + Math.random().toString(36).slice(2);
+    router = ["PRIMARY", "SECONDARY", "NONE"].map((v) => h("input", { type: "radio", name, value: v, checked: (e?.router || "NONE") === v }));
+    ips = [...Array(8).keys()].map((i) => h("input", { type: "text", value: e?.ips[i] || "", style: { width: "11em" } }));
+  }
+  const err = h("div", { class: "error" });
+  const win = WM.create({
+    title: osaTitle(type === "TCPIP" ? "Edit OAT Entry (as TCP/IP)" : "Edit OAT Entry (as SNA)", o), width: 520, height: type === "TCPIP" ? 520 : 300,
+    icon: ICONS.osaSf, noMin: true,
+    content: (c) => c.append(h("div", { class: "form" }, ...fields),
+      ...(type === "TCPIP" ? [
+        h("fieldset", {}, h("legend", {}, "Default entry indicator"),
+          ...["Primary", "Secondary", "Not primary or secondary"].map((l, i) => h("label", { style: { display: "block" } }, router[i], " " + l))),
+        h("fieldset", {}, h("legend", {}, "Home IP addresses"), h("div", { style: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: "4px" } }, ...ips),
+          h("p", { class: "hint" }, "Up to eight IPv4 addresses. Hercules uses the first.")),
+      ] : []),
+      err, h("div", { style: { flex: 1 } }),
+      h("div", { class: "buttons" }, h("button", { class: "default", onclick: ok }, "OK"), h("button", { onclick: () => win.close() }, "Cancel"))),
+  });
+  function ok() {
+    const p = Number(port.value);
+    if (![0, 1].includes(p)) { err.textContent = "The port number is 0 or 1."; return; }
+    if (type === "TCPIP" && parseInt(ua.value, 16) % 2) { err.textContent = "For a TCP/IP session the unit address must be even: it takes two unit addresses."; return; }
+    win.close();
+    done({ css: Number(css.value), iid: Number(iid.value), ua: ua.value, port: p, type,
+      router: type === "TCPIP" ? router.find((x) => x.checked).value : "",
+      ips: type === "TCPIP" ? ips.map((x) => x.value.trim()).filter(Boolean) : [] });
+  }
+}
+
+// Edit SNA Timers (SC14-7580 figure 9); the panel shows milliseconds.
+async function osaSnaTimers(o) {
+  const title = osaTitle("Edit SNA Timers", o);
+  const cfg = await osaConfig(o, title); if (!cfg) return;
+  const ports = JSON.parse(JSON.stringify(cfg.panel.ports || {}));
+  const d = cfg.timer_defaults, name = "sp-" + Math.random().toString(36).slice(2), name2 = name + "e";
+  const p0 = h("input", { type: "radio", name, checked: true }), p1 = h("input", { type: "radio", name });
+  const en = h("input", { type: "radio", name: name2 }), dis = h("input", { type: "radio", name: name2 });
+  const ms = (v) => h("input", { type: "number", value: v, style: { width: "8em" } });
+  const ina = ms(0), rsp = ms(0), ack = ms(0), n3 = h("input", { type: "number", min: 1, max: 4, style: { width: "5em" } }), tw = h("input", { type: "number", min: 1, max: 16, style: { width: "5em" } });
+  let port = "0";
+  const load = () => {
+    const t = { ...d, ...(ports[port] || {}) };
+    en.checked = t.inactivity !== 0; dis.checked = !en.checked;
+    ina.value = Math.round((t.inactivity || d.inactivity) * 1000); rsp.value = Math.round(t.response * 1000); ack.value = Math.round(t.ack * 1000);
+    n3.value = t.max_i_frame; tw.value = t.max_xmit_win;
+  };
+  const store = () => {
+    ports[port] = { inactivity: en.checked ? Number(ina.value) / 1000 : 0, response: Number(rsp.value) / 1000, ack: Number(ack.value) / 1000,
+      max_i_frame: Number(n3.value), max_xmit_win: Number(tw.value) };
+  };
+  p0.addEventListener("change", () => { store(); port = "0"; load(); });
+  p1.addEventListener("change", () => { store(); port = "1"; load(); });
+  const err = h("div", { class: "error" });
+  const win = WM.create({
+    title, width: 560, height: 440, icon: ICONS.osaSf, noMin: true,
+    content: (c) => c.append(kv([["Channel ID:", osaChan(o)]]),
+      h("fieldset", {}, h("legend", {}, "Port Number"), h("label", {}, p0, " 0  "), h("label", {}, p1, " 1")),
+      h("div", { class: "form" },
+        ...field("Inactivity Timer/Ti (ms)", h("span", {}, ina, " ", h("label", {}, en, " Enabled "), h("label", {}, dis, " Disabled")), ".24 - 90.0 seconds, in .12 second steps"),
+        ...field("Response Timer/T1 (ms)", rsp, ".20 - 51 seconds"), ...field("Acknowledgment Timer/T2 (ms)", ack, ".08 - 20.40 seconds"),
+        ...field("Maximum I Frames Before Transmit Window/N3", n3, "1 - 4"), ...field("Maximum Transmit Window/TW", tw, "1 - 16")),
+      h("p", { class: "hint" }, "Defaults: Inactivity Timer 90000 ms, Response Timer 10000 ms, Acknowledgment Timer 1040 ms. Hercules' LCS card keeps these values; it does not use them."),
+      err, h("div", { style: { flex: 1 } }),
+      h("div", { class: "buttons" }, h("button", { class: "default", onclick: ok }, "OK"), h("button", { onclick: () => win.close() }, "Cancel"))),
+  });
+  load();
+  async function ok() {
+    store();
+    try { await api("PUT", osaPath(o, "/config"), { ports }); win.close(); } catch (e) { err.textContent = e.message; }
+  }
+}
+
+// Errors and warnings (SC14-7580 chapter 4): codes 1-999 are warnings,
+// 1000 and up errors that must be corrected before activation.
+function osaMessages(title, msgs, intro) {
+  const rows = msgs.map((m) => h("tr", { class: m.severity === "E" ? "sev-E" : "sev-W" }, h("td", { class: "num" }, String(m.code)),
+    h("td", {}, m.severity === "E" ? "Error" : "Warning"), h("td", {}, m.where || ""), h("td", { style: { whiteSpace: "normal" } }, m.text)));
+  okWindow(title, h("div", { style: { display: "flex", flexDirection: "column", flex: 1, minHeight: 0 } }, h("p", {}, intro),
+    h("div", { class: "listbox sunken", style: { flex: 1 } }, h("table", { class: "details" },
+      h("thead", {}, h("tr", {}, ...["Code", "Type", "Where", "Text"].map((t) => h("th", {}, t)))),
+      h("tbody", {}, ...(rows.length ? rows : [h("tr", {}, h("td", { colspan: 4 }, "No errors or warnings."))]))))), 760, 380);
+}
+const summary = (msgs) => {
+  const e = msgs.filter((m) => m.severity === "E").length, w = msgs.length - e;
+  return `${e} error${e === 1 ? "" : "s"}, ${w} warning${w === 1 ? "" : "s"}`;
+};
+
+async function osaValidatePanel(o) {
+  const title = osaTitle("Validate Panel Values", o);
+  try {
+    const r = await api("PUT", osaPath(o, "/config"), { validate: true });
+    const b = await messageBox(title, r.ok ? `The panel values are valid (${summary(r.messages)}).\n\nUse Activate configuration on the Advanced Facilities window to make them active.`
+      : `The panel values are not valid (${summary(r.messages)}). Correct the errors and validate again.`,
+      r.messages.length ? [["OK", false], ["Display Errors", true]] : [["OK", false]], { width: 500, height: 220, error: !r.ok });
+    if (b) osaMessages(osaTitle("Display Validate Panel Errors", o), r.messages, "Errors and warnings from the last validation of the panel values:");
+  } catch (e) { showError(e.message, title); }
+}
+
+async function osaPanelErrors(o) {
+  const title = osaTitle("Display Validate Panel Errors", o);
+  const cfg = await osaConfig(o, title); if (!cfg) return;
+  if (!cfg.panel_messages) return messageBox(title, "The panel values have not been validated since they were last changed. Select Validate panel values.", [["OK"]], { width: 460, height: 200 });
+  osaMessages(title, cfg.panel_messages, "Errors and warnings from the last validation of the panel values:");
+}
+
+// Manual Configuration Options (SC14-7580 figure 10).  The source file is
+// imported from and exported to this computer (the HMC's USB port).
+function osaManualOptions(o, r) {
+  const title = osaTitle("Manual Configuration Options", o);
+  functionWindow(title, [["Channel ID:", osaChan(o)], ["LAN port type:", r.lan_port_type]], [
+    { label: "Import source file", run: () => osaImportSource(o) },
+    { label: "Export source file", run: () => api("GET", osaPath(o, "/source")).then((s) => saveText(s.file, s.text)).catch(osaFail(title)) },
+    { label: "Import source file by FTP", disabled: "Not available: use Import source file" },
+    { label: "Export source file by FTP", disabled: "Not available: use Export source file" },
+    { label: "Create new configuration file", run: () => osaNewSource(o) },
+    { label: "Edit source file", run: () => osaEditSource(o) },
+    { label: "Validate source file", run: () => osaValidateSource(o) },
+  ], { keep: true, intro: "", legend: "Configuration file options" });
+}
+
+function osaImportSource(o) {
+  const title = osaTitle("Import Source File", o);
+  const input = h("input", { type: "file", accept: ".txt,.cfg,text/plain" });
+  input.addEventListener("change", async () => {
+    const f = input.files[0]; if (!f) return;
+    if (f.size > 200000) return showError("The file is too large for an OSE configuration file.", title);
+    try {
+      await api("PUT", osaPath(o, "/source"), { text: await f.text() });
+      const b = await messageBox(title, `${f.name} was imported as the source file of channel ${osaChan(o)}. Validate it before activating it.`,
+        [["OK", false], ["Edit source file", true]], { width: 480, height: 200 });
+      if (b) osaEditSource(o);
+    } catch (e) { showError(e.message, title); }
+  });
+  input.click();
+}
+
+async function osaNewSource(o) {
+  const title = osaTitle("Create New Configuration File", o);
+  const cfg = await osaConfig(o, title); if (!cfg) return;
+  if (!(await messageBox(title, "Replace the source file with a sample configuration? Every line of the sample is a comment: uncomment and customize it, then validate and activate it.",
+    [["Yes", true], ["No", false]], { width: 480, height: 210 }))) return;
+  const u = cfg.units;
+  const sample = ["// Sample OSE configuration file for channel " + o.chpid + " of " + o.cpc.name + "." + o.image.name,
+    "// Remove the // in front of the lines you want, then Validate source file.",
+    "// <OSE>", "//   <OSE_PORT0>", "//     INACTIVITY_TIMER= 90.0", "//     RESPONSE_TIMER= 10.0", "//     ACK_TIMER= 1.04", "//     MAX_I_FRAME= 1", "//     MAX_XMIT_WIN= 8", "//   </OSE_PORT0>",
+    "// <OAT_TABLE>", "// <CSS_IID>", "// CSS= 00", `// IID= ${cfg.iid}`,
+    "//    <OATENTRY>", "//     RECORD_TYPE= TCPIP", "//     PORT_NUM= 0", `//     UNIT_ADDR= ${u[0]?.ua || "00"}`, "//     ROUTER_PARM= NONE", "//     IP_ADDRESS= 192.168.201.2", "//    </OATENTRY>",
+    ...(u[2] ? ["//    <OATENTRY>", "//     RECORD_TYPE= SNA", "//     PORT_NUM= 0", `//     UNIT_ADDR= ${u[2].ua}`, "//    </OATENTRY>"] : []),
+    "// </CSS_IID>", "// </OAT_TABLE>", "// </OSE>", ""].join("\n");
+  try { await api("PUT", osaPath(o, "/source"), { text: sample }); osaEditSource(o); } catch (e) { showError(e.message, title); }
+}
+
+async function osaEditSource(o) {
+  const title = osaTitle("Edit Configuration", o);
+  let s;
+  try { s = await api("GET", osaPath(o, "/source")); } catch (e) { return showError(e.message, title); }
+  const ta = h("textarea", { class: "mono", spellcheck: false, style: { flex: 1, width: "100%", resize: "none", whiteSpace: "pre", fontSize: "13px" } });
+  ta.value = s.text;
+  const status = h("span", { class: "hint" }, s.messages ? `Last validation: ${summary(s.messages)}.` : "");
+  const win = WM.create({
+    title, width: 760, height: 560, icon: ICONS.osaSf,
+    content: (c) => c.append(kv([["Channel ID:", osaChan(o)], ["File:", s.file]]), ta, status,
+      h("div", { class: "buttons" },
         h("button", { class: "default", onclick: () => save(false) }, "Save"),
-        h("button", { onclick: () => save(true), disabled: !r.online, title: r.online ? "" : "The channel is not online" }, "Save and Activate"),
+        h("button", { onclick: () => save(true) }, "Save and Validate"),
         h("button", { onclick: () => win.close() }, "Cancel"))),
   });
-  async function save(activate) {
-    err.textContent = "";
-    if (activate && !(await messageBox("OSA/SF", `Activating the OAT configures channel path 0.${o.chpid} off and on: the operating system loses its connections through this OSA for a moment.\n\nContinue?`,
-      [["Yes", true], ["No", false]], { width: 480, height: 220 }))) return;
+  async function save(validate) {
     try {
-      const res = await api("PUT", osaPath(o, "/oat"), { entries, hwadd, routes, activate });
-      win.close();
-      messageBox("OSA/SF", res.activated ? `The OAT of channel path 0.${o.chpid} is saved and active.`
-        : `The OAT of channel path 0.${o.chpid} is saved. It is used from the next activation, after Configure Channel Path Off and On, or with Save and Activate.`, [["OK"]], { width: 480, height: 200 });
-    } catch (e) { err.textContent = e.message; }
+      const r = await api("PUT", osaPath(o, "/source"), { text: ta.value, validate });
+      if (!validate) return win.close();
+      ta.value = r.text;
+      status.textContent = `Validation: ${summary(r.messages)}.` + (r.ok ? " Use Activate configuration to make it active." : " The messages are in the file, before the statements they are about.");
+    } catch (e) { showError(e.message, title); }
   }
+}
+
+async function osaValidateSource(o) {
+  const title = osaTitle("Validate Source File", o);
+  try {
+    const s = await api("GET", osaPath(o, "/source"));
+    const r = await api("PUT", osaPath(o, "/source"), { text: s.text, validate: true });
+    const b = await messageBox(title, r.ok ? `The source file is valid (${summary(r.messages)}).\n\nUse Activate configuration on the Advanced Facilities window to make it active.`
+      : `The source file is not valid (${summary(r.messages)}). The messages were put in the file before the statements they are about: any with a code greater than 999 must be corrected, and the file validated again.`,
+      [["OK", false], ["Edit source file", true]], { width: 520, height: 240, error: !r.ok });
+    if (b) osaEditSource(o);
+  } catch (e) { showError(e.message, title); }
+}
+
+async function osaActivate(o) {
+  const title = osaTitle("Activate Configuration", o);
+  const cfg = await osaConfig(o, title); if (!cfg) return;
+  if (!cfg.validated_from) return showError("There is no validated configuration to activate. Validate the panel values (Panel configuration options) or the source file (Manual configuration options) first.", title);
+  if (!(await messageBox(title, `Activate the configuration validated from the ${cfg.validated_from === "panel" ? "panel values" : "source file"} on channel ${osaChan(o)}?\n\n` +
+    "The card is restarted with its new OSA address table: the operating system loses its sessions through this channel for a moment.",
+    [["Yes", true], ["No", false]], { width: 500, height: 240 }))) return;
+  try {
+    const r = await osaAction(o, "osa_activate");
+    const b = await messageBox(title, r.errors.length ? `The configuration was activated, but the card did not start. Select Display activate configuration errors.`
+      : `The configuration of channel ${osaChan(o)} is active.${r.restarted ? "" : " The card uses it when the image is activated or the channel is configured on."}`,
+      r.errors.length ? [["OK", false], ["Display Errors", true]] : [["OK", false]], { width: 480, height: 210, error: r.errors.length > 0 });
+    if (b) osaActivateErrors(o);
+  } catch (e) { showError(e.message, title); }
+}
+
+async function osaActivateErrors(o) {
+  const title = osaTitle("Display Activate Configuration Errors", o);
+  const cfg = await osaConfig(o, title); if (!cfg) return;
+  okWindow(title, h("div", {}, kv([["Channel ID:", osaChan(o)], ["Configuration:", cfg.default ? "Default (never activated with OSA/SF)" : "Activated with OSA/SF"]]),
+    h("pre", { class: "mono sunken", style: { background: "#fff", padding: "6px", whiteSpace: "pre-wrap", userSelect: "text", minHeight: "6em" } },
+      cfg.activate_errors.length ? cfg.activate_errors.join("\n") : "No errors were reported by the last activation.")), 640, 330);
+}
+
+// Display OSA Address Table (OAT) Entries (SC14-7580 figures 13 and 14).
+async function osaDisplayOat(o) {
+  const title = osaTitle("Display OSA Address Table (OAT) Entries", o);
+  let r;
+  try { r = await api("GET", osaPath(o, "/oat")); } catch (e) { return showError(e.message, title); }
+  const name = "doat-" + Math.random().toString(36).slice(2);
+  const radios = r.rows.map((x, i) => h("input", { type: "radio", name, checked: i === 0 }));
+  const cols = ["CSS", "IID", "Unit Address", "Device Number", "LPAR Name", "Port Number", "Session Type", "IP Address", "Router Indicator", "Entry"];
+  const keys = ["css", "iid", "ua", "device", "lpar", "port", "session", "ip", "router", "entry"];
+  const action = h("select", {}, h("option", { value: "" }, "--- Select Action ---"), h("option", {}, "View OAT Entry"), h("option", {}, "Export Data"));
+  action.addEventListener("change", () => {
+    const a = action.value; action.value = "";
+    if (a === "Export Data") saveText(`oat-${o.image.name}-${o.chpid}.csv`, [cols.join(","), ...r.rows.map((x) => keys.map((k) => `"${x[k]}"`).join(","))].join("\n") + "\n", "text/csv");
+    if (a === "View OAT Entry") { const i = radios.findIndex((x) => x.checked); if (i >= 0) osaViewEntry(o, r, r.rows[i]); }
+  });
+  okWindow(title, h("div", { style: { display: "flex", flexDirection: "column", flex: 1, minHeight: 0 } },
+    kv([["Channel ID:", osaChan(o)], ["LAN port type:", r.type]]), h("div", { class: "buttons" }, action),
+    h("div", { class: "listbox sunken", style: { flex: 1 } }, h("table", { class: "details" },
+      h("thead", {}, h("tr", {}, h("th", {}, "Select"), ...cols.map((t) => h("th", {}, t)))),
+      h("tbody", {}, ...(r.rows.length ? r.rows.map((x, i) => h("tr", { ondblclick: () => osaViewEntry(o, r, x) }, h("td", {}, radios[i]), ...keys.map((k) => h("td", {}, String(x[k])))))
+        : [h("tr", {}, h("td", { colspan: 11 }, "No OAT entries."))])))),
+    h("p", { class: "hint" }, "Entry: S, defined; SIU, defined and started by the operating system.")), 960, 420);
+}
+
+function osaViewEntry(o, r, x) {
+  const table = (cols, rows) => h("table", { class: "details" }, h("thead", {}, h("tr", {}, ...cols.map((c) => h("th", {}, c)))),
+    h("tbody", {}, ...rows.map((row) => h("tr", {}, ...row.map((v) => h("td", {}, String(v)))))));
+  const ips = [...Array(8).keys()].map((i) => [x.ips[i] || "0.0.0.0", x.vmacs[i] || "NONE"]);
+  okWindow(osaTitle("View OAT Entry", o), h("div", {},
+    kv([["Channel ID:", osaChan(o)], ["Mode:", x.session], ["LAN Port Number:", String(x.port)], ["LAN Port Type:", r.type]]),
+    table(["CSS", "IID", "Unit Address", "Device Number", "Port Number", "Session Type", "Router Indicator", "Entry"],
+      [[x.css, x.iid, x.ua, x.device, x.port, x.session, x.router, x.entry]]),
+    table(["IP Address", "VMAC"], ips), table(["Group Address", "Multicast Address"], [])), 640, 520);
 }
 
 // System Information: the CPC and the machine that emulates it.
@@ -2675,7 +3058,7 @@ const HELP = {
   "obj:cpc": ["CPC", "The central processor complex. On a Support Element it is the machine the SE owns; on the HMC, each defined Support Element contributes its CPC."],
   "obj:image": ["Image", "A logical partition: on this console, one Hercules process built from the image's activation profile. Right-click an image for its CPs (Support Element)."],
   "obj:cp": ["CP", "A central processor of an image. Use the CP Toolbox task list to start or stop a single CP, or to display its registers."],
-  "osa": ["OSA channels and OSA/SF", "An OSA channel is a network card of the image. Hercules emulates two kinds: QETH devices are OSA-Express in QDIO mode (channel type OSD), and LCS devices are OSA-Express in non-QDIO mode (channel type OSE). Define one in the image's activation profile with Add Device on the I/O page: QETH takes 3 devices (e.g. 0400.3 QETH chpid F0 ifname qeth0), LCS 2 (e.g. 0E20.2 LCS -n /dev/net/tun 192.168.201.2). The host needs /dev/net/tun and the rights to create a tap interface.\n\nOSA Advanced Facilities (CHPID Operations) works on an OSA channel that is online: view the code level, turn the card trace on or off (its records go to Hardware Messages), query the port status, view the port parameters, display or alter the MAC address, and display the OAT entries. Enabling or disabling ports, setting the card mode and OSA-ICC are not emulated.\n\nOSA/SF customizes the OSA Address Table (OAT) of an OSE channel: IP entries (an even/odd device pair each, with an optional home address and default-router setting) and SNA entries (one device each), MAC addresses per port and routes. Every device of the channel must be in exactly one entry. Save keeps the table for the next activation or Configure Channel Path Off/On; Save and Activate configures the channel off and on to load it now. The OAT of an OSD channel is built by the operating system as it registers addresses, so OSA/SF only displays it."],
+  "osa": ["OSA channels and OSA/SF", "An OSA channel is a network card of the image. Hercules emulates two kinds: QETH devices are OSA-Express in QDIO mode (channel type OSD), and LCS devices are OSA-Express in non-QDIO mode (channel type OSE). Define one in the image's activation profile with Add Device on the I/O page: QETH takes 3 devices (e.g. 0400.3 QETH chpid F0 ifname qeth0), LCS 2 per TCP/IP entry (e.g. 0E20.2 LCS -n /dev/net/tun 192.168.201.2). The host needs /dev/net/tun and the rights to create a tap interface.\n\nOSA Advanced Facilities is in Operational Customization (and CHPID Operations). It works on OSA channels that are online; select a channel ID and click OK. The Advanced Facilities window offers View code level, Card trace/log/dump facilities (trace mask and Read trace buffer), Card specific advanced facilities and Reset to defaults. Card specific advanced facilities has Query port status, View port parameters, Display or alter MAC address, Enable or disable ports, Run port diagnostics and Display OAT entries; an OSE channel adds Set card mode and the OSA/SF configuration functions.\n\nOSA/SF configures the OSA Address Table (OAT) of an OSE channel. Panel configuration options: Edit OAT entries (TCP/IP entries take an even/odd unit address pair, SNA entries one), Edit SNA timers, Validate panel values and Display validate panel errors. Manual configuration options: import, export, create, edit and validate the configuration source file; validation messages are put in the file before the statements they are about, and messages numbered 1000 and up are errors. After validating, Activate configuration loads the table into the card (the channel is restarted); Display activate configuration errors shows what the card reported. The OAT of an OSD channel is built by the operating system as it registers addresses, so it can only be displayed."],
   "obj:chpid": ["Channel path (CHPID)", "A channel path of an image, labelled CSS.CHPID. Right-click an image and select CHPIDs to see them. Hercules puts each device on the channel path given by the high byte of its device number: device 0580 is on CHPID 05.\n\nStatus: Operating, Stopped (configured off) or Not activated (the image is not active). Use the CHPID Operations task list to configure a path on or off, or to see its devices (Channel Problem Determination)."],
   "obj:console": ["Hardware Management Console", "This console. It is shown in the Groups work area only while hardware messages are logged for it, for example when communication with a Support Element is lost. Drag it onto Hardware Messages to read them."],
   "obj:template": ["CPC Manual Definition", "Drag this template onto Add Object Definition (Object Definition task list) to define a CPC by the address of its Support Element."],
