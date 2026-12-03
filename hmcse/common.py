@@ -74,6 +74,7 @@ TASK_ROLES = {
     "users_tasks": _ALL,                    # Users and Tasks (console action)
     "welcome_text": {_AC},                  # Create Welcome Text (console action)
     "messenger": _ALL,                      # Console Messenger (console action)
+    "console_info": _ALL,                   # View Console Information (console action)
     "add_object": {_AC, _SV}, "change_object": {_AC, _SV}, "remove_object": {_AC},
     # Console tasks
     "console_events": _ALL, "user_settings": _ALL, "change_password": _ALL,
@@ -165,6 +166,24 @@ class ConfigFile:
             json.dump(self.data, f, indent=2)
         os.chmod(tmp, 0o600)
         os.replace(tmp, self.path)
+
+
+STARTED = time.time()
+
+
+def console_info(console) -> dict:
+    """View Console Information: what is common to the SE and the HMC."""
+    import platform
+    import socket
+    import sys
+    import aiohttp
+    return {
+        "console_name": console.config.data.get("console_name", ""),
+        "console_type": "Support Element" if console.mode == "se" else "Hardware Management Console",
+        "version": __version__, "python": sys.version.split()[0], "aiohttp": aiohttp.__version__,
+        "host": socket.gethostname(), "system": f"{platform.system()} {platform.release()}",
+        "machine": platform.machine(), "started": STARTED,
+    }
 
 
 class Hub:

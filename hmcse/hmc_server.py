@@ -176,6 +176,7 @@ class HMC:
         r.add_get("/api/cpcs/{cpc}/images/{image}/console/{kind}", self.console_ws)
         r.add_route("*", "/api/cpcs/{cpc}/images/{image}/{rest:.*}", self.forward)
         r.add_get("/api/cpcs/{cpc}/sysinfo", self.sysinfo)
+        r.add_get("/api/console-info", self.console_info)
         r.add_get("/api/cpcs/{cpc}/sioc", self.sioc)
         r.add_route("*", "/api/cpcs/{cpc}/profiles{rest:(/.*)?}", self.cpc_forward)
         r.add_post("/api/cpcs/{cpc}/actions/{action}", self.cpc_forward)
@@ -421,6 +422,26 @@ class HMC:
                 await out.write(chunk)
             await out.write_eof()
             return out
+
+    async def console_info(self, request):
+        """View Console Information: this HMC's code level, and the Support
+        Elements it manages with theirs."""
+        self.console.require(request, "console_info")
+        info = common.console_info(self.console)
+
+        async def se(d):
+            link = self.links.get(d["id"])
+            row = {"name": d["name"], "cpc": d.get("cpc_name", ""), "url": d["url"],
+                   "communicating": bool(link and link.reachable), "version": ""}
+            if row["communicating"]:
+                try:
+                    async with self.http.get(link.base + "/api/session", timeout=aiohttp.ClientTimeout(total=3)) as r:
+                        row["version"] = (await r.json()).get("version", "")
+                except Exception:
+                    pass
+            return row
+        info["support_elements"] = list(await asyncio.gather(*(se(d) for d in self.config.data["se_definitions"])))
+        return web.json_response(info)
 
     async def sysinfo(self, request):
         """System Information for a CPC, from its SE."""

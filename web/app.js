@@ -4633,6 +4633,31 @@ function messengerEvent(ev) {
   chatWindow(peer).add(ev.from, ev.text, ev.time);
 }
 
+// View Console Information: this console's code level and machine; on the
+// SE, its CPC and the Hercules build; on the HMC, the SEs it manages.
+async function viewConsoleInfo() {
+  const T = "View Console Information";
+  let i;
+  try { i = await api("GET", "/api/console-info"); } catch (e) { return showError(e.message, T); }
+  const rows = [["Console name", i.console_name], ["Console type", i.console_type], ["Code level", `HERC-SE ${i.version}`],
+    ...(i.cpc ? [["CPC", i.cpc.name], ["Machine type", i.cpc.type], ["Model", i.cpc.model], ["Serial number", i.cpc.serial]] : []),
+    ["Host name", i.host], ["Operating system", `${i.system} (${i.machine})`], ["Python", i.python], ["aiohttp", i.aiohttp],
+    ["Console started", fmtTime(i.started)]];
+  const extra = i.hercules
+    ? [h("p", {}, "Hercules:"), h("pre", { class: "mono sunken", style: { background: "#fff", padding: "6px", margin: 0, userSelect: "text" } }, i.hercules.join("\n"))]
+    : i.support_elements ? [h("p", {}, "Support Elements managed by this console:"),
+      h("div", { class: "listbox sunken" }, h("table", { class: "details" },
+        h("thead", {}, h("tr", {}, ...["Name", "CPC", "Address", "Status", "Code level"].map((x) => h("th", {}, x)))),
+        h("tbody", {}, ...(i.support_elements.length ? i.support_elements.map((s) => h("tr", {}, h("td", {}, s.name), h("td", {}, s.cpc), h("td", {}, s.url),
+          h("td", {}, s.communicating ? "Communicating" : "No communication"), h("td", {}, s.version ? `HERC-SE ${s.version}` : "-")))
+          : [h("tr", {}, h("td", { colspan: 5 }, "None defined."))]))))] : [];
+  const win = WM.create({
+    title: T, width: 620, height: i.hercules ? 520 : 480, icon: ICONS.consoleInfo,
+    content: (c) => c.append(kv(rows), ...extra, h("div", { style: { flex: 1 } }),
+      h("div", { class: "buttons right" }, h("button", { class: "default", onclick: () => win.close() }, "OK"))),
+  });
+}
+
 // ------------------------------------------------------------ console actions
 
 function consoleActions() {
@@ -4644,6 +4669,7 @@ function consoleActions() {
   if (can("users_tasks")) a.push(["Users and Tasks", ICONS.usersTasks, usersAndTasks]);
   if (can("welcome_text")) a.push(["Create Welcome Text", ICONS.welcome, createWelcomeText]);
   if (can("messenger")) a.push(["Console Messenger", ICONS.messenger, consoleMessenger]);
+  if (can("console_info")) a.push(["View Console Information", ICONS.consoleInfo, viewConsoleInfo]);
   if (!S.session.soo) a.push(["Change Password", ICONS.key, changePassword]);
   if (can("user_profiles")) a.push(["User Profiles", ICONS.users, users]);
   if (settingsActions().length) a.push([settingsFolderName(), ICONS.settings, () => { S.consoleFolder = "settings"; render(); }]);

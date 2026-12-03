@@ -292,11 +292,16 @@ Every task list also has Hardware Messages and Operating System Messages.
   broadcast a message to everyone logged on to it. Chat messages go only to
   the two users' browsers; nothing is kept, and messages stay on the console
   they were sent on (an HMC does not pass on its SEs' messages).
+* **View Console Information** (Console Actions, all users): the console's
+  name, type and HERC-SE code level, its host, Python and aiohttp versions and
+  start time; on the SE also its CPC's machine type, model and serial number
+  and the Hercules build, and on the HMC the Support Elements it manages with
+  their status and code level.
 
   | | |
   |---|---|
   | ![Users and Tasks](screenshots/54-users-tasks.png) | ![Welcome text on the logon window](screenshots/55-welcome-text.png) |
-  | ![Console Messenger](screenshots/56-console-messenger.png) | |
+  | ![Console Messenger](screenshots/56-console-messenger.png) | ![View Console Information](screenshots/57-console-info.png) |
 * You cannot log off while task windows are open. Closing the workplace window
   logs off too, back to the logon window.
 * **Window List** (Ctrl+Esc, or Window List on any window's system menu), as on

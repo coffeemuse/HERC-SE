@@ -265,6 +265,7 @@ class SupportElement:
         r.add_post("/api/cpcs/{cpc}/images/{image}/actions/{action}", self.action)
         r.add_get("/api/cpcs/{cpc}/images/{image}/devices", self.devices)
         r.add_get("/api/cpcs/{cpc}/sysinfo", self.sysinfo)
+        r.add_get("/api/console-info", self.console_info)
         r.add_get("/api/cpcs/{cpc}/sioc", self.sioc)
         self.osa.routes(r)
         self.reset.routes(r)
@@ -750,6 +751,17 @@ class SupportElement:
                     "devices": g["first"] if g["first"] == g["last"] else f"{g['first']}-{g['last']}", "count": g["count"],
                 })
         return web.json_response({"cpc": self.cpc.get("name"), "rows": rows})
+
+    async def console_info(self, request):
+        """View Console Information: this SE's code level, its CPC's machine
+        type, model and serial number, and the Hercules build."""
+        self.console.require(request, "console_info")
+        if not hasattr(self, "_hercules_version"):
+            await self._load_hercules_version()
+        info = common.console_info(self.console)
+        info["cpc"] = {k: self.cpc.get(k, "") for k in ("name", "type", "model", "serial")}
+        info["hercules"] = self._hercules_version
+        return web.json_response(info)
 
     async def sysinfo(self, request):
         """System Information: the CPC, the Hercules build that emulates it,
