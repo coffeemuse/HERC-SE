@@ -56,6 +56,25 @@ def clean(value, field, maxlen=200):
     return value.strip()
 
 
+# Control unit types, as an IOCP names them, for Hercules device types.
+CU_TYPES = {
+    **dict.fromkeys(["3390", "3380", "3375", "3350", "3340", "3330", "2314", "2311", "2305", "9345"], "3990"),
+    **dict.fromkeys(["3370", "9332", "9335", "9336", "0671", "3310", "9313"], "6310"),
+    **dict.fromkeys(["3480", "3490"], "3490"), "3590": "3590",
+    **dict.fromkeys(["3410", "3411", "3420", "3422", "3430", "8809", "9347", "9348"], "3803"),
+    **dict.fromkeys(["2501", "3505", "3525", "1442", "1403", "3203", "3211"], "2821"),
+    **dict.fromkeys(["3270", "3287"], "OSC"), "3215/40": "OSC",
+    **dict.fromkeys(["QETH", "OSA", "OSD", "LCS"], "OSA"),
+    **dict.fromkeys(["CTCI", "CTCE", "CTCT", "3088", "PTP"], "FCTC"),
+    **dict.fromkeys(["3215", "1052"], "3215"),
+}
+
+
+def cu_type(devtype: str) -> str:
+    t = devtype.upper()
+    return CU_TYPES.get(t) or CU_TYPES.get(t.split("-")[0]) or t.split("-")[0]
+
+
 def load_values(ld: dict) -> dict:
     """The load settings of a Load window or a load profile.  Store status
     applies to a Normal load only; the time-out is 60 to 600 seconds, as in
@@ -185,6 +204,7 @@ class SupportElement:
         r.add_post("/api/cpcs/{cpc}/images/{image}/actions/{action}", self.action)
         r.add_get("/api/cpcs/{cpc}/images/{image}/devices", self.devices)
         r.add_get("/api/cpcs/{cpc}/sysinfo", self.sysinfo)
+        r.add_get("/api/cpcs/{cpc}/sioc", self.sioc)
         self.osa.routes(r)
         r.add_get("/api/cpcs/{cpc}/images/{image}/profile", self.get_profile)
         r.add_put("/api/cpcs/{cpc}/images/{image}/profile", self.put_profile)
@@ -567,6 +587,47 @@ class SupportElement:
             self._hercules_version = [re.sub(r"^HHC\d{5}I\s*", "", l) for l in out.decode(errors="replace").splitlines() if l.strip()][:6]
         except (OSError, asyncio.TimeoutError) as e:
             self._hercules_version = [f"Not available: {e}"]
+
+    async def sioc(self, request):
+        """System Input/Output Configuration Analyzer: the CPC's I/O
+        configuration as rows of channel path, partition and control unit.
+        Hercules has no physical channels: a channel path's PCHID is
+        numbered here from the partition number and the CHPID (partition
+        01's CHPID 0D is PCHID 010D).  Control units are the runs of
+        consecutive devices of one control unit type on a channel path."""
+        self.console.require(request, "sioc")
+        if request.match_info["cpc"] != self.cpc.get("name"):
+            raise web.HTTPNotFound(text='{"error":"No such CPC on this Support Element"}', content_type="application/json")
+        rows = []
+        for name, img in sorted(self.images.items()):
+            prof = self.config.data["images"].get(name, {})
+            try:
+                lpar = int(str(prof.get("lparnum", "01")), 16)
+            except ValueError:
+                lpar = 1
+            status = {c["id"]: (c["status"], c["type"]) for c in self.chpids(name)}
+            groups = []
+            for d in sorted(profile_devices(prof.get("devices", []), prof.get("osc3215", [])),
+                            key=lambda d: (d["chpid"], d["devnum"])):
+                cu = cu_type("3215/40" if d["osc3215"] else d["type"])
+                g = groups[-1] if groups else None
+                if (g and g["chpid"] == d["chpid"] and g["cu_type"] == cu
+                        and int(d["devnum"], 16) == int(g["last"], 16) + 1 and g["count"] < 256):
+                    g["last"] = d["devnum"]
+                    g["count"] += 1
+                    g["devtypes"].add(d["type"].upper())
+                else:
+                    groups.append({"chpid": d["chpid"], "cu_type": cu, "first": d["devnum"], "last": d["devnum"],
+                                   "count": 1, "devtypes": {d["type"].upper()}})
+            for g in groups:
+                st, ctype = status.get(g["chpid"], ("Not activated", ""))
+                rows.append({
+                    "pchid": f"{lpar & 0xFF:02X}{g['chpid']}", "css_chpid": f"0.{g['chpid']}", "chpid": g["chpid"],
+                    "chpid_type": ctype, "partition": name, "lparnum": f"{lpar:02X}", "status": st,
+                    "cu": g["first"], "cu_type": g["cu_type"], "devtypes": sorted(g["devtypes"]),
+                    "devices": g["first"] if g["first"] == g["last"] else f"{g['first']}-{g['last']}", "count": g["count"],
+                })
+        return web.json_response({"cpc": self.cpc.get("name"), "rows": rows})
 
     async def sysinfo(self, request):
         """System Information: the CPC, the Hercules build that emulates it,

@@ -876,7 +876,7 @@ const TASK_LISTS = {
     daily: { name: "Daily", tasks: [...MSG, "activate", "reset_normal", "deactivate", "start_all", "stop_all", "details"] },
     recovery: { name: "CPC Recovery", tasks: [...MSG, "start_all", "stop_all", "reset_normal", "reset_clear", "load", "load_media", "mount", "psw_restart", "interrupt"] },
     custom: { name: "CPC Operational Customization", tasks: [...MSG, "profiles", "new_profile", "lp_add", "osa_facilities"] },
-    config: { name: "CPC Configuration", tasks: [...MSG, "details", "media_library"] },
+    config: { name: "CPC Configuration", tasks: [...MSG, "details", "media_library", "sioc"] },
     chpid: { name: "CHPID Operations", tasks: [...MSG, "configure_chpid", "chpid_pd", "osa_facilities", "details"] },
     change: { name: "Change Management", tasks: [...MSG, "system_info"] },
     toolbox: { name: "CP Toolbox", tasks: [...MSG, "start_cp", "stop_cp", "display", "store_status", "psw_restart", "interrupt", "hercules"] },
@@ -889,6 +889,7 @@ const TASK_LISTS = {
     chpid: { name: "CHPID Operations", tasks: [...MSG, "configure_chpid", "chpid_pd", "osa_facilities", "details"] },
     change: { name: "Change Management", tasks: [...MSG, "system_info"] },
     objdef: { name: "Object Definition", tasks: [...MSG, "add_object", "remove_object"] },
+    config: { name: "Configuration", tasks: [...MSG, "sioc"] },
     monitor: { name: "Monitor", tasks: [...MSG, "monitors_dashboard", "activity"] },
   },
 };
@@ -924,6 +925,7 @@ const TASKS = {
   store_status: { label: "Store Status", icon: ICONS.store, target: ["image", "cp"], action: "store_status", help: "Store CP status at the save areas" },
   details: { label: "Details", icon: ICONS.details, target: ["cpc", "image", "cp", "chpid"], help: "Status and properties of the selected objects" },
   activity: { label: "System Activity", icon: ICONS.activity, target: "any", help: "Processor and channel activity of the selected CPCs (or all): a summary line per CPC, and for one CPC the activity of each partition, CP and channel path" },
+  sioc: { label: "System Input/Output Configuration Analyzer", icon: ICONS.sioc, target: "cpc", help: "The CPC's I/O configuration (channel paths, partitions, control units and devices) in several views, filtered and sorted; File, Save Data writes it as a CSV file" },
   monitors_dashboard: { label: "Monitors Dashboard", icon: ICONS.dashboard, target: "any", help: "An overview of the selected CPCs (or all): processor usage, channel activity and MIPS, with the details of each partition; Open Activity shows their system activity" },
   profiles: { label: "Customize Activation Profiles", icon: ICONS.profile, target: "both", help: "Image profile: processors, storage, load, I/O" },
   new_profile: { label: "New Image Profile", icon: ICONS.addobj, target: "cpc", help: "Define a new image on the selected CPC" },
@@ -980,7 +982,7 @@ async function runTask(id, sel = selected()) {
   ({ single_object: singleObject, add_object: addObject, remove_object: objectDefs, hwmsg: openHwMessages, osmsg: openOsMessages,
      console3270: (s) => openConsoles(s, "3270"), consoleAscii: (s) => openConsoles(s, "ascii"), grouping: groupingTask,
      load: openLoad, load_media: openLoadMedia, lp_add: openLpAdd, details: openDetails, mount: mountMedia, media_library: mediaLibrary,
-     configure_chpid: configureChpids, osa_facilities: (s) => osaFacilities(s), chpid_pd: (s) => s.forEach((o) => chpidDetails(o, true)), system_info: systemInfo, activity: openActivity, monitors_dashboard: monitorsDashboard,
+     configure_chpid: configureChpids, osa_facilities: (s) => osaFacilities(s), chpid_pd: (s) => s.forEach((o) => chpidDetails(o, true)), system_info: systemInfo, activity: openActivity, monitors_dashboard: monitorsDashboard, sioc: (sel) => sel.forEach((o) => siocAnalyzer(o.cpc)),
      profiles: openProfiles, new_profile: newProfile, display: openDisplay, hercules: openHercules })[id](sel);
 }
 
@@ -2980,6 +2982,98 @@ function openActivity(sel) {
   for (const o of sel.length ? sel : allObjects().filter((x) => x.kind === "cpc")) if (o.cpc && !ids.has(o.cpc.id)) { ids.add(o.cpc.id); list.push(o.cpc); }
   if (!list.length) return showError("There is no CPC to monitor.", "System Activity");
   systemActivity(list);
+}
+
+// ------------------------------------- System I/O Configuration Analyzer
+// HMC Operations Guide: the CPC's I/O configuration in several views, with
+// File (Save Data, Refresh, Exit), View, Filter and Sort menus.  The SE
+// numbers each channel path's PCHID from the partition number and CHPID,
+// since Hercules has no physical channels.  The Link Load and Node ID views
+// have no data: Hercules channels are not connected through FICON switches.
+const SIOC_VIEWS = {
+  pchid_cu: { name: "PCHID Control Unit", cols: [["pchid", "PCHID"], ["css_chpid", "CSS.CHPID"], ["chpid_type", "CHPID type"], ["partition", "Partition"], ["cu", "Control unit"], ["cu_type", "CU type"], ["devices", "Devices"], ["count", "Count"], ["status", "Status"]] },
+  pchid_part: { name: "PCHID Partition", cols: [["pchid", "PCHID"], ["css_chpid", "CSS.CHPID"], ["chpid_type", "CHPID type"], ["partition", "Partition"], ["lparnum", "Partition number"], ["cus", "Control units"], ["count", "Devices"], ["status", "Status"]] },
+  cu: { name: "Control Unit", cols: [["cu", "Control unit"], ["cu_type", "CU type"], ["devtypes", "Device types"], ["devices", "Devices"], ["count", "Count"], ["partition", "Partition"], ["css_chpid", "CSS.CHPID"], ["pchid", "PCHID"]] },
+  link: { name: "Link Load", cols: [], none: "There is no link load data: the CPC's channels are not connected through FICON switches." },
+  node: { name: "Node ID", cols: [], none: "There is no node ID data: Hercules devices report no node descriptors." },
+};
+
+function siocAnalyzer(cpc) {
+  let data = [], view = "pchid_cu", filter = null, sort = null;
+  const table = h("div", { class: "listbox sunken", style: { flex: 1 } });
+  const status = h("div", { class: "hint" });
+  const rowsFor = () => {
+    let rows = data;
+    if (view === "pchid_part") {
+      const m = new Map();
+      for (const r of data) {
+        const k = r.pchid;
+        if (!m.has(k)) m.set(k, { ...r, cus: [], count: 0 });
+        const x = m.get(k); x.cus.push(r.cu); x.count += r.count;
+      }
+      rows = [...m.values()].map((x) => ({ ...x, cus: x.cus.join(", ") }));
+    }
+    if (filter) rows = rows.filter((r) => String(r[filter.key]) === filter.value);
+    if (sort) {
+      const { key, dir } = sort;
+      rows = [...rows].sort((a, b) => (typeof a[key] === "number" ? a[key] - b[key] : String(a[key]).localeCompare(String(b[key]))) * dir);
+    }
+    return rows;
+  };
+  function fill() {
+    const v = SIOC_VIEWS[view];
+    win.setTitle(`System Input/Output Configuration Analyzer - ${cpc.name} - ${v.name} View`);
+    if (!v.cols.length) { table.replaceChildren(h("p", { class: "hint", style: { padding: "8px" } }, v.none)); status.textContent = ""; return; }
+    const rows = rowsFor();
+    table.replaceChildren(h("table", { class: "details" },
+      h("thead", {}, h("tr", {}, v.cols.map(([k, t]) => h("th", { style: { cursor: "pointer" }, title: "Sort", onclick: () => { sort = { key: k, dir: sort && sort.key === k ? -sort.dir : 1 }; fill(); } },
+        t + (sort && sort.key === k ? (sort.dir > 0 ? " ▲" : " ▼") : ""))))),
+      h("tbody", {}, rows.map((r) => h("tr", {}, v.cols.map(([k]) => h("td", { class: typeof r[k] === "number" ? "num" : "" }, Array.isArray(r[k]) ? r[k].join(", ") : r[k])))))));
+    status.textContent = `${rows.length} row(s)` + (filter ? `; filter: ${filter.label} ${filter.value}` : "") +
+      ". PCHIDs are numbered by the Support Element from the partition number and CHPID; Hercules has no physical channels.";
+  }
+  async function refresh() {
+    try { data = (await api("GET", `/api/cpcs/${encodeURIComponent(cpc.id)}/sioc`)).rows; }
+    catch (e) { return showError(e.message, "System Input/Output Configuration Analyzer"); }
+    fill();
+  }
+  function save() {
+    const v = SIOC_VIEWS[view];
+    if (!v.cols.length) return showError("This view has no data to save.", "Save Data");
+    const q = (x) => `"${String(Array.isArray(x) ? x.join(" ") : x).replace(/"/g, '""')}"`;
+    const csv = [v.cols.map(([, t]) => q(t)).join(","), ...rowsFor().map((r) => v.cols.map(([k]) => q(r[k])).join(","))].join("\r\n") + "\r\n";
+    const a = h("a", { href: URL.createObjectURL(new Blob([csv], { type: "text/csv" })), download: `sioc-${cpc.name}-${view}.csv` });
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  }
+  async function pickFilter(key, label) {
+    const prev = filter;
+    filter = null;
+    const vals = [...new Set(rowsFor().map((r) => String(r[key])))].sort();
+    filter = prev;
+    const sel = h("select", { size: 8, style: { width: "100%" } }, vals.map((x, i) => h("option", { selected: i === 0 }, x)));
+    const w = WM.create({
+      title: `Filter by ${label}`, width: 320, height: 300, noMin: true,
+      content: (c) => c.append(sel, h("div", { style: { flex: 1 } }), h("div", { class: "buttons right" },
+        h("button", { class: "default", onclick: () => { if (sel.value) filter = { key, label, value: sel.value }; w.close(); fill(); } }, "OK"),
+        h("button", { onclick: () => { w.close(); fill(); } }, "Cancel"))),
+    });
+  }
+  const sortMenu = () => SIOC_VIEWS[view].cols.flatMap(([k, t]) => [[`${t}, ascending`, () => { sort = { key: k, dir: 1 }; fill(); }, { checked: sort?.key === k && sort.dir > 0 }],
+    [`${t}, descending`, () => { sort = { key: k, dir: -1 }; fill(); }, { checked: sort?.key === k && sort.dir < 0 }]]);
+  const win = WM.create({
+    title: "System Input/Output Configuration Analyzer", width: 860, height: 520, icon: ICONS.sioc,
+    menu: [
+      ["File", [["Save Data...", save], ["Refresh", refresh], null, ["Exit", () => win.close()]]],
+      ["View", () => Object.entries(SIOC_VIEWS).map(([k, v]) => [v.name, () => { view = k; sort = null; fill(); }, { checked: view === k }])],
+      ["Filter", () => [["PCHID...", () => pickFilter("pchid", "PCHID")], ["CSS.CHPID...", () => pickFilter("css_chpid", "CSS.CHPID")],
+        ["Partition...", () => pickFilter("partition", "Partition")], ["Control Unit...", () => pickFilter("cu", "Control unit")],
+        null, ["Show All", () => { filter = null; fill(); }, { checked: !filter }]]],
+      ["Sort", sortMenu],
+    ],
+    content: (c) => c.append(table, status),
+  });
+  refresh();
 }
 
 // ----------------------------------------------------- activation profiles

@@ -172,6 +172,7 @@ class HMC:
         r.add_get("/api/cpcs/{cpc}/images/{image}/console/{kind}", self.console_ws)
         r.add_route("*", "/api/cpcs/{cpc}/images/{image}/{rest:.*}", self.forward)
         r.add_get("/api/cpcs/{cpc}/sysinfo", self.sysinfo)
+        r.add_get("/api/cpcs/{cpc}/sioc", self.sioc)
         r.add_route("*", "/api/cpcs/{cpc}/media", self.media)
         r.add_route("*", "/api/cpcs/{cpc}/media/{name}", self.media)
         r.add_get("/api/cpcs/{cpc}/media/{name}/ins", self.media_ins)
@@ -413,6 +414,12 @@ class HMC:
         user, _ = self.console.require(request, "system_info")
         link, cpc_name = self.link_for(request.match_info["cpc"])
         return await self._relay(request, link.base + f"/api/cpcs/{cpc_name}/sysinfo", link.headers(user))
+
+    async def sioc(self, request):
+        """System Input/Output Configuration Analyzer data for a CPC, from its SE."""
+        user, _ = self.console.require(request, "sioc")
+        link, cpc_name = self.link_for(request.match_info["cpc"])
+        return await self._relay(request, link.base + f"/api/cpcs/{cpc_name}/sioc", link.headers(user))
 
     async def media(self, request):
         """A CPC's media library, kept on its SE: list, upload, download,

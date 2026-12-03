@@ -53,6 +53,7 @@ TASK_ROLES = {
     "store_status": _SYS, "display": _SYS, "hercules": _SYS,
     "lp_add": _SYS,                         # Logical Processor Add
     "load_media": _SYS,                     # Load from Removable Media or Server
+    "sioc": _SYS,                           # System Input/Output Configuration Analyzer
     "profiles": _OPS,                       # View Activation Profiles
     "customize_profiles": {_S},             # Customize/Delete Activation Profiles
     "grouping": {_S, _AC},
