@@ -11,7 +11,9 @@ import asyncio
 import os
 import re
 import shutil
+import tarfile
 import time
+import zipfile
 
 from aiohttp import web
 
@@ -27,6 +29,9 @@ KINDS = {
     "tape": (".aws", ".het", ".fkt", ".tdf", ".tap", ".tape"),
     "card": (".txt", ".ebc", ".jcl", ".deck", ".crd", ".card", ".rdr"),
     "print": (".prt", ".lst", ".lis", ".print"),
+    # Software for Load from Removable Media or Server: the contents of a
+    # CD/DVD (an ISO image) or an archive, with one or more .ins files.
+    "software": (".iso", ".tar", ".tgz", ".tar.gz", ".tar.xz", ".zip"),
 }
 
 # Device types and the media they use.
@@ -202,6 +207,7 @@ class MediaLibrary:
         r.add_put("/api/cpcs/{cpc}/media/{name}", self.upload)
         r.add_get("/api/cpcs/{cpc}/media/{name}", self.download)
         r.add_delete("/api/cpcs/{cpc}/media/{name}", self.delete)
+        r.add_get("/api/cpcs/{cpc}/media/{name}/ins", self.ins_list)
 
     async def list(self, request):
         user, roles = self.se.console.require(request)
@@ -262,8 +268,95 @@ class MediaLibrary:
         if use:
             return web.json_response({"error": f"{name} is in use by {', '.join(use)}. Unload it or deactivate the image first."}, status=409)
         os.remove(path)
+        shutil.rmtree(os.path.join(self.se.data_dir, "software", name), ignore_errors=True)
         self.se.console.log_event(user, f"Deleted {name} from the media library")
         return web.json_response({"ok": True})
+
+    # --------------------------------------------- Load from Removable Media
+
+    async def software_dir(self, name: str) -> str:
+        """Unpack a software file (ISO image or archive) of the library into
+        its own directory, once per version of the file, and return it.
+        Symbolic links are removed: the directory can be given to the guest
+        (sclproot), which must not reach the SE's other files through it."""
+        src = self.path(name)
+        if not os.path.isfile(src) or kind_of(name) != "software":
+            raise ValueError(f"{name} is not software in the media library (an .iso image or an archive)")
+        dest = os.path.join(self.se.data_dir, "software", name)
+        st = os.stat(src)
+        key = f"{st.st_mtime_ns} {st.st_size}"
+        stamp = os.path.join(dest, ".hmcse-source")
+        try:
+            with open(stamp) as f:
+                if f.read() == key:
+                    return dest
+        except OSError:
+            pass
+        shutil.rmtree(dest, ignore_errors=True)
+        os.makedirs(dest)
+        bsdtar = shutil.which("bsdtar")
+        if bsdtar:
+            proc = await asyncio.create_subprocess_exec(
+                bsdtar, "-x", "--no-same-owner", "--no-same-permissions", "-f", src, "-C", dest,
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+            out, _ = await proc.communicate()
+            if proc.returncode != 0:
+                shutil.rmtree(dest, ignore_errors=True)
+                raise ValueError(f"Could not read {name}: {out.decode(errors='replace').strip()[-200:]}")
+        elif name.lower().endswith(".zip"):
+            await asyncio.to_thread(self._unzip, src, dest)
+        elif name.lower().endswith(".iso"):
+            shutil.rmtree(dest, ignore_errors=True)
+            raise ValueError("Reading an ISO image needs bsdtar (libarchive-tools) on the Support Element")
+        else:
+            def untar():
+                with tarfile.open(src) as t:
+                    t.extractall(dest, filter="data")
+            await asyncio.to_thread(untar)
+        for root, dirs, files in os.walk(dest):
+            for n in dirs + files:
+                p = os.path.join(root, n)
+                if os.path.islink(p):
+                    os.unlink(p)
+                else:
+                    os.chmod(p, 0o755 if os.path.isdir(p) else 0o644)
+        with open(stamp, "w") as f:
+            f.write(key)
+        return dest
+
+    @staticmethod
+    def _unzip(src, dest):
+        with zipfile.ZipFile(src) as z:
+            for info in z.infolist():
+                target = os.path.realpath(os.path.join(dest, info.filename))
+                if not target.startswith(os.path.realpath(dest) + os.sep):
+                    raise ValueError(f"{info.filename} would be written outside the media")
+            z.extractall(dest)
+
+    @staticmethod
+    def ins_files(dest: str) -> list:
+        """The .ins files of unpacked software, as paths relative to it."""
+        out = []
+        for root, dirs, files in os.walk(dest):
+            dirs.sort()
+            if root[len(dest):].count(os.sep) >= 4:
+                dirs[:] = []
+            for n in sorted(files):
+                if n.lower().endswith(".ins"):
+                    out.append(os.path.relpath(os.path.join(root, n), dest))
+        return out
+
+    async def ins_list(self, request):
+        """The software (.ins files) on a software file, for the second
+        window of Load from Removable Media or Server."""
+        self.se.console.require(request, "load_media")
+        self.check_cpc(request)
+        name = request.match_info["name"]
+        dest = await self.software_dir(name)
+        files = self.ins_files(dest)
+        if not files:
+            return web.json_response({"error": f"{name} has no software to load (no .ins file)"}, status=400)
+        return web.json_response({"name": name, "ins": files})
 
     async def create(self, request):
         """New DASD volume (dasdinit) or tape (hetinit, or an empty file)."""

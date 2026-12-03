@@ -174,6 +174,7 @@ class HMC:
         r.add_get("/api/cpcs/{cpc}/sysinfo", self.sysinfo)
         r.add_route("*", "/api/cpcs/{cpc}/media", self.media)
         r.add_route("*", "/api/cpcs/{cpc}/media/{name}", self.media)
+        r.add_get("/api/cpcs/{cpc}/media/{name}/ins", self.media_ins)
         r.add_get("/soo/{se}", self.soo_redirect)
         r.add_route("*", "/soo/{se}/{path:.*}", self.soo)
         r.add_get("/api/se-definitions", self.list_defs)
@@ -429,6 +430,14 @@ class HMC:
             path += "/" + request.match_info["name"]
         if request.method in ("PUT", "POST", "DELETE"):
             self.console.log_event(user, f"{request.method} media {request.match_info.get('name', '')} on {cpc_name}")
+        return await self._relay(request, link.base + path, link.headers(user))
+
+    async def media_ins(self, request):
+        """The software (.ins files) on a media library file, for Load from
+        Removable Media or Server."""
+        user, _ = self.console.require(request, "load_media")
+        link, cpc_name = self.link_for(request.match_info["cpc"])
+        path = f"/api/cpcs/{cpc_name}/media/{request.match_info['name']}/ins"
         return await self._relay(request, link.base + path, link.headers(user))
 
     async def _soo_ws(self, request, link, path, headers):

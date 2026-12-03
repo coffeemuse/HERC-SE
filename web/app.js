@@ -243,7 +243,7 @@ function markStyle(objs, group = false) {
 }
 
 // Object locking for disruptive tasks.  Each user has their own locks.
-const DISRUPTIVE = new Set(["activate", "deactivate", "load", "reset_normal", "reset_clear", "psw_restart", "stop_all", "stop_cp", "configure_chpid"]);
+const DISRUPTIVE = new Set(["activate", "deactivate", "load", "load_media", "reset_normal", "reset_clear", "psw_restart", "stop_all", "stop_cp", "configure_chpid"]);
 function isLocked(o) {
   if (o.kind === "cp" || o.kind === "chpid") return isLocked({ kind: "image", cpc: o.cpc, image: o.image });
   if (!LOCKABLE(o)) return false;
@@ -874,7 +874,7 @@ const MSG = ["hwmsg", "osmsg"];
 const TASK_LISTS = {
   se: {
     daily: { name: "Daily", tasks: [...MSG, "activate", "reset_normal", "deactivate", "start_all", "stop_all", "details"] },
-    recovery: { name: "CPC Recovery", tasks: [...MSG, "start_all", "stop_all", "reset_normal", "reset_clear", "load", "mount", "psw_restart", "interrupt"] },
+    recovery: { name: "CPC Recovery", tasks: [...MSG, "start_all", "stop_all", "reset_normal", "reset_clear", "load", "load_media", "mount", "psw_restart", "interrupt"] },
     custom: { name: "CPC Operational Customization", tasks: [...MSG, "profiles", "new_profile", "lp_add", "osa_facilities"] },
     config: { name: "CPC Configuration", tasks: [...MSG, "details", "media_library"] },
     chpid: { name: "CHPID Operations", tasks: [...MSG, "configure_chpid", "chpid_pd", "osa_facilities", "details"] },
@@ -884,7 +884,7 @@ const TASK_LISTS = {
   },
   hmc: {
     daily: { name: "Daily", tasks: [...MSG, "activate", "reset_normal", "deactivate", "start_all", "stop_all", "grouping", "details"] },
-    recovery: { name: "Recovery", tasks: [...MSG, "console3270", "consoleAscii", "load", "mount", "psw_restart", "reset_clear", "reset_normal", "single_object", "start_all", "stop_all", "interrupt"] },
+    recovery: { name: "Recovery", tasks: [...MSG, "console3270", "consoleAscii", "load", "load_media", "mount", "psw_restart", "reset_clear", "reset_normal", "single_object", "start_all", "stop_all", "interrupt"] },
     custom: { name: "Operational Customization", tasks: [...MSG, "profiles", "new_profile", "lp_add", "media_library", "osa_facilities"] },
     chpid: { name: "CHPID Operations", tasks: [...MSG, "configure_chpid", "chpid_pd", "osa_facilities", "details"] },
     change: { name: "Change Management", tasks: [...MSG, "system_info"] },
@@ -919,6 +919,7 @@ const TASKS = {
   grouping: { label: "Grouping", icon: ICONS.grouping, target: "both", help: "Create, change or delete user-defined groups of CPCs and images" },
   console3270: { label: "Integrated 3270 Console", icon: ICONS.console3270, target: "image", hmcOnly: true, help: "The image's integrated 3270 console (the SCLP 3270 interface, Hercules' SYSG device), through the SE (one per image)" },
   consoleAscii: { label: "Integrated ASCII Console", icon: ICONS.consoleAscii, target: "image", hmcOnly: true, help: "The image's integrated ASCII console (the SCLP ASCII interface, SYSC), through the SE (one per image). Hercules has no SYSC device yet, so a 3215 or 1052 line-mode console stands in for it" },
+  load_media: { label: "Load from Removable Media or Server", icon: ICONS.loadMedia, target: "image", help: "Load system software or a utility program from software in the media library: an ISO image of a CD/DVD, or an archive, with .ins files. Optionally assign the media for the operating system's use (SCLP disk I/O)." },
   lp_add: { label: "Logical Processor Add", icon: ICONS.cpAdd, target: "image", help: "Add initial or reserved CPs to an image: on the running system without reactivating it, in its activation profile, or both" },
   store_status: { label: "Store Status", icon: ICONS.store, target: ["image", "cp"], action: "store_status", help: "Store CP status at the save areas" },
   details: { label: "Details", icon: ICONS.details, target: ["cpc", "image", "cp", "chpid"], help: "Status and properties of the selected objects" },
@@ -977,7 +978,7 @@ async function runTask(id, sel = selected()) {
   }
   ({ single_object: singleObject, add_object: addObject, remove_object: objectDefs, hwmsg: openHwMessages, osmsg: openOsMessages,
      console3270: (s) => openConsoles(s, "3270"), consoleAscii: (s) => openConsoles(s, "ascii"), grouping: groupingTask,
-     load: openLoad, lp_add: openLpAdd, details: openDetails, mount: mountMedia, media_library: mediaLibrary,
+     load: openLoad, load_media: openLoadMedia, lp_add: openLpAdd, details: openDetails, mount: mountMedia, media_library: mediaLibrary,
      configure_chpid: configureChpids, osa_facilities: (s) => osaFacilities(s), chpid_pd: (s) => s.forEach((o) => chpidDetails(o, true)), system_info: systemInfo, activity: openActivity,
      profiles: openProfiles, new_profile: newProfile, display: openDisplay, hercules: openHercules })[id](sel);
 }
@@ -1266,9 +1267,68 @@ function openLoad(sel) {
       if (!(await confirmTask("Load", [o]))) return;
       win.close();
       relock("load", [o]);
-      progress("Load", [o], () => runLoad(o, body, t));
+      progress("Load", [o], () => runLoad(o, "load", body, t));
     }
   }).catch((e) => showError(e.message, "Load"));
+}
+
+// Load from Removable Media or Server (HMC and SE Operations Guides): first
+// the source, then the software on it.  The sources here are the media
+// library's software files (ISO images of a CD/DVD, or archives), with or
+// without assigning the media for the operating system's use.
+function openLoadMedia(sel) {
+  const objs = expandImages(sel);
+  const T = "Load from Removable Media or Server";
+  if (objs.length !== 1) return showError("Select one image to load.", T);
+  const o = objs[0];
+  api("GET", `/api/cpcs/${encodeURIComponent(o.cpc.id)}/media`).then((lib) => {
+    const soft = lib.files.filter((f) => f.kind === "software");
+    const lib1 = h("input", { type: "radio", name: "lmsrc", checked: true });
+    const lib2 = h("input", { type: "radio", name: "lmsrc" });
+    const pick = h("select", { size: 6, style: { width: "100%" } }, soft.map((f, i) => h("option", { value: f.name, selected: i === 0 }, `${f.name}  (${fmtSize(f.size)})`)));
+    const win = WM.create({
+      title: T, width: 560, height: 400, icon: ICONS.loadMedia,
+      content: (c) => c.append(
+        h("p", {}, "Select the source of the software to load."),
+        h("fieldset", {}, h("legend", {}, "Source"),
+          h("div", {}, h("label", {}, lib1, "Media library")),
+          h("div", {}, h("label", {}, lib2, "Media library and assign for operating system use"))),
+        h("p", {}, "Software in the media library (ISO images and archives):"),
+        soft.length ? pick : h("p", { class: "hint" }, "There is no software in the media library. Upload an ISO image or an archive with the Media Library task."),
+        h("div", { style: { flex: 1 } }),
+        h("div", { class: "buttons right" },
+          h("button", { class: "default", onclick: next, disabled: !soft.length }, "OK"),
+          h("button", { onclick: () => win.close() }, "Cancel"))),
+    });
+    async function next() {
+      const media = pick.value;
+      if (!media) return;
+      let r;
+      try { r = await api("GET", `/api/cpcs/${encodeURIComponent(o.cpc.id)}/media/${encodeURIComponent(media)}/ins`); }
+      catch (e) { return showError(e.message, T); }
+      win.close();
+      const rows = r.ins.map((p, i) => ({ p, b: h("input", { type: "radio", name: "lmins", checked: i === 0 }) }));
+      const w2 = WM.create({
+        title: `${T} - ${objName(o)}`, width: 560, height: 360, icon: ICONS.loadMedia,
+        content: (c) => c.append(
+          h("p", {}, `Select the software or utility program to load from ${media}:`),
+          h("div", { class: "listbox sunken", style: { flex: 1 } }, h("table", { class: "details" },
+            h("thead", {}, h("tr", {}, h("th", {}, ""), h("th", {}, "Software"))),
+            h("tbody", {}, rows.map((x) => h("tr", {}, h("td", {}, x.b), h("td", {}, x.p)))))),
+          h("div", { class: "buttons right" },
+            h("button", { class: "default", onclick: go }, "OK"),
+            h("button", { onclick: () => w2.close() }, "Cancel"))),
+      });
+      async function go() {
+        const ins = rows.find((x) => x.b.checked)?.p;
+        if (!ins) return;
+        if (!(await confirmTask(T, [o]))) return;
+        w2.close();
+        relock("load_media", [o]);
+        progress(T, [o], () => runLoad(o, "load_media", { media, ins, assign: lib2.checked }, 600));
+      }
+    }
+  }).catch((e) => showError(e.message, T));
 }
 
 // Logical Processor Add (SE Operations Guide, CPC Operational Customization):
@@ -1326,13 +1386,13 @@ function openLpAdd(sel) {
 // A load runs on in the SE after the request returns: its outcome comes as
 // a "load" event.  Events are collected from before the request is sent, so
 // an outcome that arrives first is not missed.
-function runLoad(o, body, timeout) {
+function runLoad(o, action, body, timeout) {
   const key = imgKey(o);
   const seen = [];
   let wake = null;
   const listener = (ev) => { if (ev.type === "load" && evCpcId(ev) + "/" + ev.image === key) { seen.push(ev); if (wake) wake(); } };
   S.listeners.add(listener);
-  return api("POST", imgPath(o.cpc.id, o.image.name, "actions/load"), body).then((r) => new Promise((resolve, reject) => {
+  return api("POST", imgPath(o.cpc.id, o.image.name, "actions/" + action), body).then((r) => new Promise((resolve, reject) => {
     const limit = setTimeout(() => finish(null), (timeout + 30) * 1000);
     function finish(ev) {
       clearTimeout(limit);
@@ -2885,7 +2945,7 @@ async function profileWindow(cpc, name, isNew) {
 // Each CPC's tape, DASD and card image files are kept on its Support Element.
 
 const mediaPath = (cpc, name) => `/api/cpcs/${encodeURIComponent(cpc.id)}/media` + (name ? "/" + encodeURIComponent(name) : "");
-const KIND_NAMES = { dasd: "DASD", tape: "Tape", card: "Card", print: "Printer", other: "Other" };
+const KIND_NAMES = { dasd: "DASD", tape: "Tape", card: "Card", print: "Printer", software: "Software", other: "Other" };
 
 function fmtSize(n) {
   if (n < 1024) return n + " bytes";

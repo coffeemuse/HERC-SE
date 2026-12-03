@@ -328,6 +328,23 @@ class SupportElement:
             if isinstance(r, web.Response):
                 return r
             result.update(r)
+        elif action == "load_media":
+            # Load from Removable Media or Server: a list-directed (.ins)
+            # load of software in the media library.  Assigned for operating
+            # system use, the guest can read the whole media through SCLP
+            # disk I/O (Linux hmcdrv); otherwise that is turned off.
+            name = clean(body.get("media", ""), "Media", 100)
+            dest = await self.media.software_dir(name)
+            ins = str(body.get("ins", ""))
+            if ins not in self.media.ins_files(dest):
+                return web.json_response({"error": f"Select the software to load from {name}"}, status=400)
+            path = os.path.join(dest, ins)
+            if re.search(r"\s", path):
+                return web.json_response({"error": "The path of the software contains blanks, which Hercules cannot load"}, status=400)
+            ld = {"address": path, "loadparm": "", "parm": "", "clear": True, "timeout": 600}
+            result["load"] = await self._start_load(img, ld, user, after=[f"sclproot {dest}" if body.get("assign") else "sclproot NONE"],
+                                                    label=f"{name} ({ins})")
+            result["assigned"] = bool(body.get("assign"))
         elif action == "lp_add":
             r = await self._lp_add(img, profile, body)
             if isinstance(r, web.Response):
@@ -437,7 +454,7 @@ class SupportElement:
             await self._emit({"type": "inventory"})
         return {"initial": initial, "reserved": reserved}
 
-    async def _start_load(self, img, ld: dict, user) -> int:
+    async def _start_load(self, img, ld: dict, user, after=(), label="") -> int:
         """Start a load and watch it: store status first for a Normal load
         if the profile says so, then ipl.  The load is complete once a CP
         has run past the IPL PSW; it fails on an ipl error, a disabled wait,
@@ -448,6 +465,8 @@ class SupportElement:
             await img.command("store")
         sent = time.monotonic()
         await img.command(self._load_cmd(ld))
+        for cmd in after:
+            await img.command(cmd)
         timeout = ld.get("timeout") or 60
         where = f"{self.cpc['name']}.{img.name}"
 
@@ -471,7 +490,7 @@ class SupportElement:
                     text = "The image check-stopped during the load"
                     break
                 if img.ipl_ran:
-                    ok, text = True, f"Load of {where} from {ld['address']} completed"
+                    ok, text = True, f"Load of {where} from {label or ld['address']} completed"
                     break
             if img.running:
                 await img._hw("SE0030I" if ok else "SE0031E", text)

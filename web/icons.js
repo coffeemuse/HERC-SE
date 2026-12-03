@@ -68,6 +68,9 @@ const ICONS = (() => {
     hmc: s(`<rect x="4" y="6" width="40" height="28" fill="#3c3c46" stroke="#000"/><rect x="7" y="9" width="34" height="22" fill="#2a3f8f"/><rect x="10" y="13" width="6" height="14" fill="#c6c6c6"/><rect x="18" y="13" width="6" height="14" fill="#c6c6c6"/><rect x="26" y="13" width="6" height="14" fill="#c6c6c6"/><rect x="16" y="34" width="16" height="4" fill="#9a9a9a"/><rect x="8" y="38" width="32" height="5" fill="#c6c6c6" stroke="#000"/>`),
     cp: s(`<rect x="12" y="12" width="24" height="24" fill="#4a4a58" stroke="#000"/><rect x="17" y="17" width="14" height="14" fill="#b8b8c8" stroke="#000"/>
       <path d="M16 6v6M22 6v6M28 6v6M34 6v6M16 36v6M22 36v6M28 36v6M34 36v6M6 16h6M6 22h6M6 28h6M36 16h6M36 22h6M36 28h6" stroke="#000" stroke-width="2"/>`),
+    loadMedia: s(`<circle cx="20" cy="22" r="17" fill="#d8dce8" stroke="#000"/><circle cx="20" cy="22" r="11" fill="none" stroke="#9aa0b8" stroke-width="2"/>
+      <circle cx="20" cy="22" r="4" fill="#fff" stroke="#000"/><path d="M38 20 v16 M31 30 l7 7 7-7" stroke="#2a3f8f" stroke-width="4" fill="none"/>
+      <rect x="28" y="40" width="20" height="6" fill="#3c3c46" stroke="#000"/>`),
     cpAdd: s(`<rect x="6" y="10" width="24" height="24" fill="#4a4a58" stroke="#000"/><rect x="11" y="15" width="14" height="14" fill="#b8b8c8" stroke="#000"/>
       <path d="M10 4v6M18 4v6M26 4v6M10 34v6M18 34v6M26 34v6M0 14h6M0 22h6M0 30h6" stroke="#000" stroke-width="2"/>
       <circle cx="36" cy="36" r="10" fill="#18a018" stroke="#000"/><rect x="34" y="29" width="4" height="14" fill="#fff"/><rect x="29" y="34" width="14" height="4" fill="#fff"/>`),
