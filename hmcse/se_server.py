@@ -9,6 +9,7 @@ import argparse
 import json
 import asyncio
 import os
+import sys
 import platform
 import re
 import secrets
@@ -29,6 +30,7 @@ from .osa import OsaFacilities
 from .reset import ResetProfiles
 from .schedule import Scheduler
 from .profile_data import ProfileData
+from . import backup
 from . import processors as ptypes
 
 NAME_RE = re.compile(r"^[A-Z0-9][A-Z0-9_]{0,7}$")
@@ -114,11 +116,22 @@ class SupportElement:
         self.reset = ResetProfiles(self)
         self.schedule = Scheduler(self)
         self.profile_data = ProfileData(self)
+        self.backup = backup.SEBackup(self)
         self._load_watch: dict = {}
 
     @property
     def cpc(self) -> dict:
         return self.config.data.get("cpc", {})
+
+    def reload_images(self):
+        """Images for the image profiles, after the profiles were replaced
+        (Restore Critical Data); only while no image is active."""
+        names = set(self.config.data.get("images", {}))
+        for name in list(self.images):
+            if name not in names:
+                del self.images[name]
+        for name in sorted(names - set(self.images)):
+            self._make_image(name)
 
     def _make_image(self, name: str) -> HerculesImage:
         img = HerculesImage(name, os.path.join(self.data_dir, "images", name), self._emit)
@@ -223,6 +236,7 @@ class SupportElement:
         self.reset.routes(r)
         self.schedule.routes(r)
         self.profile_data.routes(r)
+        self.backup.routes(r)
         r.add_get("/api/cpcs/{cpc}/images/{image}/profile", self.get_profile)
         r.add_put("/api/cpcs/{cpc}/images/{image}/profile", self.put_profile)
         r.add_delete("/api/cpcs/{cpc}/images/{image}/profile", self.delete_profile)
@@ -959,7 +973,11 @@ def main():
     ap.add_argument("--host", default="0.0.0.0")
     ap.add_argument("--port", type=int, default=9950)
     common.add_background_arg(ap)
+    ap.add_argument("--restore", metavar="FILE", help="restore the critical data of a backup (Backup Critical "
+                    "Data) and exit, as after the SE's disk was replaced; then start it as usual")
     args = ap.parse_args()
+    if args.restore:
+        sys.exit(backup.restore_cli(args.restore, "se", args.config, args.data))
     se = SupportElement(args.config, args.data, args.background)
     common.announce_setup(se.console)
     common.run(se.build_app(), args.host, args.port)

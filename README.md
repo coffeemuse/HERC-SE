@@ -72,6 +72,7 @@ area (right), with resizable borders.
 | CP Toolbox (SE) | Start, Stop (single CPs), Alter/Display, Store Status, PSW Restart, Interrupt, Hercules Command | `cpu`, `start`, `stop`, `psw`, `gpr`, `cr`, `r`, `v`, `store` |
 | Object Definition (HMC) | Add Object Definition, Remove Object Definition | |
 | Monitor | Monitors Dashboard, System Activity | `qproc`, `devlist` |
+| Service | Backup Critical Data, Restore Critical Data (HMC console action: Backup Critical Console Data) | |
 
 Every task list also has Hardware Messages and Operating System Messages.
 
@@ -116,8 +117,8 @@ Every task list also has Hardware Messages and Operating System Messages.
     message of the console (SE0040I, or SE0041E on failure); an occurrence
     missed while the SE was not running is skipped with SE0042W. The guides'
     code change, LPAR weight, time source and service data operations have
-    nothing to act on here, and Backup critical hard disk information will
-    come with the backup task.
+    nothing to act on here; Backup critical hard disk information makes a
+    Backup Critical Data backup on the SE's hard drive.
   * **Export/Import Profile Data** (System Programmer, Service; CPC Operational
     Customization) exports the CPC's reset and image profiles, and which one
     is its activation profile, to the hard drive (saved copies on the SE,
@@ -129,12 +130,30 @@ Every task list also has Hardware Messages and Operating System Messages.
     none. Profiles in the data replace those of the same name; the others are
     kept. *Assign the activation profile* also makes the data's activation
     profile the CPC's.
+* **Backup Critical Data** (System Programmer, Service; Service task list)
+  backs up the critical data of the CPC's Support Element to its hard drive:
+  its configuration file (users, image and reset profiles, scheduled
+  operations, settings) and its OSA/SF and OSA-ICC configurations and saved
+  profile data, as one `.tgz` archive. The 10 newest are kept; *Copy to Media*
+  downloads one (the removable media). Media Library volumes are not critical
+  data and are not included. **Backup Critical Console Data**, an HMC console
+  action, does the same for the HMC's configuration (its Support Element
+  definitions, users, groups and emulators). Backups can also be scheduled
+  with Customize Scheduled Operations.
+* **Restore Critical Data** (Service Representative only) restores a backup
+  from the SE's hard drive or from removable media (an uploaded file). The
+  backup must be of the same CPC, and every image must be deactivated first.
+  The SE keeps its current API token, so the HMCs stay connected. A console
+  whose disk was replaced is restored before it is started:
+  `python3 -m hmcse.se_server --restore FILE --config ... --data ...` (or
+  `hmcse.hmc_server --restore FILE --config ...`) restores and exits.
 
   | | |
   |---|---|
   | ![Reset profile, Partitions page](screenshots/43-reset-profile.png) | ![Power-on Reset](screenshots/44-power-on-reset.png) |
   | ![Customize Automatic Activation](screenshots/46-auto-activation.png) | ![Set up a Scheduled Operation](screenshots/47-scheduled-operations.png) |
-  | ![Export/Import Profiles](screenshots/48-profile-data.png) | |
+  | ![Export/Import Profiles](screenshots/48-profile-data.png) | ![Backup Critical Data](screenshots/49-backup-critical.png) |
+  | ![Restore Critical Data](screenshots/50-restore-critical.png) | |
 * **Load** has the guide's *Store status* option (Normal load only: Hercules
   `store` before the `ipl`) and a *Time-out value* of 60-600 seconds, also on the
   Load page of the image profile. The load ends when the processor leaves the IPL
@@ -254,9 +273,9 @@ setup creates five default user IDs, each with the user role of the same name:
 |---|---|---|---|
 | OPERATOR | PASSWORD | Operator | Messages, Activate, Deactivate, Reset Normal/Clear, Load, Mount Media, integrated consoles, view activation profiles |
 | ADVANCED | PASSWORD | Advanced Operator | Operator tasks, plus Start/Stop All, PSW Restart, Interrupt, CP Start/Stop, Object Locking Settings |
-| SYSPROG | PASSWORD | System Programmer | Advanced Operator tasks, plus Customize/Delete Activation Profiles, Media Library, Store Status, Power-on Reset, Automatic Activation, Customize Scheduled Operations, Export/Import Profile Data, Alter/Display, Logical Processor Add, Load from Removable Media or Server, System I/O Configuration Analyzer, Hercules commands, OSA Advanced Facilities (with OSA/SF and OSA-ICC), Grouping, SE API token, Configure 3270 Emulators (HMC) |
+| SYSPROG | PASSWORD | System Programmer | Advanced Operator tasks, plus Customize/Delete Activation Profiles, Media Library, Store Status, Power-on Reset, Automatic Activation, Customize Scheduled Operations, Export/Import Profile Data, Backup Critical Data (and Console Data, HMC), Alter/Display, Logical Processor Add, Load from Removable Media or Server, System I/O Configuration Analyzer, Hercules commands, OSA Advanced Facilities (with OSA/SF and OSA-ICC), Grouping, SE API token, Configure 3270 Emulators (HMC) |
 | ACSADMIN | PASSWORD | Access Administrator | User Profiles, Add/Remove Object Definition, Grouping, SE API token. It cannot operate the hardware. |
-| SERVICE | SERVMODE | Service Representative | Hardware tasks as the system programmer, except customizing profiles and Grouping; Add Object Definition |
+| SERVICE | SERVMODE | Service Representative | Hardware tasks as the system programmer, except customizing profiles and Grouping; Add Object Definition, Restore Critical Data |
 
 Everyone can view messages, details, console events and System Activity, use
 Single Object Operations, User Settings and Change Password. Letter case is not
@@ -522,6 +541,8 @@ boots under Hercules and runs interactively in Operating System Messages.
   give shell access to the Hercules user. The Service Representative role can enter
   Hercules commands, so treat it the same way. Shell, script and module-loading statements are
   refused.
+* A backup (Backup Critical Data or Console Data) holds the console's password
+  hashes and API tokens. Keep downloaded backups as safely as the console.
 * Run the SE as an ordinary user, not root.
 * An OSC channel's physical ports accept TN3270E clients from anywhere that can
   reach the address they listen on, with no logon of their own: what a client sees

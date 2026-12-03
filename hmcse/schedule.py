@@ -7,10 +7,11 @@ is scheduled to run once, or to repeat: on chosen days of the week
 The window lists each operation's object (the CPC), date, time, operation
 and remaining repetitions.
 
-Of the guides' operations, two act on something here: Activate selected CPC
-(with its activation profile, or a chosen reset profile) and Deactivate
-(Power off) selected CPC.  The code change, LPAR weight, time source and
-service data operations have nothing to act on.  The SE keeps and runs the
+Of the guides' operations, three act on something here: Activate selected
+CPC (with its activation profile, or a chosen reset profile), Deactivate
+(Power off) selected CPC, and Backup critical hard disk information (a
+Backup Critical Data backup, kept on the SE's disk).  The code change, LPAR
+weight, time source and service data operations have nothing to act on.  The SE keeps and runs the
 schedule, so it runs while no HMC is connected; the HMC's task works on the
 schedules of the SEs of the selected CPCs.
 
@@ -32,6 +33,7 @@ from aiohttp import web
 OPERATIONS = {
     "activate": "Activate selected CPC",
     "deactivate": "Deactivate (Power off) selected CPC",
+    "backup": "Backup critical hard disk information",
 }
 MAX_OPERATIONS = 100
 MAX_REPETITIONS = 999
@@ -263,7 +265,7 @@ class Scheduler:
                 self._advance(op)
                 changed = True
                 continue
-            if self.se.reset.busy:
+            if self.se.reset.busy and op["operation"] != "backup":
                 continue                # try again on the next check
             await self._run(op, what)
             op["last"] = what
@@ -276,6 +278,14 @@ class Scheduler:
     async def _run(self, op, what):
         reset = self.se.reset
         action = op["operation"]
+        if action == "backup":
+            self.se.console.log_event("SCHEDULE", f"Running {what}")
+            try:
+                bid, _ = self.se.backup.make("SCHEDULE")
+                await self.se.console.console_message("SE0040I", f"{what}: backup {bid} made")
+            except OSError as e:
+                await self.se.console.console_message("SE0041E", f"{what}: {e}")
+            return
         name = ""
         if action == "activate":
             name = op.get("profile") or reset.assigned

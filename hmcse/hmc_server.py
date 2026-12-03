@@ -6,6 +6,7 @@ import argparse
 import asyncio
 import json
 import os
+import sys
 import re
 import time
 import uuid
@@ -13,7 +14,7 @@ import uuid
 import aiohttp
 from aiohttp import web
 
-from . import common
+from . import backup, common
 from .common import ACTION_TASK, Console, ConfigFile
 from .console import TelnetConsole
 
@@ -119,6 +120,7 @@ class HMC:
         self.config = ConfigFile(config_path, {})
         self.config.data.setdefault("se_definitions", [])
         self.console = Console(self.config, "hmc", background)
+        self.backup = backup.ConsoleBackup(self)
         self.links: dict[str, SELink] = {}
         self.http: aiohttp.ClientSession | None = None
 
@@ -178,6 +180,9 @@ class HMC:
         r.add_route("*", "/api/cpcs/{cpc}/auto_activation", self.cpc_forward)
         r.add_route("*", "/api/cpcs/{cpc}/schedule{rest:(/.*)?}", self.cpc_forward)
         r.add_route("*", "/api/cpcs/{cpc}/profile_data{rest:(/.*)?}", self.cpc_forward)
+        r.add_route("*", "/api/cpcs/{cpc}/backups{rest:(/.*)?}", self.cpc_backup)
+        r.add_post("/api/cpcs/{cpc}/restore", self.cpc_backup)
+        self.backup.routes(r)
         r.add_route("*", "/api/cpcs/{cpc}/media", self.media)
         r.add_route("*", "/api/cpcs/{cpc}/media/{name}", self.media)
         r.add_get("/api/cpcs/{cpc}/media/{name}/ins", self.media_ins)
@@ -450,6 +455,17 @@ class HMC:
             self.console.log_event(user, f"{request.method} {rest} on {cpc_name}")
         return web.json_response(data, status=status)
 
+    async def cpc_backup(self, request):
+        """Backup Critical Data and Restore Critical Data of a CPC: the SE
+        keeps the backups; downloads and uploads are streamed through."""
+        restore = request.path.endswith("/restore")
+        user, _ = self.console.require(request, "restore_critical" if restore else "backup_critical")
+        link, cpc_name = self.link_for(request.match_info["cpc"])
+        path = f"/api/cpcs/{cpc_name}/" + ("restore" if restore else "backups" + request.match_info.get("rest", ""))
+        if request.method != "GET":
+            self.console.log_event(user, f"{request.method} {path.split('/', 4)[-1]} on {cpc_name}")
+        return await self._relay(request, link.base + path, link.headers(user))
+
     async def sioc(self, request):
         """System Input/Output Configuration Analyzer data for a CPC, from its SE."""
         user, _ = self.console.require(request, "sioc")
@@ -558,7 +574,11 @@ def main():
     ap.add_argument("--config", default=os.path.expanduser("~/.hmcse/hmc_config.json"))
     ap.add_argument("--host", default="0.0.0.0")
     ap.add_argument("--port", type=int, default=9960)
+    ap.add_argument("--restore", metavar="FILE", help="restore a Backup Critical Console Data archive "
+                    "and exit, as after the HMC's disk was replaced; then start it as usual")
     args = ap.parse_args()
+    if args.restore:
+        sys.exit(backup.restore_cli(args.restore, "hmc", args.config, None))
     hmc = HMC(args.config, "none")
     common.announce_setup(hmc.console)
     common.run(hmc.build_app(), args.host, args.port)

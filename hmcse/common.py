@@ -58,6 +58,9 @@ TASK_ROLES = {
     "auto_activation": _SYS,                # Automatic Activation (CPC Operational Customization)
     "scheduled_operations": _SYS,           # Customize Scheduled Operations
     "profile_data": _SYS,                   # Export/Import Profile Data
+    "backup_critical": _SYS,                # Backup Critical Data (of a CPC's SE)
+    "restore_critical": {_SV},              # Restore Critical Data
+    "backup_console": _SYS,                 # Backup Critical Console Data (HMC)
     "profiles": _OPS,                       # View Activation Profiles
     "customize_profiles": {_S},             # Customize/Delete Activation Profiles
     "grouping": {_S, _AC},

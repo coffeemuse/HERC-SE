@@ -881,6 +881,7 @@ const TASK_LISTS = {
     change: { name: "Change Management", tasks: [...MSG, "system_info"] },
     toolbox: { name: "CP Toolbox", tasks: [...MSG, "start_cp", "stop_cp", "display", "store_status", "psw_restart", "interrupt", "hercules"] },
     monitor: { name: "Monitor", tasks: [...MSG, "monitors_dashboard", "activity"] },
+    service: { name: "Service", tasks: [...MSG, "backup_critical", "restore_critical"] },
   },
   hmc: {
     daily: { name: "Daily", tasks: [...MSG, "activate", "reset_normal", "deactivate", "start_all", "stop_all", "grouping", "details"] },
@@ -891,6 +892,7 @@ const TASK_LISTS = {
     objdef: { name: "Object Definition", tasks: [...MSG, "add_object", "remove_object"] },
     config: { name: "Configuration", tasks: [...MSG, "sioc"] },
     monitor: { name: "Monitor", tasks: [...MSG, "monitors_dashboard", "activity"] },
+    service: { name: "Service", tasks: [...MSG, "backup_critical", "restore_critical"] },
   },
 };
 
@@ -900,8 +902,10 @@ const TASKS = {
   activate: { label: "Activate", icon: ICONS.power, target: "both", action: "activate", help: "Activate the selected images from their image profiles, or a CPC from its activation (reset) profile: a power-on reset if one is needed, then the profile's partitions in order, loaded as their image profiles say" },
   deactivate: { label: "Deactivate", icon: ICONS.powerOff, target: "both", action: "deactivate", confirm: true, help: "End the selected images, or every image of a CPC" },
   auto_activation: { label: "Automatic Activation", icon: ICONS.autoAct, target: "cpc", help: "Whether the CPC is activated automatically when power is restored (here: when its Support Element starts), with the reset profile it was last activated with" },
-  scheduled_operations: { label: "Customize Scheduled Operations", icon: ICONS.schedule, target: "cpc", help: "Schedule Activate or Deactivate of the selected CPCs to run at a later time, once or repeated; view, delete and sort the scheduled operations" },
+  scheduled_operations: { label: "Customize Scheduled Operations", icon: ICONS.schedule, target: "cpc", help: "Schedule Activate, Deactivate or Backup Critical Data of the selected CPCs to run at a later time, once or repeated; view, delete and sort the scheduled operations" },
   profile_data: { label: "Export/Import Profile Data", icon: ICONS.profileData, target: "cpc", help: "Export the CPC's activation profiles to the Support Element's hard drive or to removable media (a file), or import them from there" },
+  backup_critical: { label: "Backup Critical Data", icon: ICONS.backup, target: "cpc", help: "Back up the critical data of the CPC's Support Element (its configuration, profiles, schedules and OSA configurations) to its hard drive, and copy a backup to removable media (a file)" },
+  restore_critical: { label: "Restore Critical Data", icon: ICONS.restore, target: "cpc", help: "Restore the critical data of the CPC's Support Element from a backup on its hard drive or on removable media; the CPC must be deactivated" },
   power_on_reset: { label: "Power-on Reset", icon: ICONS.por, target: "cpc", help: "Initialize the CPC with a reset profile: every image is ended. Activate the CPC afterwards to activate its partitions." },
   reset_normal: { label: "Reset Normal", icon: ICONS.reset, target: "both", action: "reset_normal", confirm: true, help: "System reset" },
   reset_clear: { label: "Reset Clear", icon: ICONS.resetClear, target: "both", action: "reset_clear", confirm: true, help: "System reset with storage cleared" },
@@ -991,7 +995,9 @@ async function runTask(id, sel = selected()) {
      console3270: (s) => openConsoles(s, "3270"), consoleAscii: (s) => openConsoles(s, "ascii"), grouping: groupingTask,
      load: openLoad, load_media: openLoadMedia, lp_add: openLpAdd, details: openDetails, mount: mountMedia, media_library: mediaLibrary,
      configure_chpid: configureChpids, osa_facilities: (s) => osaFacilities(s), chpid_pd: (s) => s.forEach((o) => chpidDetails(o, true)), system_info: systemInfo, activity: openActivity, monitors_dashboard: monitorsDashboard, sioc: (sel) => sel.forEach((o) => siocAnalyzer(o.cpc)),
-     power_on_reset: porWindow, auto_activation: autoActivation, scheduled_operations: scheduledOperations, profile_data: (sel) => sel.filter((o) => o.kind === "cpc").forEach((o) => profileData(o.cpc)), profiles: openProfiles, new_profile: newProfile, display: openDisplay, hercules: openHercules })[id](sel);
+     power_on_reset: porWindow, auto_activation: autoActivation, scheduled_operations: scheduledOperations, profile_data: (sel) => sel.filter((o) => o.kind === "cpc").forEach((o) => profileData(o.cpc)),
+     backup_critical: (sel) => sel.filter((o) => o.kind === "cpc").forEach((o) => backupWindow(o.cpc, false)),
+     restore_critical: (sel) => sel.filter((o) => o.kind === "cpc").forEach((o) => backupWindow(o.cpc, true)), profiles: openProfiles, new_profile: newProfile, display: openDisplay, hercules: openHercules })[id](sel);
 }
 
 // Object Locking Settings > Relock after a task has been run.
@@ -3618,6 +3624,91 @@ async function profileData(cpc) {
   }
 }
 
+// Backup Critical Data and Restore Critical Data of a CPC's Support Element,
+// and Backup Critical Console Data of the HMC (cpc null).  Backups are kept on
+// the console's hard drive; a download is the copy on removable media.
+async function backupWindow(cpc, restore) {
+  const T = restore ? "Restore Critical Data" : cpc ? "Backup Critical Data" : "Backup Critical Console Data";
+  const base = cpc ? `/api/cpcs/${encodeURIComponent(cpc.id)}` : "/api/console";
+  let data;
+  try { data = await api("GET", base + "/backups"); } catch (e) { showError(e.message, T); return; }
+  let chosen = null;
+  const rows = h("tbody");
+  const err = h("div", { class: "error" });
+  const file = h("input", { type: "file", accept: ".tgz,.gz,application/gzip" });
+  const when = (t) => new Date(t * 1000).toLocaleString();
+  const size = (n) => (n < 1024 ? `${n} bytes` : `${(n / 1024).toFixed(1)} KB`);
+  const fill = () => {
+    if (chosen && !data.backups.some((x) => x.id === chosen)) chosen = null;
+    chosen = chosen || data.backups[0]?.id || null;
+    rows.replaceChildren(...(data.backups.length ? data.backups.map((x) => h("tr", { class: x.id === chosen ? "sel" : "", onclick: () => { chosen = x.id; fill(); } },
+      h("td", {}, when(x.created)), h("td", {}, x.by), h("td", {}, x.console_name), h("td", {}, size(x.size))))
+      : [h("tr", {}, h("td", { colspan: 4 }, "There are no backups on the hard drive."))]));
+  };
+  fill();
+  const what = cpc ? `the Support Element of ${cpc.name}` : "this Hardware Management Console";
+  const intro = restore
+    ? `Restore replaces the configuration, profiles, scheduled operations and OSA configurations of ${what} with those of a backup of the same CPC. Every image must be deactivated first. Select a backup on the hard drive, or restore from removable media.`
+    : `Back up the critical data of ${what} to its hard drive. Select a backup and click Copy to Media to save it as a file. A backup holds password hashes: keep the file safe.`;
+  const list = h("div", { class: "listbox sunken", style: { height: "150px" } }, h("table", { class: "details" },
+    h("thead", {}, h("tr", {}, ...["Backed up", "By", "Console", "Size"].map((x) => h("th", {}, x)))), rows));
+  const btn = (label, fn, cls) => h("button", { class: cls || "", onclick: fn }, label);
+  const win = WM.create({
+    title: cpc ? `${T} - ${cpc.name}` : T, width: 600, height: restore ? 440 : 400, icon: restore ? ICONS.restore : ICONS.backup,
+    content: (c) => c.append(h("p", {}, intro), list,
+      ...(restore
+        ? [h("div", { class: "buttons" }, btn("Restore", () => doRestore(false), "default")),
+          h("div", { class: "form" }, ...field("Removable media", file)),
+          h("div", { class: "buttons" }, btn("Restore from Media", () => doRestore(true)))]
+        : [h("div", { class: "buttons" }, btn("Back Up Now", doBackup, "default"), btn("Copy to Media", copy), btn("Delete", del))]),
+      err, h("div", { style: { flex: 1 } }),
+      h("div", { class: "buttons right" }, btn("Close", () => win.close()))),
+  });
+  async function refresh() { data = await api("GET", base + "/backups"); fill(); }
+  async function doBackup() {
+    err.textContent = "";
+    try {
+      const r = await api("POST", base + "/backups");
+      chosen = r.id; await refresh();
+      messageBox(T, `The critical data of ${what} was backed up (${r.id}).`, [["OK", null]]);
+    } catch (e) { err.textContent = e.message; }
+  }
+  function copy() {
+    if (!chosen) return (err.textContent = "Select a backup.");
+    const a = h("a", { href: ROOT + base + "/backups/" + chosen, download: "" });
+    document.body.append(a); a.click(); a.remove();
+  }
+  async function del() {
+    if (!chosen) return (err.textContent = "Select a backup.");
+    if (!(await messageBox(T, "Delete the selected backup from the hard drive?", [["Yes", true], ["No", false]]))) return;
+    try { await api("DELETE", base + "/backups/" + chosen); await refresh(); } catch (e) { err.textContent = e.message; }
+  }
+  async function doRestore(media) {
+    err.textContent = "";
+    let body, about;
+    if (media) {
+      body = file.files[0];
+      if (!body) return (err.textContent = "Select a backup file.");
+      about = body.name;
+    } else {
+      const x = data.backups.find((b) => b.id === chosen);
+      if (!x) return (err.textContent = "Select a backup.");
+      about = `the backup of ${when(x.created)}`;
+    }
+    if (!(await messageBox(T, `Restore the critical data of ${cpc.name} from ${about}?\n\nThe current configuration, profiles and scheduled operations are replaced.`,
+      [["Restore", true], ["Cancel", false]]))) return;
+    try {
+      const resp = await fetch(ROOT + base + "/restore" + (media ? "" : "?id=" + encodeURIComponent(chosen)), {
+        method: "POST", credentials: "same-origin", body: media ? body : undefined,
+        headers: media ? { "Content-Type": "application/gzip" } : {} });
+      const r = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(r.error || `Request failed (HTTP ${resp.status})`);
+      refreshCpcs();
+      messageBox(T, r.text + ".", [["OK", null]]);
+    } catch (e) { err.textContent = e.message; }
+  }
+}
+
 function newProfile(sel) {
   const cpc = sel[0].cpc;
   const name = h("input", { id: "np-name", type: "text", maxlength: 8 });
@@ -4316,6 +4407,7 @@ function consoleActions() {
   if (can("user_profiles")) a.push(["User Profiles", ICONS.users, users]);
   if (settingsActions().length) a.push([settingsFolderName(), ICONS.settings, () => { S.consoleFolder = "settings"; render(); }]);
   if (se && can("api_settings")) a.push(["SE API Token", ICONS.key, seToken]);
+  if (!se && can("backup_console")) a.push(["Backup Critical Console Data", ICONS.backup, () => backupWindow(null, false)]);
   if (!se && !S.session.soo && can("emulators")) a.push(["Configure 3270 Emulators", ICONS.console3270, configureEmulators]);
   a.push(["Logoff", ICONS.logoff, logoff]);
   return sortActions(a);
