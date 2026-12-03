@@ -329,6 +329,37 @@ function setupWindow(product) {
   }
 }
 
+// Create Welcome Text: the message and classification label on the logon
+// window (the label at its top and bottom).
+const welcomeLabel = (t) => h("div", { class: "classification" }, t);
+function welcomeParts() {
+  const w = S.session.welcome || {};
+  return [w.label ? welcomeLabel(w.label) : null,
+    w.text ? h("div", { class: "welcome-text sunken" }, w.text) : null].filter(Boolean);
+}
+function createWelcomeText() {
+  const T = "Create Welcome Text";
+  const w = S.session.welcome || {};
+  const text = h("textarea", { rows: 10, maxlength: 4000, style: { width: "100%" } }, w.text || "");
+  const label = h("input", { type: "text", value: w.label || "", maxlength: 60, style: { width: "100%" } });
+  const err = h("div", { class: "error" });
+  const win = WM.create({
+    title: T, width: 600, height: 440, icon: ICONS.welcome,
+    content: (c) => c.append(
+      h("p", {}, "The message and classification label are shown on the logon window, before anyone logs on. Leave both blank to show none."),
+      h("div", { class: "form" }, ...field("Classification label", label, "e.g. CONFIDENTIAL; shown at the top and bottom")),
+      h("div", {}, "Message:"), text, err, h("div", { style: { flex: 1 } }),
+      h("div", { class: "buttons right" }, h("button", { class: "default", onclick: save }, "OK"), h("button", { onclick: () => win.close() }, "Cancel"))),
+  });
+  async function save() {
+    try {
+      await api("PUT", "/api/welcome-text", { text: text.value, label: label.value });
+      S.session.welcome = label.value.trim() || text.value.trim() ? { text: text.value, label: label.value.trim() } : {};
+      win.close(); messageBox(T, "The welcome text was saved. It is shown at the next logon.");
+    } catch (e) { err.textContent = e.message; }
+  }
+}
+
 function logonWindow(product) {
   const user = h("input", { id: "lo-user", type: "text", autocomplete: "username" });
   const pw = h("input", { id: "lo-pw", type: "password", autocomplete: "current-password" });
@@ -342,11 +373,13 @@ function logonWindow(product) {
   user.addEventListener("keydown", (e) => e.key === "Enter" && pw.focus());
   WM.create({
     title: `${product} Logon${S.session.console_name ? " - " + S.session.console_name : ""}`,
-    width: 440, height: 360, noClose: true, noMin: true, noMax: true,
-    content: (c) => c.append(brand(product),
+    width: S.session.welcome?.text ? 560 : 440, height: 360 + (S.session.welcome?.text ? 190 : 0) + (S.session.welcome?.label ? 20 : 0),
+    noClose: true, noMin: true, noMax: true,
+    content: (c) => c.append(...welcomeParts(), brand(product),
       h("div", { class: "form" }, ...field("User ID", user), ...field("Password", pw)),
       err,
-      h("div", { class: "buttons right" }, h("button", { class: "default", onclick: go }, "Logon"))),
+      h("div", { class: "buttons right" }, h("button", { class: "default", onclick: go }, "Logon")),
+      ...(S.session.welcome?.label ? [h("div", { style: { flex: 1 } }), welcomeLabel(S.session.welcome.label)] : [])),
   });
 }
 
@@ -4535,6 +4568,7 @@ function consoleActions() {
     ["User Settings", ICONS.usersettings, userSettings],
   ];
   if (can("users_tasks")) a.push(["Users and Tasks", ICONS.usersTasks, usersAndTasks]);
+  if (can("welcome_text")) a.push(["Create Welcome Text", ICONS.welcome, createWelcomeText]);
   if (!S.session.soo) a.push(["Change Password", ICONS.key, changePassword]);
   if (can("user_profiles")) a.push(["User Profiles", ICONS.users, users]);
   if (settingsActions().length) a.push([settingsFolderName(), ICONS.settings, () => { S.consoleFolder = "settings"; render(); }]);

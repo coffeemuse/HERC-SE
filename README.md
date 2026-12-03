@@ -283,6 +283,13 @@ Every task list also has Hardware Messages and Operating System Messages.
   to the console: roles, logon time, last activity, address, and the task
   windows each has open. *Log Off* ends a session: your own, or anyone's for
   the Access Administrator.
+* **Create Welcome Text** (Console Actions, Access Administrator): a message
+  and a classification label (for example *INTERNAL USE ONLY*) shown on the
+  logon window, the label at its top and bottom.
+
+  | | |
+  |---|---|
+  | ![Users and Tasks](screenshots/54-users-tasks.png) | ![Welcome text on the logon window](screenshots/55-welcome-text.png) |
 * You cannot log off while task windows are open. Closing the workplace window
   logs off too, back to the logon window.
 * **Window List** (Ctrl+Esc, or Window List on any window's system menu), as on
@@ -306,7 +313,7 @@ setup creates five default user IDs, each with the user role of the same name:
 | OPERATOR | PASSWORD | Operator | Messages, Activate, Deactivate, Reset Normal/Clear, Load, Mount Media, integrated consoles, view activation profiles |
 | ADVANCED | PASSWORD | Advanced Operator | Operator tasks, plus Start/Stop All, PSW Restart, Interrupt, CP Start/Stop, Object Locking Settings |
 | SYSPROG | PASSWORD | System Programmer | Advanced Operator tasks, plus Customize/Delete Activation Profiles (with the partition time offset), Media Library, Store Status, Power-on Reset, Automatic Activation, Customize Scheduled Operations, Export/Import Profile Data, Backup Critical Data (and Console Data, HMC), Alter/Display, Stop on CP Address Match, Logical Processor Add, Load from Removable Media or Server, System I/O Configuration Analyzer, Hercules commands, OSA Advanced Facilities (with OSA/SF and OSA-ICC), Grouping, SE API token, Configure 3270 Emulators (HMC) |
-| ACSADMIN | PASSWORD | Access Administrator | User Profiles, Add/Change/Remove Object Definition, Grouping, SE API token. It cannot operate the hardware. |
+| ACSADMIN | PASSWORD | Access Administrator | User Profiles, Create Welcome Text, Add/Change/Remove Object Definition, Grouping, SE API token. It cannot operate the hardware. |
 | SERVICE | SERVMODE | Service Representative | Hardware tasks as the system programmer, except customizing profiles and Grouping; Add and Change Object Definition, Restore Critical Data |
 
 Everyone can view messages, details, console events and System Activity, use

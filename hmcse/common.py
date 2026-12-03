@@ -72,6 +72,7 @@ TASK_ROLES = {
     "media_library": _SYS,                  # Access Removable Media: upload, create, delete
     "mount_media": _OPS,                    # mount and unload media on an image's devices
     "users_tasks": _ALL,                    # Users and Tasks (console action)
+    "welcome_text": {_AC},                  # Create Welcome Text (console action)
     "add_object": {_AC, _SV}, "change_object": {_AC, _SV}, "remove_object": {_AC},
     # Console tasks
     "console_events": _ALL, "user_settings": _ALL, "change_password": _ALL,
@@ -286,6 +287,8 @@ class Console:
                 "version": __version__,
                 "books": bool(hercules_docs()),
                 "soo": bool(user) and self.mode == "se" and bool(request.headers.get("X-SOO-Role")),
+                # Create Welcome Text: shown before logon, so to anyone.
+                "welcome": self.config.data.get("welcome_text") or {},
             }
             if extra_session_info:
                 info.update(extra_session_info())
@@ -426,6 +429,21 @@ class Console:
             self.log_event(user, f"Logged off a session of {target} (Users and Tasks)")
             return web.json_response({"ok": True, "self": sid == request.cookies.get("session")})
 
+        async def put_welcome(request):
+            """Create Welcome Text: a message and a classification label shown
+            on the logon window."""
+            user, _ = self.require(request, "welcome_text")
+            body = await request.json()
+            text, label = str(body.get("text") or ""), str(body.get("label") or "").strip()
+            if len(text) > 4000 or len(label) > 60 or "\n" in label:
+                return web.json_response({"error": "The message is at most 4000 characters and the label one line of at most 60"}, status=400)
+            if any(ord(ch) < 32 and ch not in "\n\t" for ch in text + label):
+                return web.json_response({"error": "The text holds control characters"}, status=400)
+            self.config.data["welcome_text"] = {"text": text.strip("\n"), "label": label} if (text.strip() or label) else {}
+            self.config.save()
+            self.log_event(user, "Changed the welcome text" if (text.strip() or label) else "Removed the welcome text")
+            return web.json_response({"ok": True})
+
         async def get_acceptable(request):
             self.require(request)
             return web.json_response(self.config.data.get("acceptable_status", {}))
@@ -521,6 +539,7 @@ class Console:
         app.router.add_post("/api/password", change_password)
         app.router.add_get("/api/console-events", console_events)
         app.router.add_get("/api/users-tasks", users_tasks)
+        app.router.add_put("/api/welcome-text", put_welcome)
         app.router.add_post("/api/users-tasks/mine", session_tasks)
         app.router.add_delete("/api/users-tasks/{id}", end_session)
         app.router.add_get("/api/acceptable-status", get_acceptable)
