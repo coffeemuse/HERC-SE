@@ -32,11 +32,11 @@ Set `HERCULES_BIN` if Hercules is installed somewhere else.
 1. **On each Hercules server**, run `./se.sh` (options: `--port 9950`,
    `--config ~/.hmcse/se_config.json`, `--data ~/.hmcse/se_data`). On first start
    it prints a **setup key**. Open `http://server:9950/`, enter the key, and name
-   the CPC (name, machine type, model, serial) and the first administrator. The
-   last page shows the SE's **API token**.
+   the CPC (name, machine type, model, serial). Setup creates the default user
+   IDs (see *User IDs and roles* below). The last page shows the SE's **API token**.
 2. **On the HMC machine**, run `./hmc.sh`, open `http://hmc:9960/`, and enter the
-   setup key it printed and an administrator.
-3. On the HMC: Task List → **Object Definition → Add Object Definition** (or drag
+   setup key it printed.
+3. On the HMC, log on as ACSADMIN: Task List → **Object Definition → Add Object Definition** (or drag
    the *CPC Manual Definition* template from the Undefined CPCs group onto it).
    Give the SE address (`http://server:9950`) and its API token. Repeat for each SE.
 4. Define images on the SE or the HMC: Task List → **Operational
@@ -109,11 +109,33 @@ Every task list also has Hardware Messages and Operating System Messages.
 * **Single Object Operations** (HMC, Recovery task list or a CPC's right-click
   menu): opens the selected CPC's Support Element workplace in a window on the
   HMC. The HMC opens the session on the SE with the SE's API token, as your HMC
-  user and with your HMC role, so no SE password is needed and the browser only
+  user and with your HMC user roles, so no SE password is needed and the browser only
   talks to the HMC. Logoff in that window ends the session.
-* Roles: `operator` (daily and recovery tasks), `sysprog` (also profiles,
-  Alter/Display, Hercules commands), `admin` (also users, object definitions,
-  SE token). Manage users with Console Actions → User Profiles.
+
+## User IDs and roles
+
+As in the operations guides (Appendix A, *Tasks and default user IDs*), first-run
+setup creates five default user IDs, each with the user role of the same name:
+
+| User ID | Password | User role | Can do |
+|---|---|---|---|
+| OPERATOR | PASSWORD | Operator | Messages, Activate, Deactivate, Reset Normal/Clear, Load, integrated consoles, view activation profiles |
+| ADVANCED | PASSWORD | Advanced Operator | Operator tasks, plus Start/Stop All, PSW Restart, Interrupt, CP Start/Stop, Object Locking Settings |
+| SYSPROG | PASSWORD | System Programmer | Advanced Operator tasks, plus Customize/Delete Activation Profiles, Store Status, Alter/Display, Hercules commands, Grouping, SE API token |
+| ACSADMIN | PASSWORD | Access Administrator | User Profiles, Add/Remove Object Definition, Grouping, SE API token. It cannot operate the hardware. |
+| SERVICE | SERVMODE | Service Representative | Hardware tasks as the system programmer, except customizing profiles and Grouping; Add Object Definition |
+
+Everyone can view messages, details, console events and System Activity, use
+Single Object Operations, User Settings and Change Password. Letter case is not
+significant in the default user IDs or their default passwords. To set your own
+password for all five at setup, enter one on the setup page; change them later with
+**Change Password** (each user) or **User Profiles** (ACSADMIN), where a user can
+be given several roles. Tasks a user's roles do not allow are not shown in the
+task lists, and the servers refuse them.
+
+Consoles set up by an earlier version keep their users: an `admin` user becomes an
+Access Administrator, so log on as it and use User Profiles to define a System
+Programmer to operate the hardware.
 
 ## Testing with Linux
 
@@ -144,7 +166,11 @@ boots under Hercules and runs interactively in Operating System Messages.
   HMC link sends the API token as a bearer token, so use HTTPS between them
   across untrusted networks.
 * A system programmer can write Hercules device statements, and those can name
-  files on the SE server. Give `sysprog` only to people you would give shell
-  access to the Hercules user. Shell, script and module-loading statements are
+  files on the SE server. Give the System Programmer role only to people you would
+  give shell access to the Hercules user. The Service Representative role can enter
+  Hercules commands, so treat it the same way. Shell, script and module-loading statements are
   refused.
 * Run the SE as an ordinary user, not root.
+* The default passwords are published in the guides. Enter your own password at
+  setup, or change all five default user IDs' passwords before the console is
+  reachable from a network.

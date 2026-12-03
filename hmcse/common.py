@@ -16,24 +16,92 @@ from . import __version__
 
 WEB_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web")
 
-ROLES = ["operator", "sysprog", "admin"]
-
-# Which role a console action needs.
-ACTION_ROLE = {
-    "activate": "operator", "deactivate": "operator", "load": "operator",
-    "start_all": "operator", "stop_all": "operator",
-    "reset_normal": "operator", "reset_clear": "operator",
-    "psw_restart": "operator", "interrupt": "operator", "store_status": "sysprog",
-    "os_command": "operator", "hercules_command": "sysprog",
-    "display": "sysprog",
-    "start_cp": "operator", "stop_cp": "operator",
+# User roles, after the predefined default user IDs of the HMC and SE operations
+# guides (Appendix A, "Tasks and default user IDs").  A user may hold several.
+ROLES = ["operator", "advanced", "sysprog", "acsadmin", "service"]
+ROLE_NAMES = {
+    "operator": "Operator", "advanced": "Advanced Operator", "sysprog": "System Programmer",
+    "acsadmin": "Access Administrator", "service": "Service Representative",
 }
 
+# The default user IDs created at first-run setup, with the guides' passwords.
+# Letter case is not significant for these until the password is changed.
+DEFAULT_USERS = {
+    "OPERATOR": ("PASSWORD", "operator"),
+    "ADVANCED": ("PASSWORD", "advanced"),
+    "SYSPROG": ("PASSWORD", "sysprog"),
+    "ACSADMIN": ("PASSWORD", "acsadmin"),
+    "SERVICE": ("SERVMODE", "service"),
+}
 
-def role_at_least(role: str, needed: str) -> bool:
-    if role == "machine":  # an HMC talking to an SE with the SE's API token
-        return needed != "admin"
-    return role in ROLES and ROLES.index(role) >= ROLES.index(needed)
+_O, _A, _S, _AC, _SV = ROLES
+_ALL = set(ROLES)
+_OPS = {_O, _A, _S, _SV}           # operating the hardware
+_ADV = {_A, _S, _SV}
+_SYS = {_S, _SV}
+
+# Which roles may perform each task (Tables 2 and 3 of Appendix A).  The access
+# administrator manages users and object definitions; it does not operate
+# the hardware.
+TASK_ROLES = {
+    # Object tasks
+    "hwmsg": _ALL, "osmsg": _ALL, "details": _ALL, "activity": _ALL, "single_object": _ALL,
+    "activate": _OPS, "deactivate": _OPS, "reset_normal": _OPS, "reset_clear": _OPS, "load": _OPS,
+    "console3270": _OPS, "consoleAscii": _OPS,
+    "start_all": _ADV, "stop_all": _ADV, "psw_restart": _ADV, "interrupt": _ADV,
+    "start_cp": _ADV, "stop_cp": _ADV,
+    "store_status": _SYS, "display": _SYS, "hercules": _SYS,
+    "profiles": _OPS,                       # View Activation Profiles
+    "customize_profiles": {_S},             # Customize/Delete Activation Profiles
+    "grouping": {_S, _AC},
+    "add_object": {_AC, _SV}, "change_object": {_AC, _SV}, "remove_object": {_AC},
+    # Console tasks
+    "console_events": _ALL, "user_settings": _ALL, "change_password": _ALL,
+    "object_locking": {_A, _S, _AC, _SV},
+    "user_profiles": {_AC},                 # User Profiles, Customize User Controls
+    "api_settings": {_S, _AC},              # Customize API Settings (the SE API token)
+}
+
+# Image actions and the task each belongs to.
+ACTION_TASK = {
+    "activate": "activate", "deactivate": "deactivate", "load": "load",
+    "start_all": "start_all", "stop_all": "stop_all",
+    "reset_normal": "reset_normal", "reset_clear": "reset_clear",
+    "psw_restart": "psw_restart", "interrupt": "interrupt", "store_status": "store_status",
+    "os_command": "osmsg", "hercules_command": "hercules", "display": "display",
+    "start_cp": "start_cp", "stop_cp": "stop_cp",
+}
+
+# An HMC talking to an SE with the SE's API token ("machine") has already
+# checked its own user's roles; it may do everything but these.
+_NOT_FOR_MACHINE = {"user_profiles", "api_settings"}
+
+
+def permits(roles, task: str | None) -> bool:
+    """Whether a user holding these roles may perform the task (None: any
+    logged-on user)."""
+    if task is None:
+        return True
+    if "machine" in roles:
+        return task not in _NOT_FOR_MACHINE
+    return bool(TASK_ROLES.get(task, set()) & set(roles))
+
+
+def tasks_for(roles) -> list:
+    return sorted(t for t in TASK_ROLES if permits(roles, t))
+
+
+def user_roles(entry: dict) -> list:
+    """A user's roles; profiles from before the default user IDs had one role."""
+    if "roles" in entry:
+        return [r for r in entry["roles"] if r in ROLES]
+    return {"admin": ["acsadmin"], "sysprog": ["sysprog"], "operator": ["operator"]}.get(entry.get("role"), [])
+
+
+def parse_roles(value) -> list:
+    if isinstance(value, str):
+        value = value.split(",")
+    return [r for r in ROLES if r in {str(v).strip().lower() for v in (value or [])}]
 
 
 def hash_password(password: str, salt: str | None = None) -> str:
@@ -132,34 +200,35 @@ class Console:
     # -------------------------------------------------------------- requests
 
     def identify(self, request: web.Request):
-        """Return (user, role) for the request, or (None, None)."""
+        """Return (user, roles) for the request, or (None, None)."""
         auth = request.headers.get("Authorization", "")
         if auth.startswith("Bearer ") and self.mode == "se":
             token = self.config.data.get("api_token", "")
             if token and hmac.compare_digest(auth[7:].strip(), token):
                 hmc = request.headers.get("X-HMC-User", "hmc")
                 # Single Object Operations: an HMC user working on this SE's
-                # workplace, with the role that user has on the HMC.
-                soo = request.headers.get("X-SOO-Role", "")
-                if soo in ROLES:
-                    return f"{hmc}"[:64], soo
-                return f"HMC:{hmc}"[:64], "machine"
+                # workplace, with the roles that user has on the HMC.
+                if "X-SOO-Role" in request.headers:
+                    return f"{hmc}"[:64], parse_roles(request.headers["X-SOO-Role"])
+                return f"HMC:{hmc}"[:64], ["machine"]
         sid = request.cookies.get("session")
         s = self.sessions.get(sid or "")
         if s and s["expires"] > time.time():
             s["expires"] = time.time() + 8 * 3600
-            return s["user"], s["role"]
+            return s["user"], s["roles"]
         return None, None
 
-    def require(self, request: web.Request, needed: str = "operator"):
-        user, role = self.identify(request)
+    def require(self, request: web.Request, task: str | None = None):
+        """The user and roles of a request that may perform the task."""
+        user, roles = self.identify(request)
         if not user:
             raise web.HTTPUnauthorized(text=json.dumps({"error": "Not logged on"}),
                                        content_type="application/json")
-        if not role_at_least(role, needed):
-            raise web.HTTPForbidden(text=json.dumps({"error": f"This task needs the {needed} role"}),
+        if not permits(roles, task):
+            who = ", ".join(ROLE_NAMES[r] for r in ROLES if r in TASK_ROLES.get(task, ()))
+            raise web.HTTPForbidden(text=json.dumps({"error": f"Your user ID is not authorized for this task. It is performed by: {who}."}),
                                     content_type="application/json")
-        return user, role
+        return user, roles
 
     def _settings_store(self, user: str) -> dict:
         """Where a user's workplace settings are kept: {user: settings}.  Users
@@ -174,12 +243,15 @@ class Console:
 
     def add_routes(self, app: web.Application, extra_session_info=None):
         async def session_info(request):
-            user, role = self.identify(request)
+            user, roles = self.identify(request)
+            roles = roles or []
             info = {
                 "mode": self.mode,
                 "configured": self.configured,
                 "console_name": self.config.data.get("console_name", ""),
-                "user": user, "role": role,
+                "user": user, "roles": roles,
+                "role": ", ".join(ROLE_NAMES.get(r, r) for r in roles),
+                "tasks": tasks_for(roles) if user else [],
                 "background": self.background,
                 "version": __version__,
                 "books": bool(hercules_docs()),
@@ -193,13 +265,20 @@ class Console:
             body = await request.json()
             name = str(body.get("user", "")).upper()
             u = self.config.data.get("users", {}).get(name)
-            if not u or not check_password(str(body.get("password", "")), u["password"]):
+            password = str(body.get("password", ""))
+            if u and u.get("caseless"):
+                password = password.upper()
+            if not u or not check_password(password, u["password"]):
                 self.log_event(name or "?", "Logon failed")
                 return web.json_response({"error": "The user ID or password is not correct"}, status=401)
             sid = secrets.token_urlsafe(32)
-            self.sessions[sid] = {"user": name, "role": u["role"], "expires": time.time() + 8 * 3600}
+            roles = user_roles(u)
+            if not roles:
+                self.log_event(name, "Logon failed: the user ID has no roles")
+                return web.json_response({"error": "This user ID has no user roles. Ask the access administrator."}, status=403)
+            self.sessions[sid] = {"user": name, "roles": roles, "expires": time.time() + 8 * 3600}
             self.log_event(name, "Logged on")
-            resp = web.json_response({"user": name, "role": u["role"]})
+            resp = web.json_response({"user": name, "roles": roles})
             resp.set_cookie("session", sid, httponly=True, samesite="Strict")
             return resp
 
@@ -213,31 +292,61 @@ class Console:
             return resp
 
         async def list_users(request):
-            self.require(request, "admin")
-            return web.json_response([{"user": k, "role": v["role"]}
-                                      for k, v in sorted(self.config.data.get("users", {}).items())])
+            self.require(request, "user_profiles")
+            return web.json_response({
+                "roles": [{"id": r, "name": ROLE_NAMES[r]} for r in ROLES],
+                "users": [{"user": k, "roles": user_roles(v)}
+                          for k, v in sorted(self.config.data.get("users", {}).items())]})
 
         async def put_user(request):
-            admin, _ = self.require(request, "admin")
+            admin, _ = self.require(request, "user_profiles")
             body = await request.json()
             name = str(body.get("user", "")).upper().strip()
-            role = body.get("role", "operator")
-            if not name or len(name) > 16 or not name.replace("_", "").isalnum() or role not in ROLES:
-                return web.json_response({"error": "User ID must be 1-16 letters or digits; role must be operator, sysprog or admin"}, status=400)
+            roles = parse_roles(body.get("roles", body.get("role", "")))
+            if not name or len(name) > 16 or not name.replace("_", "").isalnum():
+                return web.json_response({"error": "A user ID is 1-16 letters or digits"}, status=400)
+            if not roles:
+                return web.json_response({"error": "Select at least one user role"}, status=400)
+            if name == admin and "acsadmin" not in roles:
+                return web.json_response({"error": "You cannot remove the Access Administrator role from the user you are logged on as"}, status=400)
             users = self.config.data.setdefault("users", {})
             entry = users.get(name, {})
             if body.get("password"):
                 entry["password"] = hash_password(body["password"])
+                entry.pop("caseless", None)
             elif name not in users:
                 return web.json_response({"error": "A password is needed for a new user"}, status=400)
-            entry["role"] = role
+            entry.pop("role", None)
+            entry["roles"] = roles
             users[name] = entry
             self.config.save()
-            self.log_event(admin, f"User {name} defined with role {role}")
+            for s in self.sessions.values():
+                if s["user"] == name:
+                    s["roles"] = roles
+            self.log_event(admin, f"User {name} defined with roles {', '.join(ROLE_NAMES[r] for r in roles)}")
+            return web.json_response({"ok": True})
+
+        async def change_password(request):
+            """Change Password: any user, for their own user ID."""
+            user, _ = self.require(request, "change_password")
+            body = await request.json()
+            u = self.config.data.get("users", {}).get(user)
+            if not u:
+                return web.json_response({"error": "Change the password of this user ID on the console that defines it"}, status=400)
+            old = str(body.get("old", ""))
+            if not check_password(old.upper() if u.get("caseless") else old, u["password"]):
+                return web.json_response({"error": "The current password is not correct"}, status=400)
+            new = str(body.get("new", ""))
+            if len(new) < 6:
+                return web.json_response({"error": "Use a password of at least 6 characters"}, status=400)
+            u["password"] = hash_password(new)
+            u.pop("caseless", None)
+            self.config.save()
+            self.log_event(user, "Password changed")
             return web.json_response({"ok": True})
 
         async def delete_user(request):
-            admin, _ = self.require(request, "admin")
+            admin, _ = self.require(request, "user_profiles")
             name = request.match_info["user"].upper()
             users = self.config.data.get("users", {})
             if name == admin:
@@ -250,12 +359,12 @@ class Console:
             return web.json_response({"ok": True})
 
         async def get_acceptable(request):
-            self.require(request, "operator")
+            self.require(request)
             return web.json_response(self.config.data.get("acceptable_status", {}))
 
         async def put_acceptable(request):
             """Acceptable status settings, per object key, kept by this console."""
-            user, _ = self.require(request, "operator")
+            user, _ = self.require(request)
             body = await request.json()
             key = str(body.get("object", ""))[:200]
             statuses = [str(s)[:40] for s in body.get("statuses", [])][:20]
@@ -273,11 +382,11 @@ class Console:
         async def get_user_settings(request):
             """Each user's own workplace settings (selection, hover help, colours,
             object locks), as the classic workplace keeps them per user."""
-            user, _ = self.require(request, "operator")
+            user, _ = self.require(request)
             return web.json_response(self._settings_store(user).get(user, {}))
 
         async def put_user_settings(request):
-            user, _ = self.require(request, "operator")
+            user, _ = self.require(request)
             body = await request.json()
             if not isinstance(body, dict) or len(json.dumps(body)) > 64000:
                 return web.json_response({"error": "Settings are not valid"}, status=400)
@@ -286,12 +395,12 @@ class Console:
             return web.json_response({"ok": True})
 
         async def get_groups(request):
-            self.require(request, "operator")
+            self.require(request)
             return web.json_response(self.config.data.get("groups", {}))
 
         async def put_groups(request):
             """User-defined groups (Grouping task): name -> object keys."""
-            user, _ = self.require(request, "operator")
+            user, _ = self.require(request, "grouping")
             body = await request.json()
             groups = {}
             for name, keys in (body or {}).items():
@@ -305,11 +414,11 @@ class Console:
             return web.json_response({"ok": True})
 
         async def get_console_messages(request):
-            self.require(request, "operator")
+            self.require(request)
             return web.json_response(list(self.hw_messages))
 
         async def delete_console_messages(request):
-            user, _ = self.require(request, "operator")
+            user, _ = self.require(request)
             seqs = set((await request.json()).get("seq", []))
             keep = [m for m in self.hw_messages if m["seq"] not in seqs]
             self.hw_messages.clear()
@@ -317,11 +426,11 @@ class Console:
             return web.json_response({"ok": True})
 
         async def console_events(request):
-            self.require(request, "operator")
+            self.require(request)
             return web.json_response(list(self.events))
 
         async def events_ws(request):
-            self.require(request, "operator")
+            self.require(request)
             ws = web.WebSocketResponse(heartbeat=30)
             await ws.prepare(request)
             self.hub.clients.add(ws)
@@ -341,6 +450,7 @@ class Console:
         app.router.add_get("/api/users", list_users)
         app.router.add_post("/api/users", put_user)
         app.router.add_delete("/api/users/{user}", delete_user)
+        app.router.add_post("/api/password", change_password)
         app.router.add_get("/api/console-events", console_events)
         app.router.add_get("/api/acceptable-status", get_acceptable)
         app.router.add_put("/api/acceptable-status", put_acceptable)
@@ -388,12 +498,21 @@ def announce_setup(console: "Console"):
         print(f"\n  First-run setup: open the console in a browser and enter setup key  {SETUP_KEY}\n", flush=True)
 
 
-def first_admin(config: ConfigFile, user: str, password: str):
-    user = (user or "").upper().strip()
-    if not user or not password:
-        raise web.HTTPBadRequest(text=json.dumps({"error": "An administrator user ID and password are needed"}),
+def default_users(config: ConfigFile, password: str = ""):
+    """Create the predefined default user IDs.  With no password given they
+    get the guides' passwords (PASSWORD, and SERVMODE for SERVICE), in which
+    letter case is not significant; a password given is used for all five."""
+    password = str(password or "")
+    if password and len(password) < 6:
+        raise web.HTTPBadRequest(text=json.dumps({"error": "Use a password of at least 6 characters"}),
                                  content_type="application/json")
-    config.data["users"] = {user: {"password": hash_password(password), "role": "admin"}}
+    users = {}
+    for name, (default, role) in DEFAULT_USERS.items():
+        if password:
+            users[name] = {"password": hash_password(password), "roles": [role]}
+        else:
+            users[name] = {"password": hash_password(default), "roles": [role], "caseless": True}
+    config.data["users"] = users
 
 
 @web.middleware

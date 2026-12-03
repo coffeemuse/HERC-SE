@@ -271,11 +271,11 @@ function setupWindow(product) {
   const f = {
     key: inp("su-key"), console: inp("su-console", se ? "" : "HMC1"),
     cpc: inp("su-cpc", "CPC1"), type: inp("su-type", "3906"), model: inp("su-model", "M01"), serial: inp("su-serial", ""),
-    user: inp("su-user", "ACSADMIN"), pw: inp("su-pw", "", "password"), pw2: inp("su-pw2", "", "password"),
+    pw: inp("su-pw", "", "password"), pw2: inp("su-pw2", "", "password"),
   };
   const err = h("div", { class: "error" });
   const win = WM.create({
-    title: `${product} Initial Setup`, width: 560, height: se ? 600 : 470, noClose: true, noMin: true,
+    title: `${product} Initial Setup`, width: 560, height: se ? 640 : 510, noClose: true, noMin: true,
     content: (c) => {
       c.append(brand(product),
         h("p", {}, se
@@ -291,9 +291,10 @@ function setupWindow(product) {
             ...field("Model", f.model),
             ...field("Serial number", f.serial, "6 hex digits; blank for random"),
           ] : []),
-          h("div", { class: "full" }, h("b", {}, "Access administrator")),
-          ...field("User ID", f.user),
-          ...field("Password", f.pw),
+          h("div", { class: "full" }, h("b", {}, "Default user IDs")),
+          h("div", { class: "full" }, "OPERATOR, ADVANCED, SYSPROG, ACSADMIN (access administrator: users only) and SERVICE. " +
+            "Leave the password blank for the guides' defaults: PASSWORD, and SERVMODE for SERVICE."),
+          ...field("Password", f.pw, "for all five; blank for the defaults"),
           ...field("Confirm password", f.pw2)),
         err,
         h("div", { class: "buttons right" }, h("button", { class: "default", onclick: submit }, "Finish setup")));
@@ -302,16 +303,16 @@ function setupWindow(product) {
   async function submit() {
     err.textContent = "";
     if (f.pw.value !== f.pw2.value) { err.textContent = "The passwords do not match."; return; }
-    if (f.pw.value.length < 6) { err.textContent = "Use a password of at least 6 characters."; return; }
+    if (f.pw.value && f.pw.value.length < 6) { err.textContent = "Use a password of at least 6 characters."; return; }
     try {
-      const body = { setup_key: f.key.value, console_name: f.console.value, admin_user: f.user.value, admin_password: f.pw.value };
+      const body = { setup_key: f.key.value, console_name: f.console.value, password: f.pw.value };
       if (se) body.cpc = { name: f.cpc.value, type: f.type.value, model: f.model.value, serial: f.serial.value };
       const r = await api("POST", "/api/setup", body);
       win.opts.onClose = null; win.close();
       if (se) {
         await messageBox("Setup Complete",
           "The Support Element is set up.\n\nTo manage this CPC from an HMC, use Add Object Definition there with this SE's address and its API token:\n\n" +
-          r.api_token + "\n\nAn administrator can show the token again with Console Actions > SE API Token.", [["OK"]], { width: 520, height: 300 });
+          r.api_token + "\n\nSYSPROG or ACSADMIN can show the token again with Console Actions > SE API Token.", [["OK"]], { width: 520, height: 300 });
       }
       location.reload();
     } catch (e) { err.textContent = e.message; }
@@ -790,8 +791,15 @@ function groupMenu(e, g) {
   WM.popup(at, [["Open", () => openGroup(g.id)], null, ...taskListCascades(g.objs)]);
 }
 
+// The tasks the logged-on user's roles allow (the server's list).  Task
+// lists show only those; a list with nothing but the message tasks is left out.
+const TASK_PERM = { new_profile: "customize_profiles" };
+const can = (id) => (S.session.tasks || []).includes(TASK_PERM[id] || id);
+
 function taskLists() {
-  return Object.entries(TASK_LISTS[S.session.mode] || TASK_LISTS.se);
+  return Object.entries(TASK_LISTS[S.session.mode] || TASK_LISTS.se)
+    .map(([id, tl]) => [id, { ...tl, tasks: tl.tasks.filter(can) }])
+    .filter(([, tl]) => tl.tasks.some((t) => !MSG.includes(t)));
 }
 
 function renderTasks(unread) {
@@ -899,6 +907,7 @@ function expandImages(objs, pred = () => true) {
 
 async function runTask(id, sel = selected()) {
   const t = TASKS[id];
+  if (!can(id)) return showError(`Your user ID is not authorized to perform ${t.label}.`, t.label);
   if (!taskApplies(t, sel)) {
     const kinds = t.target === "both" ? ["cpc", "image"] : [].concat(t.target);
     const what = kinds.map((k) => ({ cpc: "CPCs", image: "images", cp: "CPs" }[k])).join(" or ");
@@ -1369,7 +1378,10 @@ function openActivity(sel) {
 
 function openProfiles(sel) {
   const imgs = expandImages(sel);
-  if (!imgs.length) return sel.filter((o) => o.kind === "cpc").forEach((o) => newProfile([o]));
+  if (!imgs.length) {
+    if (!can("new_profile")) return showError("The selected CPCs have no image profiles.", "Customize Activation Profiles");
+    return sel.filter((o) => o.kind === "cpc").forEach((o) => newProfile([o]));
+  }
   for (const o of imgs) profileWindow(o.cpc, o.image.name, false);
 }
 
@@ -1439,8 +1451,8 @@ async function profileWindow(cpc, name, isNew) {
   const win = WM.create({
     title: `Customize Image Profile - ${cpc.name}.${name}${isNew ? " (new)" : ""}`, width: 700, height: 540, icon: ICONS.profile,
     content: (c) => c.append(nb.el, h("div", { class: "buttons right" },
-      h("button", { class: "default", onclick: save }, "Save"),
-      isNew ? null : h("button", { onclick: del }, "Delete"),
+      can("new_profile") ? h("button", { class: "default", onclick: save }, "Save") : null,
+      isNew || !can("new_profile") ? null : h("button", { onclick: del }, "Delete"),
       h("button", { onclick: () => win.close() }, "Cancel"))),
   });
   async function save() {
@@ -1673,16 +1685,17 @@ function consoleActions() {
   const a = [
     ["View Console Events", ICONS.events, viewEvents],
     ["User Settings", ICONS.usersettings, userSettings],
-    ["User Profiles", ICONS.users, users],
-    [settingsFolderName(), ICONS.settings, () => { S.consoleFolder = "settings"; render(); }],
   ];
-  if (se) a.push(["SE API Token", ICONS.key, seToken]);
+  if (!S.session.soo) a.push(["Change Password", ICONS.key, changePassword]);
+  if (can("user_profiles")) a.push(["User Profiles", ICONS.users, users]);
+  if (settingsActions().length) a.push([settingsFolderName(), ICONS.settings, () => { S.consoleFolder = "settings"; render(); }]);
+  if (se && can("api_settings")) a.push(["SE API Token", ICONS.key, seToken]);
   a.push(["Logoff", ICONS.logoff, logoff]);
   return sortActions(a);
 }
 const settingsFolderName = () => (S.session.mode === "se" ? "Support Element Settings" : "Hardware Management Console Settings");
 function settingsActions() {
-  const a = [["Object Locking Settings", ICONS.locking, lockingSettings]];
+  const a = can("object_locking") ? [["Object Locking Settings", ICONS.locking, lockingSettings]] : [];
   if (S.session.mode === "se") a.push(["Workplace Background", ICONS.views, chooseBackground]);
   return sortActions(a);
 }
@@ -1892,28 +1905,65 @@ async function seToken() {
   });
 }
 
+// User Profiles (access administrator): user IDs and the user roles each holds.
 async function users() {
-  let list;
-  try { list = await api("GET", "/api/users"); } catch (e) { return showError(e.message, "User Profiles"); }
+  let data;
+  try { data = await api("GET", "/api/users"); } catch (e) { return showError(e.message, "User Profiles"); }
+  const roleName = Object.fromEntries(data.roles.map((r) => [r.id, r.name]));
   const body = h("tbody");
   const uid = h("input", { id: "us-id", type: "text", maxlength: 16 });
   const pw = h("input", { id: "us-pw", type: "password" });
-  const role = h("select", { id: "us-role" }, ["operator", "sysprog", "admin"].map((r) => h("option", {}, r)));
-  const fill = () => body.replaceChildren(...list.map((u) => h("tr", { onclick: () => { uid.value = u.user; role.value = u.role; pw.value = ""; } },
-    h("td", {}, u.user), h("td", {}, u.role))));
-  const reload = async () => { list = await api("GET", "/api/users"); fill(); };
+  const boxes = data.roles.map((r) => [r.id, h("input", { type: "checkbox", id: "us-role-" + r.id })]);
+  const pick = (u) => {
+    uid.value = u.user; pw.value = "";
+    for (const [id, b] of boxes) b.checked = u.roles.includes(id);
+  };
+  const fill = () => body.replaceChildren(...data.users.map((u) => h("tr", { onclick: () => pick(u) },
+    h("td", {}, u.user), h("td", {}, u.roles.map((r) => roleName[r]).join(", ")))));
+  const reload = async () => { data = await api("GET", "/api/users"); fill(); };
+  const save = async () => {
+    try {
+      await api("POST", "/api/users", { user: uid.value, password: pw.value, roles: boxes.filter(([, b]) => b.checked).map(([id]) => id) });
+      pw.value = ""; reload();
+    } catch (e) { showError(e.message, "User Profiles"); }
+  };
   const win = WM.create({
-    title: "User Profiles", width: 560, height: 420, icon: ICONS.users,
+    title: "User Profiles", width: 600, height: 520, icon: ICONS.users,
     content: (c) => c.append(
-      h("div", { class: "listbox sunken" }, h("table", { class: "details" }, h("thead", {}, h("tr", {}, h("th", {}, "User ID"), h("th", {}, "Role"))), body)),
+      h("div", { class: "listbox sunken" }, h("table", { class: "details" }, h("thead", {}, h("tr", {}, h("th", {}, "User ID"), h("th", {}, "User roles"))), body)),
       h("fieldset", {}, h("legend", {}, "Add or change a user"),
-        h("div", { class: "form" }, ...field("User ID", uid), ...field("Password", pw, "blank keeps the current one"), ...field("Role", role))),
+        h("div", { class: "form" }, ...field("User ID", uid), ...field("Password", pw, "blank keeps the current one")),
+        h("div", { class: "rolebox" }, h("b", {}, "User roles"),
+          ...boxes.map(([id, b]) => h("div", {}, h("label", {}, b, roleName[id]))))),
       h("div", { class: "buttons right" },
-        h("button", { onclick: async () => { try { await api("POST", "/api/users", { user: uid.value, password: pw.value, role: role.value }); pw.value = ""; reload(); } catch (e) { showError(e.message); } } }, "Add/Change"),
+        h("button", { onclick: save }, "Add/Change"),
         h("button", { onclick: async () => { if (!uid.value) return; try { await api("DELETE", "/api/users/" + encodeURIComponent(uid.value)); reload(); } catch (e) { showError(e.message); } } }, "Remove"),
         h("button", { class: "default", onclick: () => win.close() }, "Close"))),
   });
   fill();
+}
+
+// Change Password: your own user ID's password.
+function changePassword() {
+  const old = h("input", { id: "cp-old", type: "password" });
+  const pw = h("input", { id: "cp-new", type: "password" });
+  const pw2 = h("input", { id: "cp-new2", type: "password" });
+  const err = h("div", { class: "error" });
+  const win = WM.create({
+    title: "Change Password", width: 440, height: 260, icon: ICONS.key, noMin: true,
+    content: (c) => c.append(
+      h("p", {}, `User ID: ${S.session.user}`),
+      h("div", { class: "form" }, ...field("Current password", old), ...field("New password", pw), ...field("Confirm new password", pw2)),
+      err, h("div", { style: { flex: 1 } }),
+      h("div", { class: "buttons right" },
+        h("button", { class: "default", onclick: async () => {
+          err.textContent = "";
+          if (pw.value !== pw2.value) { err.textContent = "The new passwords do not match."; return; }
+          try { await api("POST", "/api/password", { old: old.value, new: pw.value }); win.close(); messageBox("Change Password", "The password is changed."); }
+          catch (e) { err.textContent = e.message; }
+        } }, "OK"),
+        h("button", { onclick: () => win.close() }, "Cancel"))),
+  });
 }
 
 // You cannot log off while tasks are active or windows are open.

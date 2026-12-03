@@ -14,7 +14,7 @@ import aiohttp
 from aiohttp import web
 
 from . import common
-from .common import ACTION_ROLE, Console, ConfigFile
+from .common import ACTION_TASK, Console, ConfigFile
 
 
 class SELink:
@@ -192,7 +192,7 @@ class HMC:
             return web.json_response({"error": "This console is already set up"}, status=409)
         body = await request.json()
         common.check_setup_key(body)
-        common.first_admin(self.config, body.get("admin_user"), body.get("admin_password"))
+        common.default_users(self.config, body.get("password", ""))
         self.config.data["console_name"] = str(body.get("console_name") or "HMC1").upper()[:16]
         self.config.save()
         self.console.log_event("SETUP", "Hardware Management Console set up")
@@ -204,15 +204,19 @@ class HMC:
 
     async def forward(self, request):
         """Forward an image task to the SE that owns the CPC, after checking
-        the HMC user's own role."""
+        the HMC user's own roles."""
         rest = request.match_info["rest"]
         if rest.startswith("actions/"):
-            needed = ACTION_ROLE.get(rest[8:], "admin")
-        elif rest == "profile" and request.method in ("PUT", "DELETE"):
-            needed = "sysprog"
+            task = ACTION_TASK.get(rest[8:])
+            if not task:
+                return web.json_response({"error": f"Unknown task {rest[8:]}"}, status=404)
+        elif rest == "profile":
+            task = "profiles" if request.method == "GET" else "customize_profiles"
+        elif rest.startswith("messages"):
+            task = "osmsg" if request.query.get("kind") == "os" else "hwmsg"
         else:
-            needed = "operator"
-        user, _ = self.console.require(request, needed)
+            task = "details"
+        user, _ = self.console.require(request, task)
         link, cpc_name = self.link_for(request.match_info["cpc"])
         path = f"/api/cpcs/{cpc_name}/images/{request.match_info['image']}/{rest}"
         kw = {"params": dict(request.query)}
@@ -226,10 +230,10 @@ class HMC:
     async def console_ws(self, request):
         """Integrated 3270 / ASCII console: the browser talks to this HMC, which
         relays to the SE that owns the image, which relays to Hercules."""
-        user, _ = self.console.require(request, "operator")
         kind = request.match_info["kind"]
         if kind not in ("3270", "ascii"):
             raise web.HTTPNotFound()
+        user, _ = self.console.require(request, "console3270" if kind == "3270" else "consoleAscii")
         link, cpc_name = self.link_for(request.match_info["cpc"])
         image = request.match_info["image"]
         ws = web.WebSocketResponse(heartbeat=30, max_msg_size=1 << 20)
@@ -271,9 +275,11 @@ class HMC:
         workplace to its logged-on user.  The SE sees the HMC's API token and
         treats the session as that HMC user, with the user's HMC role; the
         browser talks only to the HMC, and no SE password is needed."""
-        user, role = self.console.identify(request)
+        user, roles = self.console.identify(request)
         if not user:
             raise web.HTTPUnauthorized(text="Log on to the Hardware Management Console first.")
+        if not common.permits(roles, "single_object"):
+            raise web.HTTPForbidden(text="Your user ID is not authorized for Single Object Operations.")
         link = self.links.get(request.match_info["se"])
         if not link:
             raise web.HTTPNotFound(text="No such Support Element.")
@@ -281,7 +287,7 @@ class HMC:
             raise web.HTTPServiceUnavailable(text=f"No communication with the Support Element {link.d['name']}: {link.last_error}")
         path = "/" + request.match_info["path"]
         headers = link.headers(user)
-        headers["X-SOO-Role"] = role
+        headers["X-SOO-Role"] = ",".join(roles)
         if request.headers.get("Upgrade", "").lower() == "websocket":
             return await self._soo_ws(request, link, path, headers)
         if path == "/":
@@ -324,7 +330,7 @@ class HMC:
         return ws
 
     async def list_defs(self, request):
-        self.console.require(request, "operator")
+        self.console.require(request)
         return web.json_response([
             {"id": d["id"], "name": d["name"], "url": d["url"], "cpc_name": d.get("cpc_name", ""),
              "reachable": self.links[d["id"]].reachable if d["id"] in self.links else False,
@@ -332,7 +338,7 @@ class HMC:
             for d in self.config.data["se_definitions"]])
 
     async def add_def(self, request):
-        user, _ = self.console.require(request, "admin")
+        user, _ = self.console.require(request, "add_object")
         body = await request.json()
         url = str(body.get("url", "")).strip().rstrip("/")
         token = str(body.get("token", "")).strip()
@@ -358,7 +364,7 @@ class HMC:
         return web.json_response({"ok": True, "cpc": cpc_name})
 
     async def remove_def(self, request):
-        user, _ = self.console.require(request, "admin")
+        user, _ = self.console.require(request, "remove_object")
         id_ = request.match_info["id"]
         defs = self.config.data["se_definitions"]
         self.config.data["se_definitions"] = [d for d in defs if d["id"] != id_]

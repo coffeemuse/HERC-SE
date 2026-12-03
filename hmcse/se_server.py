@@ -16,7 +16,7 @@ import time
 from aiohttp import web
 
 from . import common
-from .common import ACTION_ROLE, Console, ConfigFile
+from .common import ACTION_TASK, Console, ConfigFile
 from .console import TelnetConsole, console_devices
 from .hercules import HerculesImage, build_config
 
@@ -141,7 +141,7 @@ class SupportElement:
         serial = clean(cpc.get("serial", ""), "Serial", 6).upper() or secrets.token_hex(3).upper()
         if not re.match(r"^[0-9A-F]{6}$", serial):
             return web.json_response({"error": "Serial number must be 6 hexadecimal digits"}, status=400)
-        common.first_admin(self.config, body.get("admin_user"), body.get("admin_password"))
+        common.default_users(self.config, body.get("password", ""))
         self.config.data.update({
             "console_name": clean(body.get("console_name", "") or name + "SE", "Console name", 16).upper(),
             "api_token": secrets.token_urlsafe(32),
@@ -158,16 +158,16 @@ class SupportElement:
         return web.json_response([self.cpc_info()] if self.cpc else [])
 
     async def messages(self, request):
-        self.console.require(request)
-        img = self.image(request)
         kind = request.query.get("kind", "hw")
+        self.console.require(request, "hwmsg" if kind == "hw" else "osmsg")
+        img = self.image(request)
         after = int(request.query.get("after", "0"))
         src = img.hw_messages if kind == "hw" else img.os_messages
         return web.json_response([m for m in src if m["seq"] > after][-1000:])
 
     async def delete_messages(self, request):
         """Delete hardware messages from an image's message log."""
-        user, _ = self.console.require(request)
+        user, _ = self.console.require(request, "hwmsg")
         img = self.image(request)
         seqs = set((await request.json()).get("seq", []))
         keep = [m for m in img.hw_messages if m["seq"] not in seqs]
@@ -177,10 +177,10 @@ class SupportElement:
 
     async def action(self, request):
         action = request.match_info["action"]
-        needed = ACTION_ROLE.get(action)
-        if not needed:
+        task = ACTION_TASK.get(action)
+        if not task:
             return web.json_response({"error": f"Unknown task {action}"}, status=404)
-        user, _ = self.console.require(request, needed)
+        user, _ = self.console.require(request, task)
         img = self.image(request)
         body = await request.json() if request.can_read_body else {}
         profile = self.config.data["images"][img.name]
@@ -272,7 +272,7 @@ class SupportElement:
         return cmd
 
     async def get_profile(self, request):
-        self.console.require(request)
+        self.console.require(request, "profiles")
         name = request.match_info["image"]
         prof = self.config.data.get("images", {}).get(name)
         if prof is None:
@@ -282,7 +282,7 @@ class SupportElement:
         return web.json_response(out)
 
     async def put_profile(self, request):
-        user, _ = self.console.require(request, "sysprog")
+        user, _ = self.console.require(request, "customize_profiles")
         if request.match_info["cpc"] != self.cpc.get("name"):
             raise web.HTTPNotFound()
         name = request.match_info["image"].upper()
@@ -332,7 +332,7 @@ class SupportElement:
         return web.json_response({"ok": True})
 
     async def delete_profile(self, request):
-        user, _ = self.console.require(request, "sysprog")
+        user, _ = self.console.require(request, "customize_profiles")
         img = self.image(request)
         if img.running:
             return web.json_response({"error": "Deactivate the image before deleting its profile"}, status=409)
@@ -347,8 +347,8 @@ class SupportElement:
         """Relay an integrated console between the HMC and Hercules' console
         port.  Only an HMC (with this SE's API token) may open one, and only
         one session per console of each image."""
-        user, role = self.console.require(request, "operator")
-        if role != "machine":
+        user, roles = self.console.require(request, "console3270" if request.match_info["kind"] == "3270" else "consoleAscii")
+        if "machine" not in roles:
             raise web.HTTPForbidden(text='{"error":"Integrated consoles are opened from the Hardware Management Console"}',
                                     content_type="application/json")
         img = self.image(request)
@@ -403,11 +403,11 @@ class SupportElement:
         return ws
 
     async def get_token(self, request):
-        self.console.require(request, "admin")
+        self.console.require(request, "api_settings")
         return web.json_response({"api_token": self.config.data.get("api_token")})
 
     async def new_token(self, request):
-        user, _ = self.console.require(request, "admin")
+        user, _ = self.console.require(request, "api_settings")
         self.config.data["api_token"] = secrets.token_urlsafe(32)
         self.config.save()
         self.console.log_event(user, "Generated a new SE API token")
