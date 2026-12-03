@@ -244,7 +244,7 @@ class ResetProfiles:
             return _json_error(409, f"{self.busy} of the CPC is in progress")
         return web.json_response({"task": self.start(action, name, user), "profile": name})
 
-    def start(self, action, name, user) -> int:
+    def start(self, action, name, user, done=None) -> int:
         """Run a CPC task in the background; its steps and outcome are sent
         as cpctask events."""
         self.seq += 1
@@ -262,6 +262,8 @@ class ResetProfiles:
                 self.busy = None
             self.se.console.log_event(user, f"{label} of CPC {self.se.cpc.get('name')}: {text}")
             await self._event(tid, done=True, ok=ok, text=text)
+            if done:
+                await done(ok, text)
 
         t = asyncio.create_task(go())
         self.tasks.add(t)

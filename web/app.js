@@ -875,7 +875,7 @@ const TASK_LISTS = {
   se: {
     daily: { name: "Daily", tasks: [...MSG, "activate", "reset_normal", "deactivate", "start_all", "stop_all", "details"] },
     recovery: { name: "CPC Recovery", tasks: [...MSG, "start_all", "stop_all", "reset_normal", "reset_clear", "load", "load_media", "mount", "power_on_reset", "psw_restart", "interrupt"] },
-    custom: { name: "CPC Operational Customization", tasks: [...MSG, "profiles", "new_profile", "lp_add", "auto_activation", "osa_facilities"] },
+    custom: { name: "CPC Operational Customization", tasks: [...MSG, "profiles", "new_profile", "lp_add", "auto_activation", "scheduled_operations", "osa_facilities"] },
     config: { name: "CPC Configuration", tasks: [...MSG, "details", "media_library", "sioc"] },
     chpid: { name: "CHPID Operations", tasks: [...MSG, "configure_chpid", "chpid_pd", "osa_facilities", "details"] },
     change: { name: "Change Management", tasks: [...MSG, "system_info"] },
@@ -885,7 +885,7 @@ const TASK_LISTS = {
   hmc: {
     daily: { name: "Daily", tasks: [...MSG, "activate", "reset_normal", "deactivate", "start_all", "stop_all", "grouping", "details"] },
     recovery: { name: "Recovery", tasks: [...MSG, "console3270", "consoleAscii", "load", "load_media", "mount", "power_on_reset", "psw_restart", "reset_clear", "reset_normal", "single_object", "start_all", "stop_all", "interrupt"] },
-    custom: { name: "Operational Customization", tasks: [...MSG, "profiles", "new_profile", "lp_add", "auto_activation", "media_library", "osa_facilities"] },
+    custom: { name: "Operational Customization", tasks: [...MSG, "profiles", "new_profile", "lp_add", "auto_activation", "scheduled_operations", "media_library", "osa_facilities"] },
     chpid: { name: "CHPID Operations", tasks: [...MSG, "configure_chpid", "chpid_pd", "osa_facilities", "details"] },
     change: { name: "Change Management", tasks: [...MSG, "system_info"] },
     objdef: { name: "Object Definition", tasks: [...MSG, "add_object", "remove_object"] },
@@ -900,6 +900,7 @@ const TASKS = {
   activate: { label: "Activate", icon: ICONS.power, target: "both", action: "activate", help: "Activate the selected images from their image profiles, or a CPC from its activation (reset) profile: a power-on reset if one is needed, then the profile's partitions in order, loaded as their image profiles say" },
   deactivate: { label: "Deactivate", icon: ICONS.powerOff, target: "both", action: "deactivate", confirm: true, help: "End the selected images, or every image of a CPC" },
   auto_activation: { label: "Automatic Activation", icon: ICONS.autoAct, target: "cpc", help: "Whether the CPC is activated automatically when power is restored (here: when its Support Element starts), with the reset profile it was last activated with" },
+  scheduled_operations: { label: "Customize Scheduled Operations", icon: ICONS.schedule, target: "cpc", help: "Schedule Activate or Deactivate of the selected CPCs to run at a later time, once or repeated; view, delete and sort the scheduled operations" },
   power_on_reset: { label: "Power-on Reset", icon: ICONS.por, target: "cpc", help: "Initialize the CPC with a reset profile: every image is ended. Activate the CPC afterwards to activate its partitions." },
   reset_normal: { label: "Reset Normal", icon: ICONS.reset, target: "both", action: "reset_normal", confirm: true, help: "System reset" },
   reset_clear: { label: "Reset Clear", icon: ICONS.resetClear, target: "both", action: "reset_clear", confirm: true, help: "System reset with storage cleared" },
@@ -989,7 +990,7 @@ async function runTask(id, sel = selected()) {
      console3270: (s) => openConsoles(s, "3270"), consoleAscii: (s) => openConsoles(s, "ascii"), grouping: groupingTask,
      load: openLoad, load_media: openLoadMedia, lp_add: openLpAdd, details: openDetails, mount: mountMedia, media_library: mediaLibrary,
      configure_chpid: configureChpids, osa_facilities: (s) => osaFacilities(s), chpid_pd: (s) => s.forEach((o) => chpidDetails(o, true)), system_info: systemInfo, activity: openActivity, monitors_dashboard: monitorsDashboard, sioc: (sel) => sel.forEach((o) => siocAnalyzer(o.cpc)),
-     power_on_reset: porWindow, auto_activation: autoActivation, profiles: openProfiles, new_profile: newProfile, display: openDisplay, hercules: openHercules })[id](sel);
+     power_on_reset: porWindow, auto_activation: autoActivation, scheduled_operations: scheduledOperations, profiles: openProfiles, new_profile: newProfile, display: openDisplay, hercules: openHercules })[id](sel);
 }
 
 // Object Locking Settings > Relock after a task has been run.
@@ -3351,6 +3352,173 @@ async function autoActivation(sel) {
     }
     win.close();
     refreshCpcs();
+  }
+}
+
+// Customize Scheduled Operations (HMC guide, server tasks; SE guide p. 86).
+// Lists the scheduled operations of the selected CPCs (each kept and run by
+// its SE): Options > New, Delete, Exit; View > Schedule Details, New Time
+// Range; Sort by date, operation or object.
+const WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+const schedPath = (cpc, rest = "") => `/api/cpcs/${encodeURIComponent(cpc.id)}/schedule${rest}`;
+const soDate = (t) => new Date(t * 1000).toLocaleDateString();
+const soTime = (t) => new Date(t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+
+async function scheduledOperations(sel) {
+  const T = "Customize Scheduled Operations";
+  const cpcs = sel.filter((x) => x.kind === "cpc").map((o) => o.cpc);
+  let rows = [], info = new Map(), chosen = null, sort = "date", range = null;
+  const body = h("tbody");
+  const status = h("div", { class: "hint" });
+  async function fill() {
+    const all = [];
+    for (const cpc of cpcs) {
+      try { const d = await api("GET", schedPath(cpc)); info.set(cpc.id, d); all.push(...d.scheduled.map((x) => Object.assign(x, { cpc }))); }
+      catch (e) { showError(`${cpc.name}: ${e.message}`, T); }
+    }
+    rows = all;
+    if (chosen && !rows.some((r) => r.id === chosen.id)) chosen = null;
+    show();
+  }
+  function show() {
+    const key = { date: (r) => r.at, operation: (r) => r.label, object: (r) => r.object }[sort];
+    const list = rows.filter((r) => !range || (r.at >= range[0] && r.at < range[1]))
+      .sort((a, b) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : a.at - b.at));
+    body.replaceChildren(...list.map((r) => h("tr", { class: chosen && r.id === chosen.id ? "sel" : "",
+      onclick: () => { chosen = r; show(); }, ondblclick: () => { chosen = r; details(); } },
+      h("td", {}, r.object), h("td", {}, soDate(r.at)), h("td", {}, soTime(r.at)), h("td", {}, r.label),
+      h("td", {}, String(r.remaining)))));
+    status.textContent = (range ? `Showing operations from ${soDate(range[0])} to ${soDate(range[1] - 1)}` : "Showing all scheduled operations")
+      + ` (${list.length} of ${rows.length}).`;
+  }
+  const listener = (ev) => { if (ev.type === "schedule") fill(); };
+  const win = WM.create({
+    title: T, width: 720, height: 400, icon: ICONS.schedule, onClose: () => S.listeners.delete(listener),
+    menu: [
+      ["Options", () => [["New...", addOp], ["Delete", del, { disabled: !chosen }], null, ["Exit", () => win.close()]]],
+      ["View", () => [["Schedule Details...", details, { disabled: !chosen }], ["New Time Range...", newRange]]],
+      ["Sort", () => [["By Date", () => { sort = "date"; show(); }, { checked: sort === "date" }],
+        ["By Operation", () => { sort = "operation"; show(); }, { checked: sort === "operation" }],
+        ["By Object", () => { sort = "object"; show(); }, { checked: sort === "object" }]]],
+    ],
+    content: (c) => c.append(
+      h("div", { class: "listbox sunken", style: { flex: 1 } }, h("table", { class: "details" },
+        h("thead", {}, h("tr", {}, ...["Object", "Date", "Time", "Operation", "Remaining repetitions"].map((t) => h("th", {}, t)))), body)),
+      status),
+  });
+  S.listeners.add(listener);
+  await fill();
+
+  async function del() {
+    if (!chosen) return;
+    const r = chosen;
+    if (!(await messageBox(T, `Remove the scheduled operation "${r.label}" of ${r.object} at ${soDate(r.at)} ${soTime(r.at)}?`, [["OK", true], ["Cancel", false]]))) return;
+    try { await api("DELETE", schedPath(r.cpc, "/" + r.id)); await fill(); } catch (e) { showError(e.message, T); }
+  }
+
+  function details() {
+    if (!chosen) return;
+    const r = chosen;
+    const lines = [["Object", r.object], ["Operation", r.label], ...(r.operation === "activate" ? [["Reset profile", r.profile_text]] : []),
+      ["Next date", soDate(r.at)], ["Next time", soTime(r.at)], ["Time zone", r.tz], ["Repetition", r.repeat_text],
+      ["Remaining repetitions", String(r.remaining)], ["Scheduled by", r.created_by], ["Scheduled on", new Date(r.created * 1000).toLocaleString()]];
+    const w = WM.create({
+      title: `Schedule Details - ${r.object}`, width: 460, height: 340, icon: ICONS.schedule, noMin: true,
+      content: (c) => c.append(h("table", { class: "details" }, h("tbody", {}, lines.map(([k, v]) => h("tr", {}, h("th", {}, k), h("td", {}, v))))),
+        h("div", { class: "buttons right" }, h("button", { class: "default", onclick: () => w.close() }, "OK"))),
+    });
+  }
+
+  function newRange() {
+    const iso = (t) => { const d = new Date(t); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
+    const from = h("input", { type: "date", value: iso(range ? range[0] * 1000 : Date.now()) });
+    const to = h("input", { type: "date", value: iso(range ? (range[1] - 1) * 1000 : Date.now() + 30 * 86400000) });
+    const err = h("div", { class: "error" });
+    const w = WM.create({
+      title: "Change the Time Range", width: 420, height: 220, icon: ICONS.schedule, noMin: true,
+      content: (c) => c.append(h("p", {}, "Show the scheduled operations from one date to another (both included)."),
+        h("div", { class: "form" }, ...field("From", from), ...field("To", to)), err,
+        h("div", { class: "buttons right" },
+          h("button", { class: "default", onclick: ok }, "OK"),
+          h("button", { onclick: () => { range = null; show(); w.close(); } }, "Show all"),
+          h("button", { onclick: () => w.close() }, "Cancel"))),
+    });
+    function ok() {
+      const a = new Date(from.value + "T00:00"), b = new Date(to.value + "T00:00");
+      if (isNaN(a) || isNaN(b) || b < a) { err.textContent = "Enter two dates, the second not before the first."; return; }
+      b.setDate(b.getDate() + 1);
+      range = [a.getTime() / 1000, b.getTime() / 1000];
+      show(); w.close();
+    }
+  }
+
+  function addOp() {
+    const any = info.get(cpcs[0].id);
+    if (!any) return;
+    const ops = any.operations.map((o, i) => ({ o, b: h("input", { type: "radio", name: "so-op", checked: i === 0 }) }));
+    const obj = h("select", {}, cpcs.filter((c) => info.has(c.id)).map((c) => h("option", { value: c.id }, c.name)));
+    const w = WM.create({
+      title: "Add a Scheduled Operation", width: 460, height: 260, icon: ICONS.schedule, noMin: true,
+      content: (c) => c.append(h("p", {}, "Select the operation to schedule" + (cpcs.length > 1 ? ", and the object to perform it on." : ".")),
+        h("div", { class: "listbox sunken" }, ops.map(({ o, b }) => h("label", { style: { display: "block", padding: "2px 4px" } }, b, " ", o.label))),
+        ...(cpcs.length > 1 ? [h("div", { class: "form" }, ...field("Object", obj))] : []),
+        h("div", { class: "buttons right" },
+          h("button", { class: "default", onclick: () => { const op = ops.find((x) => x.b.checked).o; const cpc = cpcs.find((x) => x.id === obj.value); w.close(); setUp(cpc, op); } }, "OK"),
+          h("button", { onclick: () => w.close() }, "Cancel"))),
+    });
+  }
+
+  function setUp(cpc, op) {
+    const d = info.get(cpc.id);
+    const soon = new Date(Date.now() + 3600000);
+    const date = h("input", { type: "date", value: `${soon.getFullYear()}-${String(soon.getMonth() + 1).padStart(2, "0")}-${String(soon.getDate()).padStart(2, "0")}` });
+    const time = h("input", { type: "time", value: `${String(soon.getHours()).padStart(2, "0")}:00` });
+    const prof = h("select", {}, h("option", { value: "" }, `Activation profile (${d.assigned})`), d.profiles.map((p) => h("option", { value: p }, p)));
+    const once = h("input", { type: "radio", name: "so-rep", checked: true });
+    const rep = h("input", { type: "radio", name: "so-rep" });
+    const days = WEEKDAYS.map((n) => h("input", { type: "checkbox", title: n }));
+    const interval = h("input", { type: "number", min: 1, max: 365, value: 1, style: { width: "5em" } });
+    const unit = h("select", {}, h("option", { value: "days" }, "days"), h("option", { value: "weeks" }, "weeks"));
+    const count = h("input", { type: "number", min: 2, max: 999, value: 2, style: { width: "5em" } });
+    const hint = h("div", { class: "hint" });
+    const err = h("div", { class: "error" });
+    const sync = () => {
+      const on = rep.checked, wk = days.some((x) => x.checked);
+      for (const x of [...days, interval, unit, count]) x.disabled = !on;
+      if (wk) unit.value = "weeks";
+      unit.disabled = !on || wk;
+      hint.textContent = !on ? "The operation runs once." : wk ? "It runs on the checked days, in every week or every few weeks (interval), as many times as the repetitions."
+        : "It runs every interval days or weeks, as many times as the repetitions.";
+    };
+    for (const x of [once, rep, ...days]) x.onchange = sync;
+    sync();
+    const w = WM.create({
+      title: `Set up a Scheduled Operation - ${cpc.name}`, width: 560, height: 400, icon: ICONS.schedule,
+      content: (c) => c.append(
+        h("p", {}, h("b", {}, op.label)),
+        notebook([
+          { title: "Date and Time", el: h("div", { class: "form" }, ...field("Date", date), ...field("Time", time),
+            ...(op.id === "activate" ? field("Reset profile", prof) : []),
+            ...field("Time zone", h("span", {}, Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"))) },
+          { title: "Repeat", el: h("div", {},
+            h("label", { style: { display: "block" } }, once, " Schedule this operation one time only"),
+            h("label", { style: { display: "block" } }, rep, " Schedule this operation to repeat"),
+            h("div", { class: "form", style: { marginLeft: "20px" } },
+              ...field("Days of week", h("span", {}, ...days.map((x, i) => h("label", { style: { marginRight: "6px" } }, x, WEEKDAYS[i].slice(0, 3)))), "(optional)"),
+              ...field("Interval", h("span", {}, interval, " ", unit)),
+              ...field("Repetitions", count, "(the total number of times it runs)")),
+            hint) },
+        ]).el,
+        err,
+        h("div", { class: "buttons right" }, h("button", { class: "default", onclick: save }, "Save"), h("button", { onclick: () => w.close() }, "Cancel"))),
+    });
+    async function save() {
+      err.textContent = "";
+      const b = { operation: op.id, date: date.value, time: time.value, tz: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+        profile: op.id === "activate" ? prof.value : "",
+        repeat: rep.checked ? { weekdays: days.flatMap((x, i) => (x.checked ? [i] : [])), interval: +interval.value, unit: unit.value, count: +count.value } : null };
+      try { await api("POST", schedPath(cpc), b); w.close(); await fill(); } catch (e) { err.textContent = e.message; }
+    }
   }
 }
 

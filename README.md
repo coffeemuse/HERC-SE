@@ -67,7 +67,7 @@ area (right), with resizable borders.
 |---|---|---|
 | Daily | Activate, Reset Normal, Deactivate, Start All, Stop All, Details (HMC: also Grouping) | starts/ends Hercules (for a CPC, per its reset profile), `sysreset`, `startall`, `stopall` |
 | CPC Recovery (HMC: Recovery) | Start All, Stop All, Reset Normal, Reset Clear, Load, Load from Removable Media or Server, Power-on Reset, PSW Restart, Interrupt (HMC: also the integrated consoles, Single Object Operations) | `sysclear`, `iplc`/`ipl`, `store`, `sclproot`, `restart`, `ext` |
-| CPC Operational Customization | Customize Activation Profiles, New Image Profile, Logical Processor Add, Automatic Activation | generates `hercules.cnf`; `maxcpu`, `engines`, `cf` |
+| CPC Operational Customization | Customize Activation Profiles, New Image Profile, Logical Processor Add, Automatic Activation, Customize Scheduled Operations | generates `hercules.cnf`; `maxcpu`, `engines`, `cf` |
 | CPC Configuration (HMC: Configuration) | Details (SE), System I/O Configuration Analyzer | `devlist` |
 | CP Toolbox (SE) | Start, Stop (single CPs), Alter/Display, Store Status, PSW Restart, Interrupt, Hercules Command | `cpu`, `start`, `stop`, `psw`, `gpr`, `cr`, `r`, `v`, `store` |
 | Object Definition (HMC) | Add Object Definition, Remove Object Definition | |
@@ -102,11 +102,27 @@ Every task list also has Hardware Messages and Operating System Messages.
     deactivated with Deactivate on the CPC), the SE activates the CPC with the
     reset profile it was last reset with, loading the images whose profiles
     say *Load during activation*. The event log and CPC Details show it.
+  * **Customize Scheduled Operations** (System Programmer, Service; CPC
+    Operational Customization) runs *Activate selected CPC* (with its
+    activation profile or a chosen reset profile) or *Deactivate (Power off)
+    selected CPC* at a set date and time, once or repeated: every few days or
+    weeks, or on chosen days of the week every week or every few weeks, a
+    given number of times. The window lists object, date, time, operation and
+    remaining repetitions; *Options* has New, Delete and Exit, *View* has
+    Schedule Details and New Time Range (show a range of dates only), and
+    *Sort* sorts by date, operation or object. The SE keeps and runs the
+    schedule, so it runs with no HMC connected; times are in the time zone of
+    the browser that scheduled the operation. The outcome is a hardware
+    message of the console (SE0040I, or SE0041E on failure); an occurrence
+    missed while the SE was not running is skipped with SE0042W. The guides'
+    code change, LPAR weight, time source and service data operations have
+    nothing to act on here, and Backup critical hard disk information will
+    come with the backup task.
 
   | | |
   |---|---|
   | ![Reset profile, Partitions page](screenshots/43-reset-profile.png) | ![Power-on Reset](screenshots/44-power-on-reset.png) |
-  | ![Customize Automatic Activation](screenshots/46-auto-activation.png) | |
+  | ![Customize Automatic Activation](screenshots/46-auto-activation.png) | ![Set up a Scheduled Operation](screenshots/47-scheduled-operations.png) |
 * **Load** has the guide's *Store status* option (Normal load only: Hercules
   `store` before the `ipl`) and a *Time-out value* of 60-600 seconds, also on the
   Load page of the image profile. The load ends when the processor leaves the IPL
@@ -226,7 +242,7 @@ setup creates five default user IDs, each with the user role of the same name:
 |---|---|---|---|
 | OPERATOR | PASSWORD | Operator | Messages, Activate, Deactivate, Reset Normal/Clear, Load, Mount Media, integrated consoles, view activation profiles |
 | ADVANCED | PASSWORD | Advanced Operator | Operator tasks, plus Start/Stop All, PSW Restart, Interrupt, CP Start/Stop, Object Locking Settings |
-| SYSPROG | PASSWORD | System Programmer | Advanced Operator tasks, plus Customize/Delete Activation Profiles, Media Library, Store Status, Power-on Reset, Automatic Activation, Alter/Display, Logical Processor Add, Load from Removable Media or Server, System I/O Configuration Analyzer, Hercules commands, OSA Advanced Facilities (with OSA/SF and OSA-ICC), Grouping, SE API token, Configure 3270 Emulators (HMC) |
+| SYSPROG | PASSWORD | System Programmer | Advanced Operator tasks, plus Customize/Delete Activation Profiles, Media Library, Store Status, Power-on Reset, Automatic Activation, Customize Scheduled Operations, Alter/Display, Logical Processor Add, Load from Removable Media or Server, System I/O Configuration Analyzer, Hercules commands, OSA Advanced Facilities (with OSA/SF and OSA-ICC), Grouping, SE API token, Configure 3270 Emulators (HMC) |
 | ACSADMIN | PASSWORD | Access Administrator | User Profiles, Add/Remove Object Definition, Grouping, SE API token. It cannot operate the hardware. |
 | SERVICE | SERVMODE | Service Representative | Hardware tasks as the system programmer, except customizing profiles and Grouping; Add Object Definition |
 

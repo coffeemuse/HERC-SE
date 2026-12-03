@@ -176,6 +176,7 @@ class HMC:
         r.add_route("*", "/api/cpcs/{cpc}/profiles{rest:(/.*)?}", self.cpc_forward)
         r.add_post("/api/cpcs/{cpc}/actions/{action}", self.cpc_forward)
         r.add_route("*", "/api/cpcs/{cpc}/auto_activation", self.cpc_forward)
+        r.add_route("*", "/api/cpcs/{cpc}/schedule{rest:(/.*)?}", self.cpc_forward)
         r.add_route("*", "/api/cpcs/{cpc}/media", self.media)
         r.add_route("*", "/api/cpcs/{cpc}/media/{name}", self.media)
         r.add_get("/api/cpcs/{cpc}/media/{name}/ins", self.media_ins)
@@ -421,7 +422,7 @@ class HMC:
     async def cpc_forward(self, request):
         """CPC tasks on the SE that owns the CPC: reset profiles, the CPC's
         activation profile, Activate, Deactivate and Power-on reset of the
-        CPC, and its Automatic Activation setting."""
+        CPC, its Automatic Activation setting and its scheduled operations."""
         if "action" in request.match_info:
             action = request.match_info["action"]
             task = {"activate": "activate", "deactivate": "deactivate", "power_on_reset": "power_on_reset"}.get(action)
@@ -430,6 +431,8 @@ class HMC:
             rest = "actions/" + action
         elif request.path.endswith("/auto_activation"):
             task, rest = "auto_activation", "auto_activation"
+        elif re.match(r"^/api/cpcs/[^/]+/schedule(/|$)", request.path):
+            task, rest = "scheduled_operations", "schedule" + request.match_info.get("rest", "")
         else:
             task = "profiles" if request.method == "GET" else "customize_profiles"
             rest = "profiles" + request.match_info.get("rest", "")

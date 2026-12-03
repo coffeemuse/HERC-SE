@@ -27,6 +27,7 @@ from .hercules import HERCULES_BIN, HerculesImage, build_config
 from .media import MediaLibrary, chpid_type, device_class, option, parse_devlist, profile_devices, OPTION_RE
 from .osa import OsaFacilities
 from .reset import ResetProfiles
+from .schedule import Scheduler
 from . import processors as ptypes
 
 NAME_RE = re.compile(r"^[A-Z0-9][A-Z0-9_]{0,7}$")
@@ -110,6 +111,7 @@ class SupportElement:
         self.media = MediaLibrary(self)
         self.osa = OsaFacilities(self)
         self.reset = ResetProfiles(self)
+        self.schedule = Scheduler(self)
         self._load_watch: dict = {}
 
     @property
@@ -217,6 +219,7 @@ class SupportElement:
         r.add_get("/api/cpcs/{cpc}/sioc", self.sioc)
         self.osa.routes(r)
         self.reset.routes(r)
+        self.schedule.routes(r)
         r.add_get("/api/cpcs/{cpc}/images/{image}/profile", self.get_profile)
         r.add_put("/api/cpcs/{cpc}/images/{image}/profile", self.put_profile)
         r.add_delete("/api/cpcs/{cpc}/images/{image}/profile", self.delete_profile)
@@ -916,8 +919,10 @@ class SupportElement:
         """The SE starting is the CPC's power being restored."""
         if self.console.configured:
             await self.reset.power_restored()
+        self.schedule.start()
 
     async def shutdown(self, app):
+        await self.schedule.stop()
         for img in self.images.values():
             if img.running:
                 try:

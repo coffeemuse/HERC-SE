@@ -56,6 +56,7 @@ TASK_ROLES = {
     "sioc": _SYS,                           # System Input/Output Configuration Analyzer
     "power_on_reset": _SYS,                 # Power-on reset (CPC Recovery)
     "auto_activation": _SYS,                # Automatic Activation (CPC Operational Customization)
+    "scheduled_operations": _SYS,           # Customize Scheduled Operations
     "profiles": _OPS,                       # View Activation Profiles
     "customize_profiles": {_S},             # Customize/Delete Activation Profiles
     "grouping": {_S, _AC},
