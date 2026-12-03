@@ -1014,7 +1014,7 @@ class SupportElement:
         user, _ = self.console.require(request, "api_settings")
         self.config.data["api_token"] = secrets.token_urlsafe(32)
         self.config.save()
-        self.console.log_event(user, "Generated a new SE API token")
+        self.console.log_security(user, "setting", "Generated a new SE API token", request)
         return web.json_response({"api_token": self.config.data["api_token"]})
 
     async def startup(self, app):

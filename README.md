@@ -303,12 +303,22 @@ Every task list also has Hardware Messages and Operating System Messages.
   `/proc/net` (no network tools need to be installed). Ping uses the host's
   `ping` command; give a TCP port, or have no `ping` installed, and it times
   four TCP connections to that port (80 by default) instead.
+* **View Security Logs** (Console Actions, System Programmer, Access
+  Administrator and Service Representative): logons, failed logons, logoffs,
+  user profile and password changes, refused requests (a task the user is not
+  authorized for, or an API request with a wrong SE API token, recorded once a
+  minute for each address) and security settings, with the address each came
+  from. Show one kind, or find a user, address or text. The log is kept in
+  `<config>-security.log` beside the console's configuration file (for example
+  `~/.hmcse/se_config-security.log`), so it outlives a restart; at 1 MB it is
+  moved to `.1` and a new one started. It is not part of a backup, and a
+  restore leaves it as it is.
 
   | | |
   |---|---|
   | ![Users and Tasks](screenshots/54-users-tasks.png) | ![Welcome text on the logon window](screenshots/55-welcome-text.png) |
   | ![Console Messenger](screenshots/56-console-messenger.png) | ![View Console Information](screenshots/57-console-info.png) |
-  | ![Network Diagnostic Information](screenshots/58-network-diag.png) | |
+  | ![Network Diagnostic Information](screenshots/58-network-diag.png) | ![View Security Logs](screenshots/59-security-logs.png) |
 * You cannot log off while task windows are open. Closing the workplace window
   logs off too, back to the logon window.
 * **Window List** (Ctrl+Esc, or Window List on any window's system menu), as on
@@ -331,9 +341,9 @@ setup creates five default user IDs, each with the user role of the same name:
 |---|---|---|---|
 | OPERATOR | PASSWORD | Operator | Messages, Activate, Deactivate, Reset Normal/Clear, Load, Mount Media, integrated consoles, view activation profiles |
 | ADVANCED | PASSWORD | Advanced Operator | Operator tasks, plus Start/Stop All, PSW Restart, Interrupt, CP Start/Stop, Object Locking Settings |
-| SYSPROG | PASSWORD | System Programmer | Advanced Operator tasks, plus Customize/Delete Activation Profiles (with the partition time offset), Media Library, Store Status, Power-on Reset, Automatic Activation, Customize Scheduled Operations, Export/Import Profile Data, Backup Critical Data (and Console Data, HMC), Alter/Display, Stop on CP Address Match, Logical Processor Add, Load from Removable Media or Server, System I/O Configuration Analyzer, Hercules commands, OSA Advanced Facilities (with OSA/SF and OSA-ICC), Grouping, SE API token, Configure 3270 Emulators (HMC) |
-| ACSADMIN | PASSWORD | Access Administrator | User Profiles, Create Welcome Text, Add/Change/Remove Object Definition, Grouping, SE API token. It cannot operate the hardware. |
-| SERVICE | SERVMODE | Service Representative | Hardware tasks as the system programmer, except customizing profiles and Grouping; Add and Change Object Definition, Restore Critical Data |
+| SYSPROG | PASSWORD | System Programmer | Advanced Operator tasks, plus Customize/Delete Activation Profiles (with the partition time offset), Media Library, Store Status, Power-on Reset, Automatic Activation, Customize Scheduled Operations, Export/Import Profile Data, Backup Critical Data (and Console Data, HMC), Alter/Display, Stop on CP Address Match, Logical Processor Add, Load from Removable Media or Server, System I/O Configuration Analyzer, Hercules commands, OSA Advanced Facilities (with OSA/SF and OSA-ICC), Grouping, SE API token, View Security Logs, Configure 3270 Emulators (HMC) |
+| ACSADMIN | PASSWORD | Access Administrator | User Profiles, Create Welcome Text, View Security Logs, Add/Change/Remove Object Definition, Grouping, SE API token. It cannot operate the hardware. |
+| SERVICE | SERVMODE | Service Representative | Hardware tasks as the system programmer, except customizing profiles and Grouping; Add and Change Object Definition, Restore Critical Data, View Security Logs |
 
 Everyone can view messages, details, console events and System Activity, use
 Single Object Operations, User Settings and Change Password. Letter case is not

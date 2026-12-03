@@ -4724,6 +4724,7 @@ function consoleActions() {
   if (can("messenger")) a.push(["Console Messenger", ICONS.messenger, consoleMessenger]);
   if (can("console_info")) a.push(["View Console Information", ICONS.consoleInfo, viewConsoleInfo]);
   if (can("network_diag")) a.push(["Network Diagnostic Information", ICONS.netDiag, networkDiag]);
+  if (can("security_log")) a.push(["View Security Logs", ICONS.securityLog, viewSecurityLogs]);
   if (!S.session.soo) a.push(["Change Password", ICONS.key, changePassword]);
   if (can("user_profiles")) a.push(["User Profiles", ICONS.users, users]);
   if (settingsActions().length) a.push([settingsFolderName(), ICONS.settings, () => { S.consoleFolder = "settings"; render(); }]);
@@ -4862,6 +4863,44 @@ function groupingTask(sel) {
         h("button", { class: "default", onclick: () => win.close() }, "Close"))),
   });
   fill();
+}
+
+// View Security Logs: logons, failed logons and security changes on this
+// console, kept apart from the other console events.
+async function viewSecurityLogs() {
+  const T = "View Security Logs";
+  const KINDS = [["", "All security events"], ["logon", "Logons"], ["logon_failed", "Failed logons"], ["logoff", "Logoffs"],
+    ["user", "User profile changes"], ["password", "Password changes"], ["authorization", "Refused requests"], ["setting", "Security settings"]];
+  const kindName = { logon: "Logon", logon_failed: "Failed logon", logoff: "Logoff", user: "User profile", password: "Password",
+    authorization: "Refused request", setting: "Security setting" };
+  const show = h("select", {}, ...KINDS.map(([v, t]) => h("option", { value: v }, t)));
+  const find = h("input", { type: "text", maxlength: 60, style: { width: "160px" } });
+  const body = h("tbody"), count = h("span");
+  let log = [];
+  const fill = () => {
+    const q = find.value.trim().toLowerCase();
+    const rows = log.filter((e) => (!show.value || e.kind === show.value)
+      && (!q || [e.user, e.text, e.address].some((x) => String(x || "").toLowerCase().includes(q)))).reverse();
+    body.replaceChildren(...(rows.length ? rows.map((e) => h("tr", { class: e.kind === "logon_failed" || e.kind === "authorization" ? "sec-bad" : "" },
+      h("td", {}, fmtTime(e.time)), h("td", {}, e.user), h("td", {}, kindName[e.kind] || e.kind), h("td", {}, e.address || "-"), h("td", {}, e.text)))
+      : [h("tr", {}, h("td", { colspan: 5 }, "No security events."))]));
+    count.textContent = `${rows.length} of ${log.length} events`;
+  };
+  const load = async () => {
+    try { log = await api("GET", "/api/security-log"); } catch (e) { return showError(e.message, T); }
+    fill();
+  };
+  show.onchange = fill; find.oninput = fill;
+  const win = WM.create({
+    title: T, width: 820, height: 480, icon: ICONS.securityLog,
+    content: (c) => c.append(
+      h("div", { style: { display: "flex", gap: "8px", alignItems: "center", marginBottom: "6px" } },
+        h("label", {}, "Show: "), show, h("label", {}, "Find: "), find, h("span", { style: { flex: 1 } }), count),
+      h("div", { class: "listbox sunken", style: { flex: 1 } }, h("table", { class: "details" },
+        h("thead", {}, h("tr", {}, ...["Date / Time", "User", "Event type", "Address", "Event"].map((x) => h("th", {}, x)))), body)),
+      h("div", { class: "buttons right" }, h("button", { onclick: load }, "Refresh"), h("button", { class: "default", onclick: () => win.close() }, "Close"))),
+  });
+  load();
 }
 
 async function viewEvents() {

@@ -339,3 +339,4 @@ table.details td select, table.details td input[type=text] { font: inherit; }
 .nd-page { display: flex; flex-direction: column; height: 100%; min-height: 0; min-width: 0; }
 .nd-page pre { white-space: pre-wrap; word-break: break-word; }
 .nd-page .listbox { min-height: 0; overflow: auto; }
+.sec-bad td { color: #a00000; }

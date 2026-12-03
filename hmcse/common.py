@@ -76,6 +76,7 @@ TASK_ROLES = {
     "messenger": _ALL,                      # Console Messenger (console action)
     "console_info": _ALL,                   # View Console Information (console action)
     "network_diag": _ALL,                   # Network Diagnostic Information (console action)
+    "security_log": {_S, _AC, _SV},         # View Security Logs (console action)
     "add_object": {_AC, _SV}, "change_object": {_AC, _SV}, "remove_object": {_AC},
     # Console tasks
     "console_events": _ALL, "user_settings": _ALL, "change_password": _ALL,
@@ -236,6 +237,21 @@ class Console:
         # to a Support Element).  Like the real message log, it keeps 500.
         self.hw_messages = deque(maxlen=500)
         self._msg_seq = 0
+        # View Security Logs: logons, failed logons and security changes,
+        # kept in a file beside the configuration so they outlive a restart.
+        self.security_path = os.path.splitext(config.path)[0] + "-security.log"
+        self.security = deque(maxlen=5000)
+        self._refused_tokens: dict[str, float] = {}
+        for path in (self.security_path + ".1", self.security_path):
+            try:
+                with open(path) as f:
+                    for line in f:
+                        try:
+                            self.security.append(json.loads(line))
+                        except ValueError:
+                            pass
+            except OSError:
+                pass
 
     @property
     def configured(self) -> bool:
@@ -243,6 +259,23 @@ class Console:
 
     def log_event(self, user: str, text: str):
         self.events.append({"time": time.time(), "user": user, "text": text})
+
+    def log_security(self, user: str, kind: str, text: str, request: web.Request | None = None, event: bool = True):
+        """Record a security event (and, with event, a console event too).
+        kind: logon, logon_failed, logoff, user, password, authorization, setting."""
+        rec = {"time": time.time(), "user": user, "kind": kind, "text": text,
+               "address": (request.remote or "") if request is not None else ""}
+        self.security.append(rec)
+        if event:
+            self.log_event(user, text)
+        try:
+            if os.path.exists(self.security_path) and os.path.getsize(self.security_path) > 1 << 20:
+                os.replace(self.security_path, self.security_path + ".1")
+            fd = os.open(self.security_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+            with os.fdopen(fd, "a") as f:
+                f.write(json.dumps(rec) + "\n")
+        except OSError:
+            pass
 
     async def console_message(self, msgid: str, text: str):
         """Log a hardware message for this console and tell the browsers."""
@@ -259,7 +292,13 @@ class Console:
         auth = request.headers.get("Authorization", "")
         if auth.startswith("Bearer ") and self.mode == "se":
             token = self.config.data.get("api_token", "")
-            if token and hmac.compare_digest(auth[7:].strip(), token):
+            if not (token and hmac.compare_digest(auth[7:].strip(), token)):
+                # An HMC or script with a wrong token: once a minute for each address
+                addr = request.remote or ""
+                if time.time() - self._refused_tokens.get(addr, 0) > 60:
+                    self._refused_tokens[addr] = time.time()
+                    self.log_security("API", "authorization", "API request refused: the API token is not correct", request)
+            else:
                 hmc = request.headers.get("X-HMC-User", "hmc")
                 # Single Object Operations: an HMC user working on this SE's
                 # workplace, with the roles that user has on the HMC.
@@ -281,6 +320,8 @@ class Console:
             raise web.HTTPUnauthorized(text=json.dumps({"error": "Not logged on"}),
                                        content_type="application/json")
         if not permits(roles, task):
+            if "machine" not in roles:
+                self.log_security(user, "authorization", f"Not authorized for the task {task}", request, event=False)
             who = ", ".join(ROLE_NAMES[r] for r in ROLES if r in TASK_ROLES.get(task, ()))
             raise web.HTTPForbidden(text=json.dumps({"error": f"Your user ID is not authorized for this task. It is performed by: {who}."}),
                                     content_type="application/json")
@@ -327,18 +368,19 @@ class Console:
             if u and u.get("caseless"):
                 password = password.upper()
             if not u or not check_password(password, u["password"]):
-                self.log_event(name or "?", "Logon failed")
+                self.log_security(name or "?", "logon_failed",
+                                  "Logon failed: " + ("the password is not correct" if u else "the user ID is not defined"), request)
                 return web.json_response({"error": "The user ID or password is not correct"}, status=401)
             sid = secrets.token_urlsafe(32)
             roles = user_roles(u)
             if not roles:
-                self.log_event(name, "Logon failed: the user ID has no roles")
+                self.log_security(name, "logon_failed", "Logon failed: the user ID has no roles", request)
                 return web.json_response({"error": "This user ID has no user roles. Ask the access administrator."}, status=403)
             now = time.time()
             self.sessions[sid] = {"user": name, "roles": roles, "expires": now + 8 * 3600,
                                   "id": secrets.token_hex(4), "since": now, "last": now,
                                   "address": request.remote or "", "tasks": []}
-            self.log_event(name, "Logged on")
+            self.log_security(name, "logon", "Logged on", request)
             resp = web.json_response({"user": name, "roles": roles})
             resp.set_cookie("session", sid, httponly=True, samesite="Strict")
             return resp
@@ -347,7 +389,7 @@ class Console:
             sid = request.cookies.get("session")
             s = self.sessions.pop(sid or "", None)
             if s:
-                self.log_event(s["user"], "Logged off")
+                self.log_security(s["user"], "logoff", "Logged off", request)
             resp = web.json_response({"ok": True})
             resp.del_cookie("session")
             return resp
@@ -371,6 +413,7 @@ class Console:
             if name == admin and "acsadmin" not in roles:
                 return web.json_response({"error": "You cannot remove the Access Administrator role from the user you are logged on as"}, status=400)
             users = self.config.data.setdefault("users", {})
+            old_users = set(users)
             entry = users.get(name, {})
             if body.get("password"):
                 entry["password"] = hash_password(body["password"])
@@ -384,7 +427,8 @@ class Console:
             for s in self.sessions.values():
                 if s["user"] == name:
                     s["roles"] = roles
-            self.log_event(admin, f"User {name} defined with roles {', '.join(ROLE_NAMES[r] for r in roles)}")
+            self.log_security(admin, "user", f"User {name} {'changed' if name in old_users else 'defined'}: roles "
+                              f"{', '.join(ROLE_NAMES[r] for r in roles)}" + (", password set" if body.get("password") else ""), request)
             return web.json_response({"ok": True})
 
         async def change_password(request):
@@ -396,6 +440,7 @@ class Console:
                 return web.json_response({"error": "Change the password of this user ID on the console that defines it"}, status=400)
             old = str(body.get("old", ""))
             if not check_password(old.upper() if u.get("caseless") else old, u["password"]):
+                self.log_security(user, "password", "Password not changed: the current password is not correct", request)
                 return web.json_response({"error": "The current password is not correct"}, status=400)
             new = str(body.get("new", ""))
             if len(new) < 6:
@@ -403,7 +448,7 @@ class Console:
             u["password"] = hash_password(new)
             u.pop("caseless", None)
             self.config.save()
-            self.log_event(user, "Password changed")
+            self.log_security(user, "password", "Password changed", request)
             return web.json_response({"ok": True})
 
         async def delete_user(request):
@@ -416,7 +461,7 @@ class Console:
             self.config.save()
             for sid in [k for k, v in self.sessions.items() if v["user"] == name]:
                 del self.sessions[sid]
-            self.log_event(admin, f"User {name} removed")
+            self.log_security(admin, "user", f"User {name} removed", request)
             return web.json_response({"ok": True})
 
         async def users_tasks(request):
@@ -451,7 +496,7 @@ class Console:
             if target != user and "acsadmin" not in roles:
                 return web.json_response({"error": "You can log off only your own sessions"}, status=403)
             del self.sessions[sid]
-            self.log_event(user, f"Logged off a session of {target} (Users and Tasks)")
+            self.log_security(user, "logoff", f"Logged off a session of {target} (Users and Tasks)", request)
             return web.json_response({"ok": True, "self": sid == request.cookies.get("session")})
 
         async def put_welcome(request):
@@ -466,7 +511,7 @@ class Console:
                 return web.json_response({"error": "The text holds control characters"}, status=400)
             self.config.data["welcome_text"] = {"text": text.strip("\n"), "label": label} if (text.strip() or label) else {}
             self.config.save()
-            self.log_event(user, "Changed the welcome text" if (text.strip() or label) else "Removed the welcome text")
+            self.log_security(user, "setting", "Changed the welcome text" if (text.strip() or label) else "Removed the welcome text", request)
             return web.json_response({"ok": True})
 
         async def messenger(request):
@@ -558,6 +603,11 @@ class Console:
             self.hw_messages.extend(keep)
             return web.json_response({"ok": True})
 
+        async def security_log(request):
+            """View Security Logs."""
+            self.require(request, "security_log")
+            return web.json_response(list(self.security))
+
         async def console_events(request):
             self.require(request)
             return web.json_response(list(self.events))
@@ -586,6 +636,7 @@ class Console:
         app.router.add_delete("/api/users/{user}", delete_user)
         app.router.add_post("/api/password", change_password)
         app.router.add_get("/api/console-events", console_events)
+        app.router.add_get("/api/security-log", security_log)
         app.router.add_get("/api/users-tasks", users_tasks)
         app.router.add_put("/api/welcome-text", put_welcome)
         app.router.add_post("/api/messenger", messenger)
