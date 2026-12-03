@@ -114,9 +114,12 @@ def profile_devices(devices) -> list:
 
 
 # Channel path types, as the SE shows them: OSA-Express (QETH) is OSD, an
-# LCS adapter OSE, channel-to-channel adapters CTC, anything else FICON.
+# LCS adapter OSE, a group of 3270 displays and 3287 printers OSC (OSA-ICC),
+# channel-to-channel adapters CTC, anything else FICON.
 def chpid_type(devtypes) -> str:
     t = {d.upper() for d in devtypes}
+    if t and t <= {"3270", "3287"}:
+        return "OSC"
     if t & {"QETH", "OSA", "OSD"}:
         return "OSD"
     if "LCS" in t:

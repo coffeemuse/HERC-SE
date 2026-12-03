@@ -81,6 +81,8 @@ ACTION_TASK = {
     "osa_trace": "osa_facilities", "osa_mac": "osa_facilities",
     "osa_read_trace": "osa_facilities", "osa_port": "osa_facilities", "osa_diag": "osa_facilities",
     "osa_mode": "osa_facilities", "osa_activate": "osa_facilities", "osa_reset": "osa_facilities",
+    "osc_drop": "osa_facilities", "osc_logo": "osa_facilities", "osc_ping": "osa_facilities",
+    "osc_query": "osa_facilities",
 }
 
 # An HMC talking to an SE with the SE's API token ("machine") has already

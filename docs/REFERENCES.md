@@ -24,7 +24,24 @@ as the HMC's online help, not as a PDF; there the task is OSA Advanced Facilitie
 the Operational Customization task group, for a CPC. The older *Hardware
 Management Console Operations Guide* SC28-6919 describes the earlier versions.
 
+## OSA-ICC (OSC channels)
+
+* *OSA-Express3 Integrated Console Controller Dual-Port User's Guide*,
+  SA23-2266-02 (February 2013, zEC12, HMC 2.13):
+  <https://www.ibm.com/docs/en/SSLTBW_2.1.0/pdf/ioa2dp20.pdf>. Chapter 2 (the
+  connection rules for LU names and client IP addresses), chapter 4 (the Advanced
+  Facilities windows: client connections, sessions and server configuration,
+  panel and manual configuration, activate, debug utilities), chapter 5 (the
+  source file), chapter 6 (the logo) and chapter 7 (the validation codes).
+* The earlier *OSA-Express Integrated Console Controller User's Guide*,
+  SA22-7990-01: <https://www.ibm.com/docs/en/SSLTBW_2.1.0/pdf/ioa2m120.pdf>.
+* The later *OSA-ICC User's Guide*, SC27-9003-02:
+  <https://www.ibm.com/docs/en/module_1678991624569/pdf/SC27-9003-02.pdf>.
+* *OSA-Express Integrated Console Controller Implementation Guide*, SG24-6364
+  (IBM Redbooks): <https://www.redbooks.ibm.com/redbooks/pdfs/sg246364.pdf>.
+* TN3270E: RFC 2355.
+
 ## Hercules
 
-* QETH (OSD) and LCS (OSE) device statements and the LCS OAT file format: the
+* 3270/3287 device statements and terminal types (`IBM-3278-2@devnum`), QETH (OSD) and LCS (OSE) device statements and the LCS OAT file format: the
   Hercules documentation, <https://sdl-hercules-390.github.io/html/>.

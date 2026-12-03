@@ -228,6 +228,8 @@ class SupportElement:
         result = {"ok": True}
 
         if action == "activate":
+            if img.running:
+                raise RuntimeError(f"Image {img.name} is already activated")
             prof = dict(profile)
             prof["cpuserial"] = self.cpc.get("serial", "000001")
             prof["cpumodel"] = profile.get("cpumodel") or self.cpc.get("type", "3906")
@@ -237,12 +239,15 @@ class SupportElement:
             img.offline_chpids = set()
             img.osa_debug = set()
             img.osa_disabled = set()
+            await self.osa.osc.stop(img)      # cards left from an image that ended on its own
             await img.activate(prof)
+            await self.osa.osc.start(img)
             ld = profile.get("load", {})
             if profile.get("auto_load") and ld.get("address"):
                 await asyncio.sleep(1.5)
                 await img.command(self._load_cmd(ld))
         elif action == "deactivate":
+            await self.osa.osc.stop(img)
             await img.deactivate()
         elif action == "mount":
             # Mount Media: put a media library file on a device, or unload it.
@@ -293,7 +298,7 @@ class SupportElement:
             await img._hw("SE0020I", f"Channel path {chpid} configured {'on' if online else 'off'} ({len(devs)} device(s))")
             self.console.log_event(user, f"Configured channel path {chpid} of {self.cpc['name']}.{img.name} {'on' if online else 'off'}")
             await self._emit({"type": "inventory"})
-        elif action.startswith("osa_"):
+        elif action.startswith(("osa_", "osc_")):
             r = await self.osa.action(user, img, profile, action, body)
             if isinstance(r, web.Response):
                 return r
@@ -413,8 +418,10 @@ class SupportElement:
         img.osa_disabled.discard(chpid)
         if online:
             img.offline_chpids.discard(chpid)
+            await self.osa.osc.start(img, chpid)
         else:
             img.offline_chpids.add(chpid)
+            await self.osa.osc.stop(img, chpid)
 
     async def _load_hercules_version(self):
         try:

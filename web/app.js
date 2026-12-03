@@ -902,7 +902,7 @@ const TASKS = {
   load: { label: "Load", icon: ICONS.load, target: "image", help: "IPL from a device number or a .ins file" },
   configure_chpid: { label: "Configure Channel Path On/Off", icon: ICONS.chpidOnOff, target: "chpid", help: "Configure the selected channel paths on or off. Off detaches their devices from the image; the operating system is told, as for a real channel path." },
   chpid_pd: { label: "Channel Problem Determination", icon: ICONS.chpidPd, target: "chpid", help: "The devices on the selected channel paths: status, what is mounted and the I/O count" },
-  osa_facilities: { label: "OSA Advanced Facilities", icon: ICONS.osa, target: ["chpid", "image", "cpc"], help: "Advanced facilities of an OSA channel (Hercules QETH or LCS): code level, card trace, port status and parameters, MAC address, and, for an OSE channel, OSA/SF configuration of the OSA Address Table (OAT)" },
+  osa_facilities: { label: "OSA Advanced Facilities", icon: ICONS.osa, target: ["chpid", "image", "cpc"], help: "Advanced facilities of an OSA channel (Hercules QETH or LCS, or a channel of 3270 devices): code level, card trace, port status and parameters, MAC address; for an OSE channel, OSA/SF configuration of the OSA Address Table (OAT); for an OSC channel, the OSA-ICC TN3270E server and session configuration, client connections and debug utilities" },
   system_info: { label: "System Information", icon: ICONS.sysinfo, target: ["cpc", "image"], help: "The CPC's machine type, model and serial number, the Hercules build, the host machine's processors and storage, and each image's resources" },
   mount: { label: "Mount Media", icon: ICONS.mount, target: "image", help: "Mount a tape, DASD or card file from the media library on a device of an active image, or unload a tape" },
   media_library: { label: "Media Library", icon: ICONS.media, target: ["cpc", "image"], help: "Upload, create, download and delete the tape, DASD and card image files kept on the CPC's Support Element" },
@@ -1423,7 +1423,7 @@ function configureChpids(sel) {
 // channels are Hercules QETH devices (OSD) and LCS devices (OSE).  OSA/SF is
 // part of the task: Card specific advanced facilities has the panel and manual
 // configuration of an OSE channel, Activate configuration and Display OAT entries.
-const OSA_TYPES = ["OSD", "OSE"];
+const OSA_TYPES = ["OSD", "OSE", "OSC"];
 function chpidRecord(o) {
   const cpc = S.cpcs.find((c) => c.id === o.cpc.id);
   const im = cpc && cpc.images.find((x) => x.name === o.image.name);
@@ -1455,8 +1455,8 @@ async function osaFacilities(sel) {
   const chans = osaChannels(sel);
   const cpcName = chans[0]?.o.cpc.name || sel[0]?.cpc?.name || "";
   const title = osaTitle("OSA Advanced Facilities", { cpc: { name: cpcName } });
-  if (!chans.length) return showError("The selected objects have no OSA channels. An OSA channel is a QETH device group (channel type OSD) " +
-    "or an LCS device group (channel type OSE) in an image's activation profile.", "OSA Advanced Facilities");
+  if (!chans.length) return showError("The selected objects have no OSA channels. An OSA channel is a QETH device group (channel type OSD), " +
+    "an LCS device group (channel type OSE), or a channel path of 3270 and 3287 devices (channel type OSC, OSA-ICC) in an image's activation profile.", "OSA Advanced Facilities");
   const ok = chans.filter((x) => x.c.status === "Operating");
   const off = chans.filter((x) => x.c.status !== "Operating");
   if (off.length) await messageBox(title, "The following channels are not available:\n\n" +
@@ -1532,6 +1532,7 @@ async function osaReset(o, r) {
   if (!(await messageBox(osaTitle("Reset to Defaults", o),
     `Reset channel ${osaChan(o)} to its default settings?\n\nThis removes the customized settings of the card: ` +
     (r.type === "OSE" ? "the OSA address table (OAT) configured with OSA/SF, " : "") +
+    (r.type === "OSC" ? "the OSA-ICC server and session configuration (every session is dropped), the logo settings, " : "") +
     "the MAC address set with Display or alter MAC address, and the card mode. An online card is restarted.",
     [["Yes", true], ["No", false]], { width: 500, height: 250 }))) return;
   osaAction(o, "osa_reset").then(() => messageBox(osaTitle("Reset to Defaults", o), `Channel ${osaChan(o)} was reset to its default settings.`, [["OK"]]))
@@ -1582,6 +1583,7 @@ async function osaReadTrace(o) {
 
 // Advanced Facilities card-specific window (SC14-7580 figures 3 and 4).
 function osaCardSpecific(o, r) {
+  if (r.type === "OSC") return oscCardSpecific(o, r);
   const ose = r.type === "OSE";
   functionWindow(osaTitle("Advanced Facilities", o), [["Channel ID:", osaChan(o)], ["LAN port type:", r.lan_port_type]], [
     { label: "Query port status...", run: () => osaPortStatus(o) },
@@ -1916,10 +1918,10 @@ function osaManualOptions(o, r) {
 
 function osaImportSource(o) {
   const title = osaTitle("Import Source File", o);
-  const input = h("input", { type: "file", accept: ".txt,.cfg,text/plain" });
+  const input = h("input", { type: "file", accept: ".txt,.cfg,.trm,text/plain" });
   input.addEventListener("change", async () => {
     const f = input.files[0]; if (!f) return;
-    if (f.size > 200000) return showError("The file is too large for an OSE configuration file.", title);
+    if (f.size > 200000) return showError("The file is too large for a configuration file.", title);
     try {
       await api("PUT", osaPath(o, "/source"), { text: await f.text() });
       const b = await messageBox(title, `${f.name} was imported as the source file of channel ${osaChan(o)}. Validate it before activating it.`,
@@ -2040,6 +2042,412 @@ function osaViewEntry(o, r, x) {
     table(["CSS", "IID", "Unit Address", "Device Number", "Port Number", "Session Type", "Router Indicator", "Entry"],
       [[x.css, x.iid, x.ua, x.device, x.port, x.session, x.router, x.entry]]),
     table(["IP Address", "VMAC"], ips), table(["Group Address", "Multicast Address"], [])), 640, 520);
+}
+
+// ------------------------------------------------------------- OSA-ICC
+// After the "OSA-Express3 Integrated Console Controller Dual-Port User's
+// Guide" (SA23-2266-02, HMC 2.13).  An OSC channel is a group of an image's
+// 3270 and 3287 devices; the Support Element is its TN3270E server.
+const OSC_TYPES = { 1: "TN3270", 2: "Operator Console", 3: "Printer" };
+const oscTable = (cols, rows, empty = "None.") => h("div", { class: "listbox sunken", style: { flex: 1 } }, h("table", { class: "details" },
+  h("thead", {}, h("tr", {}, ...cols.map((c) => h("th", {}, c)))),
+  h("tbody", {}, ...(rows.length ? rows : [h("tr", {}, h("td", { colspan: cols.length }, empty))]))));
+const oscDhd = (v) => (v == null ? "Disabled" : v === 0 ? "No timeout" : `${v} s`);
+const oscRto = (v) => (v == null ? "Disabled" : `${v} s`);
+const fill = (el) => h("div", { style: { display: "flex", flexDirection: "column", flex: 1, minHeight: 0 } }, ...el);
+
+// Advanced Facilities for an OSC channel (SA23-2266 figure 7).
+function oscCardSpecific(o, r) {
+  functionWindow(osaTitle("Advanced Facilities", o), [["Channel ID:", osaChan(o)], ["Lan port type:", r.lan_port_type]], [
+    { label: "View port parameters...", run: () => oscSelectPort(o, "View Port Parameters", (p) => oscPortParams(o, p)) },
+    { label: "Run port diagnostics", run: () => oscSelectPort(o, "Run Port Diagnostics", (p) => oscDiagnostics(o, p)) },
+    { label: "Set card mode...", run: () => oscSelectPort(o, "Set Card Mode or Speed", (p) => oscCardMode(o, p)) },
+    { label: "Display client connections...", run: () => oscClients(o) },
+    { label: "Display active sessions configuration...", run: () => oscActiveSessions(o) },
+    { label: "Display active server configuration...", run: () => oscActiveServer(o) },
+    { label: "Panel configuration options...", run: () => oscPanelOptions(o, r) },
+    { label: "Manual configuration options...", run: () => oscManualOptions(o, r) },
+    { label: "Activate configuration", run: () => oscActivate(o) },
+    { label: "Display activate configuration errors...", run: () => oscActivateErrors(o) },
+    { label: "Debug utilities...", run: () => oscDebug(o, r) },
+  ], { keep: true });
+}
+
+// "Enter the physical port identifier (0 or 1)".
+function oscSelectPort(o, name, then) {
+  const title = osaTitle(name, o);
+  const sel = h("select", {}, h("option", {}, "0"), h("option", {}, "1"));
+  const win = WM.create({
+    title, width: 420, height: 200, icon: ICONS.osa, noMin: true,
+    content: (c) => c.append(kv([["Channel ID:", osaChan(o)]]), h("div", { class: "form" }, ...field("Physical port", sel)),
+      h("div", { style: { flex: 1 } }),
+      h("div", { class: "buttons" }, h("button", { class: "default", onclick: () => { win.close(); then(Number(sel.value)); } }, "OK"),
+        h("button", { onclick: () => win.close() }, "Cancel"))),
+  });
+}
+
+async function oscPortParams(o, port) {
+  const title = osaTitle("View Port Parameters", o);
+  const r = await osaCard(o, title); if (!r) return;
+  const p = r.osc_ports[port], n = (v) => (v == null ? "Not available" : String(v));
+  okWindow(title, h("div", { style: { overflow: "auto" } }, kv([["Channel path:", osaChan(o)], ["Physical port:", String(port)],
+    ["Port state:", p.state], ["Server address:", p.address || "Not configured"], ["Server name:", p.tcp_port_name || "-"],
+    ["Local MAC address:", p.local_mac], ["Universal MAC address:", p.universal_mac], ["Configured speed, mode:", p.configured_mode],
+    ["Active speed, mode:", p.active_mode], ["Total packets transmitted:", n(p.tx_packets)], ["Total packets received:", n(p.rx_packets)],
+    ["Total octets transmitted:", n(p.tx_octets)], ["Total octets received:", n(p.rx_octets)], ["Host interface:", p.iface || "-"]])), 560, 430);
+}
+
+async function oscDiagnostics(o, port) {
+  const title = osaTitle("Run Port Diagnostics", o);
+  if (!(await messageBox(title, "You are about to run a port diagnostic which will cause all the sessions on that port to be dropped. Click OK to continue, or Cancel.",
+    [["OK", true], ["Cancel", false]], { width: 480, height: 200 }))) return;
+  osaAction(o, "osa_diag", { port }).then((r) => messageBox(title, (r.passed ? `Port diagnostics for physical port ${port} of channel ${osaChan(o)} completed successfully.`
+    : `Port diagnostics for physical port ${port} of channel ${osaChan(o)} found problems:\n\n${r.problems.join("\n")}`) +
+    (r.dropped ? `\n\n${r.dropped} session(s) were dropped.` : ""), [["OK"]], { width: 500, height: 240, error: !r.passed }))
+    .catch(osaFail(title));
+}
+
+async function oscCardMode(o, port) {
+  const title = osaTitle("Set Card Mode or Speed", o);
+  const r = await osaCard(o, title); if (!r) return;
+  const cur = r.osc_ports[port].configured_mode;
+  const name = "cm-" + Math.random().toString(36).slice(2);
+  const radios = r.card_modes.map((m) => h("input", { type: "radio", name, checked: m === cur }));
+  const win = WM.create({
+    title, width: 460, height: 330, icon: ICONS.osa, noMin: true,
+    content: (c) => c.append(kv([["Channel ID:", osaChan(o)], ["Physical port:", String(port)]]),
+      h("fieldset", {}, h("legend", {}, "Speed/Mode"), ...r.card_modes.map((m, i) => h("label", { style: { display: "block" } }, radios[i], " " + m))),
+      h("p", { class: "hint" }, "The SE's network interface has no line speed of its own: the setting is kept and shown."),
+      h("div", { style: { flex: 1 } }),
+      h("div", { class: "buttons" }, h("button", { class: "default", onclick: apply }, "OK"), h("button", { onclick: () => win.close() }, "Cancel"))),
+  });
+  function apply() {
+    const mode = r.card_modes[radios.findIndex((x) => x.checked)];
+    osaAction(o, "osa_mode", { port, mode }).then(() => win.close()).catch(osaFail(title));
+  }
+}
+
+// Display Client Connections: every session of the active configuration.
+async function oscClients(o) {
+  const title = osaTitle("Display Client Connections", o);
+  const cols = ["Session Index", "Status", "Physical Port Number", "MAC", "Clients IP", "TCP Port", "Socket Number", "LT Index", "Connect Rule", "Disable Logo"];
+  const body = h("div", { style: { display: "flex", flexDirection: "column", flex: 1, minHeight: 0 } });
+  async function load() {
+    let r;
+    try { r = await api("GET", osaPath(o, "/clients")); } catch (e) { return showError(e.message, title); }
+    body.replaceChildren(oscTable(cols, r.rows.map((x) => h("tr", { class: x.status === "Connected" ? "" : x.status === "Definition error" ? "sev-E" : "" },
+      ...[x.index, x.status, x.port, x.mac, x.client_ip, x.tcp_port, x.socket, x.lt_index, x.rule, x.logo_disabled].map((v) => h("td", {}, String(v))))),
+      "No sessions are configured. Use Panel configuration options or Manual configuration options, then Activate configuration."));
+  }
+  await load();
+  okWindow(title, fill([kv([["Channel ID:", osaChan(o)]]), body]), 980, 420, [h("button", { onclick: load }, "Refresh")]);
+}
+
+async function oscActiveSessions(o) {
+  const title = osaTitle("Display Active Sessions Configuration", o);
+  let r;
+  try { r = await api("GET", osaPath(o, "/active")); } catch (e) { return showError(e.message, title); }
+  okWindow(title, fill([kv([["Channel ID:", osaChan(o)]]), oscSessionTable(r.sessions_active, null)]), 1000, 420);
+}
+
+function oscSessionTable(rows, radios) {
+  const cols = ["Session Index", "State", "CSS", "MIFID", "Device Number", "LU Name", "Client's IP", "IP Filter (Net Mask)", "Session Type", "DHD", "RSP", "RTO"];
+  const hex = (v, n) => (v == null || v === "" ? "" : Number(v).toString(16).toUpperCase().padStart(n, "0"));
+  return oscTable(radios ? ["Select", ...cols] : cols, rows.map((s, i) => {
+    const set = s.device !== undefined && s.device !== "";
+    return h("tr", { class: s.state === "Definition error" ? "sev-E" : "", ondblclick: radios ? () => { radios[i].checked = true; radios.onpick?.(); } : null },
+      ...(radios ? [h("td", {}, radios[i])] : []),
+      ...[s.index, s.state || (set ? "Available" : "Not configured"), set ? hex(s.css, 2) : "", set ? hex(s.iid, 2) : "", s.device || "", s.lu || "",
+        set ? s.client_ip || "0.0.0.0" : "", set ? s.ip_filter || "255.255.255.255" : "", set ? OSC_TYPES[s.type] || "" : "",
+        set ? oscDhd(s.dhd) : "", set ? (s.rsp ? "Enabled" : "Disabled") : "", set ? oscRto(s.rto) : ""].map((v) => h("td", {}, String(v))));
+  }), "No sessions are configured.");
+}
+
+async function oscActiveServer(o) {
+  const title = osaTitle("Display Active Server Configuration", o);
+  let r;
+  try { r = await api("GET", osaPath(o, "/active")); } catch (e) { return showError(e.message, title); }
+  const srv = r.active?.server || { ports: {}, gateway: "0.0.0.0" };
+  okWindow(title, h("div", { style: { overflow: "auto" } }, kv([["Channel ID:", osaChan(o)]]), ...oscServerView(srv)), 560, 470);
+}
+
+function oscServerView(srv) {
+  return [...["0", "1"].map((id) => {
+    const p = srv.ports[id] || {};
+    return h("fieldset", {}, h("legend", {}, `Physical Port ${id}`), kv([["Server name:", p.name || ""], ["Host IP address:", p.host_ip || "0.0.0.0"],
+      ["TCP port:", String(p.port ?? 0)], ["Subnet Mask:", p.subnet || "0.0.0.0"], ["Frame type:", p.frame || "DIX"], ["MTU Size(B):", String(p.mtu ?? 1492)]]));
+  }), kv([["Default Gateway:", srv.gateway || "0.0.0.0"]])];
+}
+
+// Panel Configuration Options (SA23-2266 figure 11).
+function oscPanelOptions(o, r) {
+  const title = osaTitle("Panel Configuration Options", o);
+  const win = functionWindow(title, [["Channel ID:", osaChan(o)], ["Lan port type:", r.lan_port_type]], [
+    { label: "Edit sessions configuration", run: () => oscEditSessions(o) },
+    { label: "Edit server configuration", run: () => oscEditServer(o) },
+    { label: "Validate panel values", run: () => oscValidatePanel(o) },
+    { label: "Display validate panel errors", run: () => osaPanelErrors(o) },
+  ], { keep: true, intro: "", legend: "Configuration file options" });
+  win.client.append(h("p", { class: "hint" }, "Note: After the panel values have been validated, you must use the Activate Configuration function on the Advanced Facilities panel to make them active, or your present changes will be lost."));
+}
+
+// Edit Sessions Configuration: the 120 sessions of the card; Change edits the
+// selected one.  Save keeps the panel values.
+async function oscEditSessions(o) {
+  const title = osaTitle("Edit Sessions Configuration", o);
+  const cfg = await osaConfig(o, title); if (!cfg) return;
+  const sessions = new Map(cfg.panel.sessions.map((s) => [s.index, { ...s }]));
+  const name = "es-" + Math.random().toString(36).slice(2);
+  const holder = h("div", { style: { display: "flex", flexDirection: "column", flex: 1, minHeight: 0 } });
+  let radios;
+  function draw(keep = 0) {
+    const rows = [...Array(120).keys()].map((i) => sessions.get(i + 1) || { index: i + 1 });
+    radios = rows.map((_, i) => h("input", { type: "radio", name, checked: i === keep }));
+    radios.onpick = change;
+    holder.replaceChildren(oscSessionTable(rows, radios));
+  }
+  draw();
+  const err = h("div", { class: "error" });
+  const win = WM.create({
+    title, width: 1060, height: 520, icon: ICONS.osa,
+    content: (c) => c.append(kv([["Channel ID:", osaChan(o)], ["Partition:", `CSS ${cfg.css}, MIFID ${cfg.iid} (${cfg.lpar})`],
+      ["Devices:", cfg.devices.map((d) => `${d.device} (${d.type})`).join("  ")]]), holder, err,
+      h("div", { class: "buttons" }, h("button", { class: "default", onclick: save }, "Save"), h("button", { onclick: change }, "Change"),
+        h("button", { onclick: () => win.close() }, "Cancel"),
+        h("button", { onclick: () => messageBox("Help", "Select a session and click Change to define, change or delete it. Save keeps the session table " +
+          "as the panel values; Validate panel values checks them and Activate configuration makes them active.", [["OK"]], { width: 460, height: 210 }) }, "Help"))),
+  });
+  function change() {
+    const i = radios.findIndex((x) => x.checked); if (i < 0) return;
+    oscEditSession(o, cfg, sessions.get(i + 1) || { index: i + 1, css: 0, iid: parseInt(cfg.iid, 16), device: "", lu: "", client_ip: "",
+      ip_filter: "255.255.255.255", type: 1, dhd: null, rsp: false, rto: 60 }, !sessions.has(i + 1), (s) => {
+      if (s) sessions.set(i + 1, s); else sessions.delete(i + 1);
+      draw(i);
+    });
+  }
+  async function save() {
+    try { await api("PUT", osaPath(o, "/config"), { sessions: [...sessions.values()] }); win.close(); } catch (e) { err.textContent = e.message; }
+  }
+}
+
+// Edit Session Configuration (SA23-2266 figure 13).
+function oscEditSession(o, cfg, s, isNew, done) {
+  const title = osaTitle("Edit Session Configuration", o);
+  const uid = Math.random().toString(36).slice(2);
+  const hex = (v) => (v == null ? "" : Number(v).toString(16).toUpperCase());
+  const css = h("input", { type: "text", value: hex(s.css), style: { width: "3em" } });
+  const iid = h("input", { type: "text", value: hex(s.iid), style: { width: "3em" } });
+  const dl = h("datalist", { id: "osc-dev-" + uid }, ...cfg.devices.map((d) => h("option", { value: d.device }, `${d.device} (${d.type})`)));
+  const devText = h("input", { type: "text", value: s.device || cfg.devices[0]?.device || "", list: "osc-dev-" + uid, style: { width: "6em" } });
+  const lu = h("input", { type: "text", value: s.lu || "", maxlength: 8, style: { width: "8em" } });
+  const ip = h("input", { type: "text", value: s.client_ip || "0.0.0.0", style: { width: "10em" } });
+  const filt = h("input", { type: "text", value: s.ip_filter || "255.255.255.255", style: { width: "10em" } });
+  const radio = (group, checked, label, extra) => { const r = h("input", { type: "radio", name: group + uid, checked }); return [r, h("label", { style: { display: "block" } }, r, " " + label, ...(extra ? [" ", extra] : []))]; };
+  const [tTn, tTnL] = radio("t", s.type === 1, "TN3270"), [tOp, tOpL] = radio("t", s.type === 2, "Operator Console"), [tPr, tPrL] = radio("t", s.type === 3, "Printer");
+  const dhdUser = h("input", { type: "text", value: s.dhd > 0 && s.dhd !== 60 ? s.dhd : "", style: { width: "6em" } });
+  const [dOff, dOffL] = radio("d", s.dhd == null, "Disable"), [d60, d60L] = radio("d", s.dhd === 60, "Enable with defaulted deferment of 60 seconds");
+  const [dInf, dInfL] = radio("d", s.dhd === 0, "Enable with no timeout for deferment");
+  const [dUser, dUserL] = radio("d", s.dhd > 0 && s.dhd !== 60, "Enable with user specified (1-86400 seconds)", dhdUser);
+  const [rOn, rOnL] = radio("r", !!s.rsp, "Enable"), [rOff, rOffL] = radio("r", !s.rsp, "Disable");
+  const rtoUser = h("input", { type: "text", value: [5, 10, 60, null].includes(s.rto) ? "" : s.rto, style: { width: "6em" } });
+  const [oOff, oOffL] = radio("o", s.rto == null, "Disable"), [oLow, oLowL] = radio("o", s.rto === 5, "Low (5 seconds)");
+  const [oMed, oMedL] = radio("o", s.rto === 10, "Medium (10 seconds)"), [oHigh, oHighL] = radio("o", s.rto === 60, "High (60 seconds)");
+  const [oUser, oUserL] = radio("o", ![5, 10, 60, null].includes(s.rto), "User specified (5-300 seconds)", rtoUser);
+  const err = h("div", { class: "error" });
+  const col = (...el) => h("div", { style: { flex: 1, minWidth: 0 } }, ...el);
+  const win = WM.create({
+    title, width: 760, height: 560, icon: ICONS.osa, noMin: true,
+    content: (c) => c.append(kv([["Channel ID:", osaChan(o)], ["Session Index:", String(s.index)], ["State:", isNew ? "Not configured" : (s.state || "Configured")]]),
+      h("div", { style: { display: "flex", gap: "10px" } },
+        col(h("div", { class: "form" }, ...field("CSS Value (0-3)", css), ...field("MIFID (1-F)", iid), ...field("Device number", h("span", {}, devText, dl), "the channel's devices: " + cfg.devices.map((d) => d.device).join(", ")),
+          ...field("LU name", lu, "1-8 characters"), ...field("Client's IP address", ip), ...field("IP Filter", filt)),
+          h("fieldset", {}, h("legend", {}, "Session type"), tTnL, tOpL, tPrL),
+          h("fieldset", {}, h("legend", {}, "Response mode"), rOnL, rOffL)),
+        col(h("fieldset", {}, h("legend", {}, "Defer host disconnect"), dOffL, d60L, dInfL, dUserL),
+          h("fieldset", {}, h("legend", {}, "Read Timeout"), oOffL, oLowL, oMedL, oHighL, oUserL))),
+      h("p", { class: "hint" }, "Note: If this session is active, then changing configurations can cause client connection to drop."), err,
+      h("div", { style: { flex: 1 } }),
+      h("div", { class: "buttons" }, h("button", { class: "default", onclick: ok }, "OK"),
+        h("button", { disabled: isNew, onclick: () => { win.close(); done(null); } }, "Delete Session"),
+        h("button", { onclick: () => win.close() }, "Cancel"))),
+  });
+  function ok() {
+    const n = (v) => Number.parseInt(String(v).trim(), 10);
+    const out = { index: s.index, css: css.value.trim(), iid: iid.value.trim(), device: devText.value.trim().toUpperCase(), lu: lu.value.trim(),
+      client_ip: ip.value.trim() === "0.0.0.0" ? "" : ip.value.trim(), ip_filter: filt.value.trim() || "255.255.255.255",
+      type: tTn.checked ? 1 : tOp.checked ? 2 : 3, rsp: rOn.checked,
+      dhd: dOff.checked ? null : d60.checked ? 60 : dInf.checked ? 0 : n(dhdUser.value),
+      rto: oOff.checked ? null : oLow.checked ? 5 : oMed.checked ? 10 : oHigh.checked ? 60 : n(rtoUser.value) };
+    if (!/^[0-3]$/.test(out.css)) return (err.textContent = "The CSS value is 0 to 3.");
+    if (!/^[1-9A-Fa-f]$/.test(out.iid)) return (err.textContent = "The MIFID is 1 to F.");
+    if (!/^[0-9A-F]{1,4}$/.test(out.device)) return (err.textContent = "The device number is 1 to 4 hexadecimal digits.");
+    if (dUser.checked && !(out.dhd >= 1 && out.dhd <= 86400)) return (err.textContent = "The deferment is 1 to 86400 seconds.");
+    if (oUser.checked && !(out.rto >= 5 && out.rto <= 300)) return (err.textContent = "The read timeout is 5 to 300 seconds.");
+    if (!out.lu && !out.client_ip) return (err.textContent = "Give an LU name, a client's IP address, or both.");
+    out.css = parseInt(out.css, 16); out.iid = parseInt(out.iid, 16); out.device = out.device.padStart(4, "0");
+    win.close(); done(out);
+  }
+}
+
+// Edit Server Configuration (SA23-2266 figure 14).
+async function oscEditServer(o) {
+  const title = osaTitle("Edit Server Configuration", o);
+  const cfg = await osaConfig(o, title); if (!cfg) return;
+  const srv = cfg.panel.server;
+  const inputs = ["0", "1"].map((id) => {
+    const p = srv.ports[id] || {};
+    const t = (v, w = "10em") => h("input", { type: "text", value: v, style: { width: w } });
+    const frame = h("select", {}, ...["DIX", "SNAP"].map((f) => h("option", { selected: (p.frame || "DIX") === f }, f)));
+    return { id, name: t(p.name || "", "12em"), host_ip: t(p.host_ip || "0.0.0.0"), port: t(String(p.port ?? 0), "6em"), subnet: t(p.subnet || "0.0.0.0"), frame, mtu: t(String(p.mtu ?? 1492), "6em") };
+  });
+  const gw = h("input", { type: "text", value: srv.gateway || "0.0.0.0", style: { width: "10em" } });
+  const err = h("div", { class: "error" });
+  const win = WM.create({
+    title, width: 720, height: 430, icon: ICONS.osa, noMin: true,
+    content: (c) => c.append(kv([["Channel ID:", osaChan(o)]]),
+      h("div", { style: { display: "flex", gap: "10px" } }, ...inputs.map((x) => h("fieldset", { style: { flex: 1 } }, h("legend", {}, `Physical Port ${x.id}`),
+        h("div", { class: "form" }, ...field("Server name", x.name), ...field("Host IP address", x.host_ip), ...field("TCP port", x.port),
+          ...field("Subnet Mask", x.subnet), ...field("Frame type", x.frame), ...field("MTU Size(B)", x.mtu, "256-1492"))))),
+      h("div", { class: "form" }, ...field("Default Gateway", gw)),
+      h("p", { class: "hint" }, "A physical port whose host IP address and TCP port are zero is not used. At least one port must be defined. " +
+        "The host IP address is an address of the Support Element's host, where the port listens for TN3270E clients."),
+      err, h("div", { style: { flex: 1 } }),
+      h("div", { class: "buttons" }, h("button", { class: "default", onclick: ok }, "OK"), h("button", { onclick: () => win.close() }, "Cancel"))),
+  });
+  async function ok() {
+    const ports = {};
+    for (const x of inputs) ports[x.id] = { name: x.name.value.trim(), host_ip: x.host_ip.value.trim(), port: x.port.value.trim(), subnet: x.subnet.value.trim(), frame: x.frame.value, mtu: x.mtu.value.trim() };
+    try { await api("PUT", osaPath(o, "/config"), { server: { ports, gateway: gw.value.trim() } }); win.close(); } catch (e) { err.textContent = e.message; }
+  }
+}
+
+async function oscValidatePanel(o) {
+  const title = osaTitle("Validate Panel Values", o);
+  try {
+    const r = await api("PUT", osaPath(o, "/config"), { validate: true });
+    if (!r.messages.length) return messageBox(title, "The command completed.", [["OK"]]);
+    const b = await messageBox(title, `The configuration data contains warnings(s)/error(s). The return code is ${r.rc}. Please use the Display Validate Panel Errors to see them.` +
+      (r.ok ? "\n\nThere are warnings only: the panel values can be activated." : ""),
+      [["OK", false], ["Display Validate Panel Errors", true]], { width: 520, height: 220, error: !r.ok });
+    if (b) osaMessages(osaTitle("Display Validate Panel Errors", o), r.messages, "Errors and warnings from the last validation of the panel values:");
+  } catch (e) { showError(e.message, title); }
+}
+
+// Manual Configuration Options (SA23-2266 figure 16).
+function oscManualOptions(o, r) {
+  const title = osaTitle("Manual Configuration Options", o);
+  const win = functionWindow(title, [["Channel ID:", osaChan(o)], ["Lan port type:", r.lan_port_type]], [
+    { label: "Import source file", run: () => osaImportSource(o) },
+    { label: "Export source file", run: () => api("GET", osaPath(o, "/source")).then((s) => saveText(s.file, s.text)).catch(osaFail(title)) },
+    { label: "Import source file by FTP", disabled: "Not available: use Import source file" },
+    { label: "Export source file by FTP", disabled: "Not available: use Export source file" },
+    { label: "Edit source file", run: () => osaEditSource(o) },
+    { label: "Validate source file", run: () => oscValidateSource(o) },
+  ], { keep: true, intro: "", legend: "Configuration file options" });
+  win.client.append(h("p", { class: "hint" }, "Note: After the source file has been validated, you must use the Activate Configuration function on the Advanced Facilities panel to make it active, or your present changes will be lost."));
+}
+
+async function oscValidateSource(o) {
+  const title = osaTitle("Validate Source File", o);
+  try {
+    const s = await api("GET", osaPath(o, "/source"));
+    const r = await api("PUT", osaPath(o, "/source"), { text: s.text, validate: true });
+    if (!r.messages.length) return messageBox(title, "The command completed.", [["OK"]]);
+    const b = await messageBox(title, (r.ok ? `The validate completed with warnings. The return code is ${r.rc}.` : `The validate failed. The return code is ${r.rc}.`) +
+      " Please use the Edit Source File to see the warning/error messages.", [["OK", false], ["Edit Source File", true]], { width: 520, height: 210, error: !r.ok });
+    if (b) osaEditSource(o);
+  } catch (e) { showError(e.message, title); }
+}
+
+async function oscActivate(o) {
+  const title = osaTitle("Activate Configuration", o);
+  const cfg = await osaConfig(o, title); if (!cfg) return;
+  if (!cfg.validated_from) return showError("There is no validated configuration to activate. Validate the panel values (Panel configuration options) or the source file (Manual configuration options) first.", title);
+  if (!(await messageBox(title, "This function makes any configuration changes active immediately. This could result in active sessions being dropped. " +
+    "Do you want to continue with the activate configuration?", [["Yes", true], ["No", false]], { width: 500, height: 210 }))) return;
+  try {
+    const r = await osaAction(o, "osa_activate");
+    const b = await messageBox(title, r.errors.length ? `The configuration was activated with errors. Use Display activate configuration errors to see them.`
+      : `The command completed.${r.restarted ? "" : " The card uses the configuration when the image is activated or the channel is configured on."}`,
+      r.errors.length ? [["OK", false], ["Display Errors", true]] : [["OK", false]], { width: 480, height: 200, error: r.errors.length > 0 });
+    if (b) oscActivateErrors(o);
+  } catch (e) { showError(e.message, title); }
+}
+
+async function oscActivateErrors(o) {
+  const title = osaTitle("Display Activate Configuration Errors", o);
+  const cfg = await osaConfig(o, title); if (!cfg) return;
+  okWindow(title, h("div", {}, kv([["Channel ID:", osaChan(o)], ["Configuration:", cfg.active ? "Activated" : "Default (no server, no sessions)"]]),
+    h("pre", { class: "mono sunken", style: { background: "#fff", padding: "6px", whiteSpace: "pre-wrap", userSelect: "text", minHeight: "6em" } },
+      cfg.activate_errors.length ? cfg.activate_errors.join("\n") : "No errors were reported by the last activation.")), 680, 340);
+}
+
+// Debug Utilities (SA23-2266 figure 20).
+function oscDebug(o, r) {
+  functionWindow(osaTitle("Debug Utilities", o), [["Channel ID:", osaChan(o)], ["Lan port type:", r.lan_port_type]], [
+    { label: "Ping", run: () => oscPing(o) },
+    { label: "Trace route", disabled: "Not available on the Support Element's host" },
+    { label: "Drop session", run: () => oscSessionDialog(o, "Drop Session", false) },
+    { label: "Logo controls", run: () => oscSessionDialog(o, "Logo Controls", true) },
+    { label: "Query command", run: () => oscQuery(o) },
+  ], { keep: true });
+}
+
+function oscOutput(title, text) {
+  okWindow(title, h("pre", { class: "mono sunken", style: { background: "#fff", padding: "6px", whiteSpace: "pre", overflow: "auto", userSelect: "text", flex: 1, margin: 0 } }, text), 640, 380);
+}
+
+function oscPing(o) {
+  const title = osaTitle("Ping", o);
+  const t = (v, w = "6em") => h("input", { type: "text", value: v, style: { width: w } });
+  const ip = t("", "10em"), len = t("256"), cnt = t("1"), tmo = t("10");
+  const err = h("div", { class: "error" });
+  const win = WM.create({
+    title, width: 460, height: 300, icon: ICONS.osa, noMin: true,
+    content: (c) => c.append(kv([["Channel ID:", osaChan(o)]]),
+      h("div", { class: "form" }, ...field("Client's IP", ip), ...field("Length", len, "8-32000 bytes"), ...field("Count", cnt, "1-10"), ...field("Timeout", tmo, "1-60 seconds")),
+      err, h("div", { style: { flex: 1 } }),
+      h("div", { class: "buttons" }, h("button", { class: "default", onclick: go }, "OK"), h("button", { onclick: () => win.close() }, "Cancel"))),
+  });
+  function go() {
+    osaAction(o, "osc_ping", { ip: ip.value.trim(), length: len.value, count: cnt.value, timeout: tmo.value })
+      .then((r) => { win.close(); oscOutput(title, r.output); }).catch((e) => { err.textContent = e.message; });
+  }
+}
+
+// Drop session and Logo controls: a session index.
+function oscSessionDialog(o, name, logo) {
+  const title = osaTitle(name, o);
+  const idx = h("input", { type: "text", style: { width: "5em" } });
+  const uid = "lg-" + Math.random().toString(36).slice(2);
+  const en = h("input", { type: "radio", name: uid, checked: true }), dis = h("input", { type: "radio", name: uid });
+  const err = h("div", { class: "error" });
+  const win = WM.create({
+    title, width: 440, height: logo ? 290 : 220, icon: ICONS.osa, noMin: true,
+    content: (c) => c.append(kv([["Channel ID:", osaChan(o)]]), h("div", { class: "form" }, ...field("Session index", idx, "1-120")),
+      ...(logo ? [h("fieldset", {}, h("legend", {}, "Logo"), h("label", { style: { display: "block" } }, en, " Enable logo"), h("label", { style: { display: "block" } }, dis, " Disable logo"))] : []),
+      err, h("div", { style: { flex: 1 } }),
+      h("div", { class: "buttons" }, h("button", { class: "default", onclick: go }, "OK"), h("button", { onclick: () => win.close() }, "Cancel"))),
+  });
+  function go() {
+    const session = Number.parseInt(idx.value, 10);
+    osaAction(o, logo ? "osc_logo" : "osc_drop", logo ? { session, enable: en.checked } : { session })
+      .then(() => { win.close(); messageBox(title, "The command completed.", [["OK"]]); }).catch((e) => { err.textContent = e.message; });
+  }
+}
+
+function oscQuery(o) {
+  const title = osaTitle("Query Command", o);
+  const cmd = h("input", { type: "text", value: "help", style: { width: "20em" } });
+  const out = h("pre", { class: "mono sunken", style: { background: "#fff", padding: "6px", whiteSpace: "pre", overflow: "auto", userSelect: "text", flex: 1, margin: 0 } });
+  const run = () => osaAction(o, "osc_query", { command: cmd.value }).then((r) => { out.textContent = r.output; }).catch(osaFail(title));
+  cmd.addEventListener("keydown", (e) => { if (e.key === "Enter") run(); });
+  const win = WM.create({
+    title, width: 640, height: 420, icon: ICONS.osa,
+    content: (c) => c.append(kv([["Channel ID:", osaChan(o)]]), h("div", { class: "form" }, ...field("Command", cmd, "help, arp, route, sessions, server")), out,
+      h("div", { class: "buttons" }, h("button", { class: "default", onclick: run }, "Send"), h("button", { onclick: () => win.close() }, "Close"))),
+  });
+  run();
 }
 
 // System Information: the CPC and the machine that emulates it.

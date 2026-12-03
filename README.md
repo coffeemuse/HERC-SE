@@ -127,7 +127,7 @@ setup creates five default user IDs, each with the user role of the same name:
 |---|---|---|---|
 | OPERATOR | PASSWORD | Operator | Messages, Activate, Deactivate, Reset Normal/Clear, Load, Mount Media, integrated consoles, view activation profiles |
 | ADVANCED | PASSWORD | Advanced Operator | Operator tasks, plus Start/Stop All, PSW Restart, Interrupt, CP Start/Stop, Object Locking Settings |
-| SYSPROG | PASSWORD | System Programmer | Advanced Operator tasks, plus Customize/Delete Activation Profiles, Media Library, Store Status, Alter/Display, Hercules commands, OSA Advanced Facilities (with OSA/SF), Grouping, SE API token |
+| SYSPROG | PASSWORD | System Programmer | Advanced Operator tasks, plus Customize/Delete Activation Profiles, Media Library, Store Status, Alter/Display, Hercules commands, OSA Advanced Facilities (with OSA/SF and OSA-ICC), Grouping, SE API token |
 | ACSADMIN | PASSWORD | Access Administrator | User Profiles, Add/Remove Object Definition, Grouping, SE API token. It cannot operate the hardware. |
 | SERVICE | SERVMODE | Service Representative | Hardware tasks as the system programmer, except customizing profiles and Grouping; Add Object Definition |
 
@@ -213,6 +213,57 @@ Programmer to operate the hardware.
     |---|---|
     | ![Card specific advanced facilities](screenshots/27-osa-advanced-facilities.png) | ![Edit OAT entry (as TCP/IP)](screenshots/28-osa-sf.png) |
     | ![Source file with validation messages](screenshots/29-osa-sf-source-file.png) | |
+* **OSC channels (OSA-ICC).** A channel path whose devices are all 3270 displays
+  and 3287 printers (`0700.2 3270`, `0702 3287`) is an OSC channel: the OSA-ICC
+  console controller, a TN3270E server. The Support Element is the card: while the
+  image is active and the channel online, it listens on each configured physical
+  port (host IP address and TCP port, which must be an address of the SE's host)
+  for TN3270E (RFC 2355) clients, and plain TN3270 ones. A client is given a
+  session of the session table by the guide's rules: with an LU name, the first
+  available session with that LU name (and, if the session has a client IP
+  address, a matching address under its IP filter); without one, the first
+  available session with no LU name whose client IP matches. The session is
+  relayed to its device on Hercules' console port, which listens only on the
+  loopback interface. The windows follow the *OSA-Express3 Integrated Console
+  Controller Dual-Port User's Guide* (SA23-2266-02):
+  * Advanced Facilities, as for OSA (Card trace sets Hercules' device trace,
+    `t+`/`t-`, on the channel's devices); Card specific advanced facilities has
+    View port parameters, Run port diagnostics (drops the port's sessions) and
+    Set card mode for physical port 0 or 1; Display client connections (status,
+    port, client address, TCP port, socket, connect rule, logo); Display active
+    sessions and server configuration; Panel configuration options; Manual
+    configuration options; Activate configuration; Display activate
+    configuration errors; and Debug utilities.
+  * Panel configuration options: Edit sessions configuration (the 120 sessions;
+    Change opens Edit Session Configuration: CSS, MIFID, device, LU name, client
+    IP and filter, session type, defer host disconnect, response mode, read
+    timeout; Delete Session), Edit server configuration (two physical ports and
+    the default gateway), Validate panel values and Display validate panel errors.
+  * Manual configuration options: import, export, edit and validate the source
+    file (`<OSC_SERVER>`, `<OSC_PHYSICAL_PORTn>`, `<CONFIG_SESSION>`,
+    `<SESSIONn>`; tags may be shortened to four characters). Validation stops at
+    the first error and puts `// @@@ error:` and `// @@@ warning:` comments in the
+    file, with the guide's codes and texts.
+  * A session's partition is its CSS (0) and MIFID (the image's LPAR number); its
+    device must be on the channel, otherwise it is in Definition Error state
+    (warnings 506, 507 and 509). The guide's connection rules for LU names and
+    IP addresses are errors 1221-1225.
+  * The card shows the OSA-ICC logo (server, session, partition, device, LU name
+    and processor) instead of Hercules' own; Logo controls turns it off per
+    session. Defer host disconnect keeps a session's device when its client
+    leaves, shows it as DHD pending, and replays the screen to the client that
+    reconnects. Response mode and read timeout are kept and shown, not enforced.
+    Drop session ends a session; Query command answers `arp`, `route`,
+    `sessions` and `server`; Ping needs `ping` on the SE's host; Trace route is
+    greyed out.
+  * A channel never configured here has no server and no sessions, as a new card.
+    The integrated 3270 console (HMC) uses the image's devices directly, so a
+    device can be used by one of them at a time.
+
+  | | |
+  |---|---|
+  | ![OSC card specific advanced facilities](screenshots/30-osc-advanced-facilities.png) | ![Display client connections](screenshots/31-osc-client-connections.png) |
+  | ![Edit session configuration](screenshots/32-osc-edit-session.png) | ![OSA-ICC source file](screenshots/33-osc-source-file.png) |
 * **Change Management > System Information** (everyone): the CPC's machine type,
   model and serial number, the Hercules build that emulates it, the host machine
   (processor, cores, memory, load, data disk) and each image's CPs, storage,
@@ -281,6 +332,11 @@ boots under Hercules and runs interactively in Operating System Messages.
   Hercules commands, so treat it the same way. Shell, script and module-loading statements are
   refused.
 * Run the SE as an ordinary user, not root.
+* An OSC channel's physical ports accept TN3270E clients from anywhere that can
+  reach the address they listen on, with no logon of their own: what a client sees
+  is the operating system's console or terminal. Use client IP addresses and IP
+  filters in the session table, or a host address on a private network, to limit
+  who can connect.
 * The default passwords are published in the guides. Enter your own password at
   setup, or change all five default user IDs' passwords before the console is
   reachable from a network.

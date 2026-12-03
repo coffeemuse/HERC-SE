@@ -30,6 +30,8 @@ import time
 
 from aiohttp import web
 
+from .osc import OSC_TYPES, OscFacilities
+
 from .media import (IP_RE, lcs_options, mac_error, option, parse_devlist, parse_oat, profile_devices,
                     set_lcs_option)
 
@@ -669,6 +671,7 @@ class OsaFacilities:
 
     def __init__(self, se):
         self.se = se
+        self.osc = OscFacilities(se)
 
     def routes(self, r):
         base = "/api/cpcs/{cpc}/images/{image}/osa/{chpid}"
@@ -679,13 +682,18 @@ class OsaFacilities:
         r.add_put(base + "/config", self.put_config)
         r.add_get(base + "/source", self.get_source)
         r.add_put(base + "/source", self.put_source)
+        r.add_get(base + "/clients", self.clients)
+        r.add_get(base + "/active", self.active)
 
     # ---------------------------------------------------------- the channel
     def channel(self, img, chpid, online=True):
         profile = self.se.config.data["images"][img.name]
         chpid = str(chpid).upper().zfill(2)
-        devs = [d for d in profile_devices(profile.get("devices", []))
-                if d["chpid"] == chpid and d["type"].upper() in OSA_TYPES]
+        path = [d for d in profile_devices(profile.get("devices", [])) if d["chpid"] == chpid]
+        if path and {d["type"].upper() for d in path} <= OSC_TYPES:
+            devs = path            # an OSC (OSA-ICC) channel
+        else:
+            devs = [d for d in path if d["type"].upper() in OSA_TYPES]
         if not devs:
             raise web.HTTPBadRequest(text=json.dumps({"error": f"Channel path {chpid} is not an OSA channel"}),
                                      content_type="application/json")
@@ -703,6 +711,10 @@ class OsaFacilities:
             iid = 1
         return {"iid": iid, "uas": {d["devnum"][-2:]: d["devnum"] for d in devs},
                 "first": store is not None and store.get("active") is None}
+
+    @staticmethod
+    def is_osc(devs):
+        return devs[0]["type"].upper() in OSC_TYPES
 
     @staticmethod
     def lcs(devs):
@@ -803,6 +815,8 @@ class OsaFacilities:
         """The Advanced Facilities header, code level, and what the card-specific
         windows show: port status, port parameters, MAC address."""
         img, chpid, devs, profile = self.req(request)
+        if self.is_osc(devs):
+            return web.json_response(await self.osc.card_info(img, chpid, devs, profile))
         live = await self.live(img, devs)
         lcs = self.lcs(devs)
         name = self.iface(devs, live)
@@ -835,12 +849,32 @@ class OsaFacilities:
             "mac_override": local.upper(), "card_mode": st.get("mode", "Auto negotiate"), "card_modes": CARD_MODES})
 
     async def ports(self, request):
-        return web.json_response({"ports": [0]})
+        img, chpid, devs, profile = self.req(request)
+        return web.json_response({"ports": [0, 1] if self.is_osc(devs) else [0]})
+
+    async def clients(self, request):
+        """OSC: Display client connections."""
+        img, chpid, devs, profile = self.osc_req(request)
+        return web.json_response({"chpid": chpid, "rows": await self.osc.clients(img, chpid)})
+
+    async def active(self, request):
+        """OSC: Display active sessions configuration and active server configuration."""
+        img, chpid, devs, profile = self.osc_req(request)
+        return web.json_response(self.osc.config_view(img, chpid, devs))
+
+    def osc_req(self, request, online=True):
+        img, chpid, devs, profile = self.req(request, online)
+        if not self.is_osc(devs):
+            raise web.HTTPConflict(text=json.dumps({"error": f"Channel {chpid} is not an OSC channel."}),
+                                   content_type="application/json")
+        return img, chpid, devs, profile
 
     async def display_oat(self, request):
         """Display OAT Entries (OSD, OSE): rows with an S (defined) or SIU
         (defined, and started by the operating system) entry state."""
         img, chpid, devs, profile = self.req(request)
+        if self.is_osc(devs):
+            return bad(409, f"Channel {chpid} is an OSC channel: it has no OAT. Use Display client connections.")
         live = await self.live(img, devs)
         ctx = self.ctx(img, devs)
         rows = []
@@ -876,7 +910,7 @@ class OsaFacilities:
     # ---------------------------------------- panel and manual configuration
     def ose(self, request, online=False):
         img, chpid, devs, profile = self.req(request, online)
-        if not self.lcs(devs):
+        if not self.lcs(devs) and not self.is_osc(devs):
             raise web.HTTPConflict(text=json.dumps({"error": f"Channel {chpid} is an OSD (QDIO) channel. Only channel type OSE "
                                                              "is configured with OSA/SF; the OAT of an OSD channel is built as the "
                                                              "operating system registers addresses."}), content_type="application/json")
@@ -884,6 +918,8 @@ class OsaFacilities:
 
     async def get_config(self, request):
         img, chpid, devs, profile = self.ose(request)
+        if self.is_osc(devs):
+            return web.json_response(self.osc.config_view(img, chpid, devs))
         store = self.load(img, chpid, devs)
         ctx = self.ctx(img, devs, store)
         return web.json_response({
@@ -899,6 +935,8 @@ class OsaFacilities:
         "validate", validate them."""
         img, chpid, devs, profile = self.ose(request)
         body = await request.json()
+        if self.is_osc(devs):
+            return web.json_response(self.osc.put_config(img, chpid, devs, body))
         store = self.load(img, chpid, devs)
         cfg = copy.deepcopy(store["panel"])
         if "entries" in body:
@@ -924,6 +962,8 @@ class OsaFacilities:
 
     async def get_source(self, request):
         img, chpid, devs, profile = self.ose(request)
+        if self.is_osc(devs):
+            return web.json_response(self.osc.get_source(img, chpid))
         store = self.load(img, chpid, devs)
         text = store["source"]
         if text is None:
@@ -937,6 +977,9 @@ class OsaFacilities:
         messages are put in the text before the statements they are about."""
         img, chpid, devs, profile = self.ose(request)
         body = await request.json()
+        if self.is_osc(devs):
+            r = self.osc.put_source(img, chpid, devs, body)
+            return web.json_response(r) if r is not None else bad(400, "The source file is too large")
         text = str(body.get("text", ""))
         if len(text) > 200_000:
             return bad(400, "The source file is too large")
@@ -970,6 +1013,8 @@ class OsaFacilities:
         chpid, devs, _ = self.channel(img, body.get("chpid", ""), online=action not in ("osa_activate", "osa_reset"))
         where = f"{se.cpc['name']}.{img.name} channel {chpid}"
         st = self.card_settings(profile, chpid)
+        if self.is_osc(devs) and action != "osa_read_trace":
+            return await self.osc.action(user, img, profile, action, chpid, devs, body)
         if action == "osa_trace":
             on = bool(body.get("on"))
             if not await self.started(img, devs):
