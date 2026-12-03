@@ -93,6 +93,17 @@ Every task list also has Hardware Messages and Operating System Messages.
     place and says so in its status line: the one named on the profile's I/O page,
     or the first. Devices defined as `3215-C` or `1052-C` belong to the Hercules
     panel and can't be used here. A SYSC device that Hercules lists is used first.
+* **Configure 3270 Emulators** (HMC console action, System Programmer): as in
+  the *HMC Operations Guide* (SC28-6919), a list of host TCP/IP addresses (or
+  host names) and TCP ports, with Add, Delete and Start; OK saves it. Start opens
+  a 3270 emulator session to the selected host; sessions marked *Start
+  automatically* open when the HMC workplace starts (once per logon). The HMC is
+  the TN3270 client (a 3278 model 2) and the browser shows the screen, as for the
+  integrated 3270 console. Only the configured addresses can be reached. A real
+  HMC allows this task only at the console itself, not remotely; here every
+  session is through a browser, so it is allowed to the System Programmer.
+
+  ![3270 emulator session](screenshots/36-3270-emulator.png)
 * **Operating System Messages** is the SCLP console (Linux `ttysclp0`). Commands
   are sent as SCP commands; tick *Priority* for priority messages.
 * **Status:** each object's acceptable statuses are set on the Acceptable Status
@@ -132,7 +143,7 @@ setup creates five default user IDs, each with the user role of the same name:
 |---|---|---|---|
 | OPERATOR | PASSWORD | Operator | Messages, Activate, Deactivate, Reset Normal/Clear, Load, Mount Media, integrated consoles, view activation profiles |
 | ADVANCED | PASSWORD | Advanced Operator | Operator tasks, plus Start/Stop All, PSW Restart, Interrupt, CP Start/Stop, Object Locking Settings |
-| SYSPROG | PASSWORD | System Programmer | Advanced Operator tasks, plus Customize/Delete Activation Profiles, Media Library, Store Status, Alter/Display, Hercules commands, OSA Advanced Facilities (with OSA/SF and OSA-ICC), Grouping, SE API token |
+| SYSPROG | PASSWORD | System Programmer | Advanced Operator tasks, plus Customize/Delete Activation Profiles, Media Library, Store Status, Alter/Display, Hercules commands, OSA Advanced Facilities (with OSA/SF and OSA-ICC), Grouping, SE API token, Configure 3270 Emulators (HMC) |
 | ACSADMIN | PASSWORD | Access Administrator | User Profiles, Add/Remove Object Definition, Grouping, SE API token. It cannot operate the hardware. |
 | SERVICE | SERVMODE | Service Representative | Hardware tasks as the system programmer, except customizing profiles and Grouping; Add Object Definition |
 

@@ -54,7 +54,10 @@ def console_devices(device_lines: list[str]) -> dict:
 
 
 class TelnetConsole:
-    def __init__(self, port: int, kind: str, devnum: str):
+    def __init__(self, port: int, kind: str, devnum: str, host: str = "127.0.0.1"):
+        """devnum "" connects as a plain 3278 to any TN3270 server (the HMC's
+        3270 emulator sessions); otherwise it picks a Hercules device."""
+        self.host = host
         self.port = port
         self.kind = kind          # "3270" or "ascii"
         self.devnum = devnum
@@ -66,11 +69,11 @@ class TelnetConsole:
     @property
     def ttype(self) -> bytes:
         base = "IBM-3278-2" if self.kind == "3270" else "ANSI"
-        return f"{base}@{self.devnum}".encode()
+        return f"{base}@{self.devnum}".encode() if self.devnum else base.encode()
 
     async def connect(self):
         self.reader, self.writer = await asyncio.wait_for(
-            asyncio.open_connection("127.0.0.1", self.port), timeout=10)
+            asyncio.open_connection(self.host, self.port), timeout=10)
 
     def close(self):
         if self.writer:

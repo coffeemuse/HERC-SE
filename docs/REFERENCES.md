@@ -21,8 +21,14 @@ documents are not copied into this repository; these are their public locations.
 
 The *Hardware Management Console Operations Guide* for HMC 2.13.0 is published only
 as the HMC's online help, not as a PDF; there the task is OSA Advanced Facilities in
-the Operational Customization task group, for a CPC. The older *Hardware
-Management Console Operations Guide* SC28-6919 describes the earlier versions.
+the Operational Customization task group, for a CPC.
+
+## The Hardware Management Console
+
+* *System z Hardware Management Console Operations Guide*, Version 2.12.0,
+  SC28-6919-00a: <https://www.ibm.com/support/pages/sites/default/files/inline-files/SC28-6919-00a.pdf>.
+  Configure 3270 Emulators (chapter 5), Integrated 3270 Console and Integrated
+  ASCII Console (chapter 6), and the tasks and default user IDs (appendix A).
 
 ## OSA-ICC (OSC channels)
 

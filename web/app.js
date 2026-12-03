@@ -434,6 +434,7 @@ function startWorkplace(product) {
   setHint(workHint());
   connectEvents();
   render();
+  autoStartEmulators();
 }
 
 function loadGroups() {
@@ -3075,9 +3076,10 @@ function openConsoles(sel, kind) {
   }
 }
 
-function consoleWindow(o, kind, key) {
+// emu: a 3270 emulator session of Configure 3270 Emulators, {title, url}.
+function consoleWindow(o, kind, key, emu) {
   const is3270 = kind === "3270";
-  const label = is3270 ? "Integrated 3270 Console" : "Integrated ASCII Console";
+  const label = emu ? "3270 Emulator" : is3270 ? "Integrated 3270 Console" : "Integrated ASCII Console";
   const host = h("div", { class: is3270 ? "t3270" : "tascii" });
   const status = h("span", {}, "Connecting...");
   let ws = null, term = null;
@@ -3105,7 +3107,7 @@ function consoleWindow(o, kind, key) {
   if (asciiInput) asciiInput.addEventListener("keydown", (e) => { if (e.key === "Enter") { term.input(asciiInput.value); asciiInput.value = ""; } });
 
   const win = WM.create({
-    title: `${label} - ${objName(o)}`, width: is3270 ? 760 : 720, height: is3270 ? 620 : 480,
+    title: emu ? emu.title : `${label} - ${objName(o)}`, width: is3270 ? 760 : 720, height: is3270 ? 620 : 480,
     icon: is3270 ? ICONS.console3270 : ICONS.consoleAscii, status: true,
     onClose: () => { openConsoleWindows.delete(key); if (ws) ws.close(); },
     content: (c) => {
@@ -3120,13 +3122,13 @@ function consoleWindow(o, kind, key) {
   term = is3270 ? new Term3270(host, sendBytes) : new TermAscii(host, sendBytes);
   if (is3270) term.screen.focus(); else asciiInput.focus();
 
-  const url = (location.protocol === "https:" ? "wss://" : "ws://") + location.host + ROOT + imgPath(o.cpc.id, o.image.name, "console/" + kind);
+  const url = (location.protocol === "https:" ? "wss://" : "ws://") + location.host + ROOT + (emu ? emu.url : imgPath(o.cpc.id, o.image.name, "console/" + kind));
   ws = new WebSocket(url);
   ws.binaryType = "arraybuffer";
   ws.onmessage = (m) => {
     if (typeof m.data === "string") {
       const ev = JSON.parse(m.data);
-      if (ev.type === "connected") status.textContent = `Connected: ${ev.interface}, device ${ev.device}`;
+      if (ev.type === "connected") status.textContent = emu ? `Connected to ${ev.host}, port ${ev.port}` : `Connected: ${ev.interface}, device ${ev.device}`;
       else { status.textContent = ev.text; if (ev.type === "error") showError(ev.text, label); }
       return;
     }
@@ -3259,6 +3261,90 @@ function chooseBackground() {
   });
 }
 
+// ------------------------------------------------- configure 3270 emulators
+// HMC Operations Guide (SC28-6919): "This task configures the Hardware
+// Management Console to automatically start one or more 3270 emulator sessions
+// when the Hardware Management Console application starts. ... From this
+// window you can add a new host address, delete an existing host address, or
+// start a 3270 host emulator session.  Click OK to save your changes."
+
+function startEmulator(e, index) {
+  const key = `emu|${index}|${e.host}:${e.port}`;
+  if (openConsoleWindows.has(key)) return WM.focus(openConsoleWindows.get(key));
+  consoleWindow(null, "3270", key, { title: `3270 Emulator - ${e.host}${e.port === 23 ? "" : ":" + e.port}`, url: `/api/emulators/${index}/session` });
+}
+
+// The sessions marked to start do so when the HMC workplace starts (once for
+// each logon in this browser).
+async function autoStartEmulators() {
+  if (S.session.mode !== "hmc" || S.session.soo || !can("emulators")) return;
+  const flag = "emulatorsStarted:" + S.session.user;
+  if (sessionStorage.getItem(flag)) return;
+  sessionStorage.setItem(flag, "1");
+  try {
+    const r = await api("GET", "/api/emulators");
+    r.emulators.forEach((e, i) => { if (e.auto) startEmulator(e, i); });
+  } catch (e) { /* the task list shows the error when it is opened */ }
+}
+
+async function configureEmulators() {
+  const title = "Configure 3270 Emulators";
+  let saved;
+  try { saved = (await api("GET", "/api/emulators")).emulators; } catch (e) { return showError(e.message, title); }
+  let list = saved.map((e) => ({ ...e }));
+  const name = "emu-" + Math.random().toString(36).slice(2);
+  const holder = h("div", { style: { display: "flex", flexDirection: "column", flex: 1, minHeight: 0 } });
+  let radios = [];
+  function draw(keep = 0) {
+    radios = list.map((_, i) => h("input", { type: "radio", name, checked: i === Math.min(keep, list.length - 1) }));
+    const autos = list.map((e) => { const c = h("input", { type: "checkbox", checked: e.auto }); c.onchange = () => { e.auto = c.checked; }; return c; });
+    holder.replaceChildren(h("div", { class: "listbox sunken", style: { flex: 1 } }, h("table", { class: "details" },
+      h("thead", {}, h("tr", {}, ...["Select", "Host address", "TCP port", "Start automatically"].map((c) => h("th", {}, c)))),
+      h("tbody", {}, ...(list.length ? list.map((e, i) => h("tr", { onclick: () => { radios[i].checked = true; }, ondblclick: start },
+        h("td", {}, radios[i]), h("td", {}, e.host), h("td", {}, String(e.port)), h("td", {}, autos[i])))
+        : [h("tr", {}, h("td", { colspan: 4 }, "No host addresses are configured. Click Add to add one."))])))));
+  }
+  draw();
+  const err = h("div", { class: "error" });
+  const win = WM.create({
+    title, width: 620, height: 420, icon: ICONS.console3270,
+    content: (c) => c.append(h("p", {}, "3270 emulator sessions to host operating systems. A session marked Start automatically is started when the Hardware Management Console starts."),
+      holder, err,
+      h("div", { class: "buttons" }, h("button", { class: "default", onclick: ok }, "OK"), h("button", { onclick: add }, "Add..."),
+        h("button", { onclick: del }, "Delete"), h("button", { onclick: start }, "Start"), h("button", { onclick: () => win.close() }, "Cancel"),
+        h("button", { onclick: () => messageBox("Help", "Add a host's TCP/IP address (or host name) and the TCP port of its TN3270 server (23 if not given). " +
+          "Start opens a 3270 emulator session to the selected host; the Hardware Management Console is the TN3270 client. Sessions marked Start automatically " +
+          "open when the console starts. Click OK to save your changes.", [["OK"]], { width: 480, height: 230 }) }, "Help"))),
+  });
+  const selected = () => radios.findIndex((x) => x.checked);
+  function add() {
+    const host = h("input", { type: "text", style: { width: "16em" } }), port = h("input", { type: "text", value: "23", style: { width: "6em" } });
+    const auto = h("input", { type: "checkbox" });
+    const e2 = h("div", { class: "error" });
+    const dlg = WM.create({
+      title: "Add Host Address", width: 440, height: 250, icon: ICONS.console3270, noMin: true,
+      content: (c) => c.append(h("div", { class: "form" }, ...field("TCP/IP address", host, "or host name"), ...field("TCP port", port, "1-65535"),
+        h("div", {}), h("label", {}, auto, "Start automatically")), e2, h("div", { style: { flex: 1 } }),
+        h("div", { class: "buttons" }, h("button", { class: "default", onclick: () => {
+          const p = Number.parseInt(port.value.trim() || "23", 10);
+          if (!host.value.trim()) return (e2.textContent = "Enter the TCP/IP address of the target system.");
+          if (!(p >= 1 && p <= 65535)) return (e2.textContent = "The TCP port is 1 to 65535.");
+          list.push({ host: host.value.trim(), port: p, auto: auto.checked }); draw(list.length - 1); dlg.close();
+        } }, "OK"), h("button", { onclick: () => dlg.close() }, "Cancel"))),
+    });
+    host.focus();
+  }
+  function del() { const i = selected(); if (i < 0) return; list.splice(i, 1); draw(i); }
+  async function save() { await api("PUT", "/api/emulators", { emulators: list }); saved = list.map((e) => ({ ...e })); }
+  async function start() {
+    const i = selected(); if (i < 0) return;
+    // a session runs to a saved address: save first if the list was changed
+    try { if (JSON.stringify(list) !== JSON.stringify(saved)) await save(); err.textContent = ""; } catch (e) { return (err.textContent = e.message); }
+    startEmulator(list[i], i);
+  }
+  async function ok() { try { await save(); win.close(); } catch (e) { err.textContent = e.message; } }
+}
+
 // ------------------------------------------------------------ console actions
 
 function consoleActions() {
@@ -3271,6 +3357,7 @@ function consoleActions() {
   if (can("user_profiles")) a.push(["User Profiles", ICONS.users, users]);
   if (settingsActions().length) a.push([settingsFolderName(), ICONS.settings, () => { S.consoleFolder = "settings"; render(); }]);
   if (se && can("api_settings")) a.push(["SE API Token", ICONS.key, seToken]);
+  if (!se && !S.session.soo && can("emulators")) a.push(["Configure 3270 Emulators", ICONS.console3270, configureEmulators]);
   a.push(["Logoff", ICONS.logoff, logoff]);
   return sortActions(a);
 }

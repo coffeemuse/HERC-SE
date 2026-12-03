@@ -66,6 +66,7 @@ TASK_ROLES = {
     "object_locking": {_A, _S, _AC, _SV},
     "user_profiles": {_AC},                 # User Profiles, Customize User Controls
     "api_settings": {_S, _AC},              # Customize API Settings (the SE API token)
+    "emulators": {_S},                      # Configure 3270 Emulators (HMC)
 }
 
 # Image actions and the task each belongs to.

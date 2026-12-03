@@ -15,6 +15,9 @@ from aiohttp import web
 
 from . import common
 from .common import ACTION_TASK, Console, ConfigFile
+from .console import TelnetConsole
+
+HOST_RE = re.compile(r"^(?=.{1,253}$)[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$")
 
 
 class SELink:
@@ -176,6 +179,9 @@ class HMC:
         r.add_get("/api/se-definitions", self.list_defs)
         r.add_post("/api/se-definitions", self.add_def)
         r.add_delete("/api/se-definitions/{id}", self.remove_def)
+        r.add_get("/api/emulators", self.get_emulators)
+        r.add_put("/api/emulators", self.put_emulators)
+        r.add_get("/api/emulators/{index}/session", self.emulator_ws)
         app.on_startup.append(self.startup)
         app.on_cleanup.append(self.cleanup)
         return app
@@ -268,6 +274,86 @@ class HMC:
         finally:
             pump.cancel()
             await se_ws.close()
+        return ws
+
+    # --------------------------------------------- configure 3270 emulators
+    # The HMC Operations Guide: "This task configures the Hardware Management
+    # Console to automatically start one or more 3270 emulator sessions when
+    # the Hardware Management Console application starts.  ... When
+    # configuring a 3270 emulator, you must specify the TCP/IP address of the
+    # target system."  The HMC is the TN3270 client; the browser shows the
+    # screen, as for the integrated 3270 console.  Only the configured host
+    # addresses can be reached.
+
+    def emulators(self) -> list:
+        return self.config.data.setdefault("emulators", [])
+
+    async def get_emulators(self, request):
+        self.console.require(request, "emulators")
+        return web.json_response({"emulators": self.emulators()})
+
+    async def put_emulators(self, request):
+        user, _ = self.console.require(request, "emulators")
+        body = await request.json()
+        out = []
+        for e in body.get("emulators") or []:
+            host = str(e.get("host", "")).strip()
+            if not HOST_RE.match(host):
+                return web.json_response({"error": f"{host or '(blank)'} is not a TCP/IP address or host name"}, status=400)
+            try:
+                port = int(e.get("port") or 23)
+            except (TypeError, ValueError):
+                port = 0
+            if not 1 <= port <= 65535:
+                return web.json_response({"error": f"The TCP port of {host} must be 1 to 65535"}, status=400)
+            if any(x["host"].lower() == host.lower() and x["port"] == port for x in out):
+                return web.json_response({"error": f"{host} port {port} is already in the list"}, status=400)
+            out.append({"host": host, "port": port, "auto": bool(e.get("auto"))})
+        if len(out) > 32:
+            return web.json_response({"error": "At most 32 host addresses can be configured"}, status=400)
+        self.config.data["emulators"] = out
+        self.config.save()
+        self.console.log_event(user, f"Configure 3270 Emulators: {len(out)} host address(es) saved")
+        return web.json_response({"ok": True})
+
+    async def emulator_ws(self, request):
+        user, _ = self.console.require(request, "emulators")
+        try:
+            e = self.emulators()[int(request.match_info["index"])]
+        except (ValueError, IndexError):
+            raise web.HTTPNotFound(text='{"error":"No such 3270 emulator host"}', content_type="application/json")
+        ws = web.WebSocketResponse(heartbeat=30, max_msg_size=1 << 20)
+        await ws.prepare(request)
+        tel = TelnetConsole(e["port"], "3270", "", host=e["host"])
+        try:
+            await tel.connect()
+        except Exception as ex:
+            await ws.send_json({"type": "error", "text": f"Could not connect to {e['host']} port {e['port']}: {ex}"})
+            await ws.close()
+            return ws
+        self.console.log_event(user, f"3270 emulator session started to {e['host']} port {e['port']}")
+        await ws.send_json({"type": "connected", "host": e["host"], "port": e["port"]})
+
+        async def from_host():
+            try:
+                async for data in tel.read():
+                    await ws.send_bytes(data)
+            except (ConnectionError, OSError):
+                pass
+            if not ws.closed:
+                await ws.send_json({"type": "closed", "text": f"The host {e['host']} ended the session."})
+                await ws.close()
+
+        pump = asyncio.create_task(from_host())
+        try:
+            async for msg in ws:
+                if msg.type == web.WSMsgType.BINARY:
+                    await tel.send(msg.data)
+        except (ConnectionError, OSError):
+            pass
+        finally:
+            pump.cancel()
+            tel.close()
         return ws
 
     # ------------------------------------------------ single object operations
