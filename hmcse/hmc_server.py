@@ -215,6 +215,8 @@ class HMC:
                 return web.json_response({"error": f"Unknown task {rest[8:]}"}, status=404)
         elif rest == "profile":
             task = "profiles" if request.method == "GET" else "customize_profiles"
+        elif rest.startswith("osa/"):
+            task = "osa_facilities"
         elif rest.startswith("messages"):
             task = "osmsg" if request.query.get("kind") == "os" else "hwmsg"
         else:

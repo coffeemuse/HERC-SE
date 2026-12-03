@@ -83,6 +83,7 @@ class HerculesImage:
         self.console_sessions = {}   # kind -> user holding the console
         self.mounted = {}            # devnum -> file mounted by Mount Media since activation
         self.offline_chpids = set()  # channel paths configured off since activation
+        self.osa_debug = set()       # OSA channel paths with the card trace on
         self._capture = None
         self._capture_last = 0.0
         self._capture_lock = asyncio.Lock()

@@ -127,7 +127,7 @@ setup creates five default user IDs, each with the user role of the same name:
 |---|---|---|---|
 | OPERATOR | PASSWORD | Operator | Messages, Activate, Deactivate, Reset Normal/Clear, Load, Mount Media, integrated consoles, view activation profiles |
 | ADVANCED | PASSWORD | Advanced Operator | Operator tasks, plus Start/Stop All, PSW Restart, Interrupt, CP Start/Stop, Object Locking Settings |
-| SYSPROG | PASSWORD | System Programmer | Advanced Operator tasks, plus Customize/Delete Activation Profiles, Media Library, Store Status, Alter/Display, Hercules commands, Grouping, SE API token |
+| SYSPROG | PASSWORD | System Programmer | Advanced Operator tasks, plus Customize/Delete Activation Profiles, Media Library, Store Status, Alter/Display, Hercules commands, OSA Advanced Facilities and OSA/SF, Grouping, SE API token |
 | ACSADMIN | PASSWORD | Access Administrator | User Profiles, Add/Remove Object Definition, Grouping, SE API token. It cannot operate the hardware. |
 | SERVICE | SERVMODE | Service Representative | Hardware tasks as the system programmer, except customizing profiles and Grouping; Add Object Definition |
 
@@ -158,6 +158,38 @@ Programmer to operate the hardware.
     locks apply.
   * **Channel Problem Determination**: the devices on a path with their status,
     mounted media, I/O count and Hercules' own device information.
+* **OSA channels.** Hercules emulates the OSA-Express in two modes. A QETH device
+  group is an OSD channel (QDIO), e.g. `0400.3 QETH chpid F0 ifname qeth0`; an LCS
+  device group is an OSE channel (non-QDIO), e.g. `0E20.2 LCS -n /dev/net/tun
+  192.168.201.2`. **Add Device** on a profile's I/O page writes either. The host
+  needs `/dev/net/tun` and the right to create tap interfaces.
+  * **OSA Advanced Facilities** (System Programmer, Service; CHPID Operations, or
+    the Advanced Facilities button in a channel path's Details). It lists the OSA
+    channels of the selection, and works on one that is online. Its choices:
+    * View code level.
+    * Card trace/log/dump facilities: Hercules `qeth`/`ctc debug`, with the trace
+      records in Hardware Messages.
+    * Card specific advanced facilities: query port status, view port parameters,
+      display or alter the MAC address, and display or alter OAT entries.
+
+    The MAC address is kept in the device statement and used from the next
+    activation, or after Configure Channel Path Off and On. Enabling or disabling
+    ports, setting the card mode and OSA-ICC are not emulated, and are shown
+    greyed out.
+  * **OSA/SF** customizes the OSA Address Table of an OSE channel. It has three
+    notebook pages:
+    * OAT Entries: IP entries take an even/odd device pair each, with an optional
+      home IP address and PRI/SEC default router; SNA entries take one device each.
+    * MAC Addresses: HWADD per port.
+    * Routes: ROUTE per port.
+
+    Every device of the channel must be in exactly one entry: Hercules sizes the
+    card's device group from the table and does not start the card otherwise.
+    **Save** writes the table to `<data>/oat/<image>-<chpid>.oat` and points the
+    LCS statement's `-o` option at it. The table is used from the next activation,
+    or straight away with **Save and Activate**, which configures the channel path
+    off and on. An OSD channel builds its OAT as the operating system registers
+    addresses, so OSA/SF shows those addresses and does not change them.
 * **Change Management > System Information** (everyone): the CPC's machine type,
   model and serial number, the Hercules build that emulates it, the host machine
   (processor, cores, memory, load, data disk) and each image's CPs, storage,

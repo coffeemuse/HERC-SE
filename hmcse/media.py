@@ -102,11 +102,34 @@ def profile_devices(devices) -> list:
             continue
         devnums, devtype, args = parts[0], parts[1], parts[2:]
         first = args[0] if args else ""
+        # QETH (OSA) and some network devices name their own channel path;
+        # otherwise Hercules uses the device number's high byte.
+        low = [a.lower() for a in args]
+        chpid = args[low.index("chpid") + 1].upper().zfill(2)[-2:] if "chpid" in low and low.index("chpid") + 1 < len(args) else ""
         for devnum in expand_devnums(devnums):
-            out.append({"devnum": devnum, "type": devtype, "args": args,
+            out.append({"devnum": devnum, "type": devtype, "args": args, "chpid": chpid or devnum[:2],
                         "file": first if first.startswith("/") else "",
                         "options": " ".join(args[1:] if first.startswith("/") or first == "*" else args)})
     return out
+
+
+# Channel path types, as the SE shows them: OSA-Express (QETH) is OSD, an
+# LCS adapter OSE, channel-to-channel adapters CTC, anything else FICON.
+def chpid_type(devtypes) -> str:
+    t = {d.upper() for d in devtypes}
+    if t & {"QETH", "OSA", "OSD"}:
+        return "OSD"
+    if "LCS" in t:
+        return "OSE"
+    if t & {"CTCI", "CTCE", "CTCT", "3088", "PTP"}:
+        return "CTC"
+    return "FC"
+
+
+def option(args, name: str) -> str:
+    """The value after a keyword option in a device statement ("mtu 1500")."""
+    low = [a.lower() for a in args]
+    return args[low.index(name) + 1] if name in low and low.index(name) + 1 < len(args) else ""
 
 
 def expand_devnums(spec: str) -> list:
@@ -277,3 +300,167 @@ class MediaLibrary:
             return web.json_response({"error": "Could not create the file: " + (" ".join(msgs[-2:]) or f"exit code {proc.returncode}")}, status=400)
         self.se.console.log_event(user, f"Created {label} {name} in the media library ({time.monotonic() - started:.1f}s)")
         return web.json_response({"ok": True})
+
+
+# ------------------------------------------------------------- OSA (OSE) OAT
+# Hercules' LCS device is the OSA in non-QDIO (OSE) mode.  Its OSA Address
+# Table comes from the file named by its --oat option, the table OSA/SF
+# customizes on a real OSA.
+OSA_TYPES = {"QETH", "OSA", "OSD", "LCS"}
+LCS_OPTS = {"-n": "dev", "--dev": "dev", "-x": "if", "--if": "if", "-m": "mac", "--mac": "mac",
+            "-o": "oat", "--oat": "oat", "-e": "mode", "--mode": "mode",
+            "-s": "distrc", "--distrc": "distrc", "-t": "maxtrc", "--maxtrc": "maxtrc"}
+LCS_MAX_PORTS = 4
+MAC_RE = re.compile(r"^[0-9A-Fa-f]{2}([:-][0-9A-Fa-f]{2}){5}$")
+IP_RE = re.compile(r"^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$")
+
+
+def lcs_options(args) -> dict:
+    """An LCS statement's options: {dev, if, mac, oat, mode, ip, debug}."""
+    out, i = {"debug": False}, 0
+    while i < len(args):
+        a = args[i]
+        if a in ("-d", "--debug"):
+            out["debug"] = True
+        elif a in LCS_OPTS and i + 1 < len(args):
+            out[LCS_OPTS[a]] = args[i + 1]
+            i += 1
+        elif not a.startswith("-"):
+            out["ip"] = a
+        i += 1
+    return out
+
+
+def set_lcs_option(args, name: str, value: str) -> list:
+    """args with every spelling of option `name` replaced by `value` (removed if empty)."""
+    out, i = [], 0
+    while i < len(args):
+        if LCS_OPTS.get(args[i]) == name and i + 1 < len(args):
+            i += 2
+            continue
+        out.append(args[i])
+        i += 1
+    if value:
+        flag = {"mac": "-m", "oat": "-o"}.get(name, "--" + name)
+        # options go before the guest IP address (a trailing positional operand)
+        at = len(out) - 1 if out and not out[-1].startswith("-") and IP_RE.match(out[-1]) and \
+            (len(out) < 2 or out[-2] not in LCS_OPTS) else len(out)
+        out[at:at] = [flag, value]
+    return out
+
+
+def mac_error(mac: str) -> str:
+    if not MAC_RE.match(mac):
+        return f"{mac} is not a MAC address: six hexadecimal bytes, e.g. 02:00:00:00:00:01"
+    first = int(mac[:2], 16)
+    if first & 1:
+        return f"{mac} is a multicast address; the first byte must be even"
+    if not first & 2:
+        return f"{mac} is not locally administered; the first byte must have bit 02 on, e.g. 02 or 0A"
+    return ""
+
+
+def parse_oat(text: str) -> dict:
+    """An LCS OAT file -> {entries, hwadd, routes, errors}."""
+    oat = {"entries": [], "hwadd": [], "routes": [], "errors": []}
+    for n, raw in enumerate(text.splitlines(), 1):
+        line = raw.split("#", 1)[0].strip()
+        if not line or line.startswith("*"):
+            continue
+        w = line.split()
+        kw = w[0].upper()
+        try:
+            if kw == "HWADD":
+                oat["hwadd"].append({"port": int(w[1], 0), "mac": w[2].upper()})
+            elif kw == "ROUTE":
+                oat["routes"].append({"port": int(w[1], 0), "net": w[2], "mask": w[3]})
+            else:
+                e = {"devnum": f"{int(w[0], 16):04X}", "mode": w[1].upper(), "port": int(w[2], 0),
+                     "type": "", "ip": ""}
+                if e["mode"] == "IP":
+                    e["type"] = w[3].upper() if len(w) > 3 else "NO"
+                    e["ip"] = w[4] if len(w) > 4 else ""
+                oat["entries"].append(e)
+        except (IndexError, ValueError):
+            oat["errors"].append(f"Line {n} not understood: {raw.strip()}")
+    return oat
+
+
+def check_oat(oat: dict, devnums) -> tuple:
+    """Validate OAT entries from the client; returns (clean oat, error)."""
+    devnums = set(devnums)
+    clean = {"entries": [], "hwadd": [], "routes": []}
+
+    def port(v):
+        p = int(v)
+        if not 0 <= p < LCS_MAX_PORTS:
+            raise ValueError(f"Port {p} is not 0 to {LCS_MAX_PORTS - 1}")
+        return p
+    try:
+        seen, used = set(), set()
+        for e in oat.get("entries", []):
+            dev = str(e.get("devnum", "")).upper().zfill(4)
+            if dev not in devnums:
+                return None, f"Device {dev} is not one of this OSA's devices ({', '.join(sorted(devnums))})"
+            if dev in seen:
+                return None, f"Device {dev} has more than one OAT entry"
+            seen.add(dev)
+            mode = str(e.get("mode", "IP")).upper()
+            if mode not in ("IP", "SNA"):
+                return None, f"Entry {dev}: the mode is IP or SNA"
+            row = {"devnum": dev, "mode": mode, "port": port(e.get("port", 0)), "type": "", "ip": ""}
+            if mode == "IP":
+                row["type"] = str(e.get("type") or "NO").upper()
+                if row["type"] not in ("PRI", "SEC", "NO"):
+                    return None, f"Entry {dev}: the router type is PRI, SEC or NO"
+                row["ip"] = str(e.get("ip") or "").strip()
+                if row["ip"] and not IP_RE.match(row["ip"]):
+                    return None, f"Entry {dev}: {row['ip']} is not an IPv4 address"
+            # An IP entry uses an even/odd device pair: the entry's device
+            # reads, its partner writes.  SNA uses one device.
+            uses = {dev}
+            if mode == "IP":
+                partner = f"{int(dev, 16) ^ 1:04X}"
+                if partner not in devnums:
+                    return None, (f"Entry {dev}: an IP entry uses an even/odd device pair, and {partner} is not a device "
+                                  "of this OSA. Define the channel with an even number of devices, e.g. 0E20.2.")
+                uses.add(partner)
+            clash = uses & used
+            if clash:
+                return None, f"Entry {dev}: device {min(clash)} is already used by another entry (an IP entry uses both devices of its even/odd pair)"
+            used |= uses
+            clean["entries"].append(row)
+        for h in oat.get("hwadd", []):
+            mac = str(h.get("mac", "")).strip().upper().replace("-", ":")
+            err = mac_error(mac)
+            if err:
+                return None, err
+            clean["hwadd"].append({"port": port(h.get("port", 0)), "mac": mac})
+        for r in oat.get("routes", []):
+            net, mask = str(r.get("net", "")).strip(), str(r.get("mask", "")).strip()
+            if not IP_RE.match(net) or not IP_RE.match(mask):
+                return None, f"Route {net} {mask}: give a network address and a mask, e.g. 10.1.1.0 255.255.255.0"
+            clean["routes"].append({"port": port(r.get("port", 0)), "net": net, "mask": mask})
+    except (TypeError, ValueError) as e:
+        return None, str(e)
+    if not clean["entries"]:
+        return None, "The OAT needs at least one device entry"
+    # Hercules sizes the card's device group from the OAT (two devices per IP
+    # entry, one per SNA entry) and starts the card only when they all match.
+    if used != devnums:
+        return None, (f"Every device of the channel must be in exactly one entry. Not in any entry: "
+                      f"{', '.join(sorted(devnums - used))}. Add entries for them, or change the number of devices "
+                      f"in the channel's device statement.")
+    return clean, ""
+
+
+def format_oat(oat: dict, title: str) -> str:
+    lines = [f"* OSA Address Table for {title}", "* Written by OSA/SF on the Hercules SE/HMC console.", "*"]
+    lines += [f"HWADD {h['port']:02d} {h['mac']}" for h in oat["hwadd"]]
+    lines += [f"ROUTE {r['port']:02d} {r['net']} {r['mask']}" for r in oat["routes"]]
+    for e in oat["entries"]:
+        if e["mode"] == "IP":
+            lines.append(" ".join(x for x in (e["devnum"], "IP", f"{e['port']:02d}", e["type"], e["ip"]) if x))
+        else:
+            lines.append(f"{e['devnum']} SNA {e['port']:02d}")
+    return "\n".join(lines) + "\n"

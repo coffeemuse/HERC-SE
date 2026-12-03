@@ -876,7 +876,7 @@ const TASK_LISTS = {
     recovery: { name: "CPC Recovery", tasks: [...MSG, "start_all", "stop_all", "reset_normal", "reset_clear", "load", "mount", "psw_restart", "interrupt"] },
     custom: { name: "CPC Operational Customization", tasks: [...MSG, "profiles", "new_profile"] },
     config: { name: "CPC Configuration", tasks: [...MSG, "details", "media_library"] },
-    chpid: { name: "CHPID Operations", tasks: [...MSG, "configure_chpid", "chpid_pd", "details"] },
+    chpid: { name: "CHPID Operations", tasks: [...MSG, "configure_chpid", "chpid_pd", "osa_facilities", "osa_sf", "details"] },
     change: { name: "Change Management", tasks: [...MSG, "system_info"] },
     toolbox: { name: "CP Toolbox", tasks: [...MSG, "start_cp", "stop_cp", "display", "store_status", "psw_restart", "interrupt", "hercules"] },
     monitor: { name: "Monitor", tasks: [...MSG, "activity"] },
@@ -885,7 +885,7 @@ const TASK_LISTS = {
     daily: { name: "Daily", tasks: [...MSG, "activate", "reset_normal", "deactivate", "start_all", "stop_all", "grouping", "details"] },
     recovery: { name: "Recovery", tasks: [...MSG, "console3270", "consoleAscii", "load", "mount", "psw_restart", "reset_clear", "reset_normal", "single_object", "start_all", "stop_all", "interrupt"] },
     custom: { name: "Operational Customization", tasks: [...MSG, "profiles", "new_profile", "media_library"] },
-    chpid: { name: "CHPID Operations", tasks: [...MSG, "configure_chpid", "chpid_pd", "details"] },
+    chpid: { name: "CHPID Operations", tasks: [...MSG, "configure_chpid", "chpid_pd", "osa_facilities", "osa_sf", "details"] },
     change: { name: "Change Management", tasks: [...MSG, "system_info"] },
     objdef: { name: "Object Definition", tasks: [...MSG, "add_object", "remove_object"] },
     monitor: { name: "Monitor", tasks: [...MSG, "activity"] },
@@ -902,6 +902,8 @@ const TASKS = {
   load: { label: "Load", icon: ICONS.load, target: "image", help: "IPL from a device number or a .ins file" },
   configure_chpid: { label: "Configure Channel Path On/Off", icon: ICONS.chpidOnOff, target: "chpid", help: "Configure the selected channel paths on or off. Off detaches their devices from the image; the operating system is told, as for a real channel path." },
   chpid_pd: { label: "Channel Problem Determination", icon: ICONS.chpidPd, target: "chpid", help: "The devices on the selected channel paths: status, what is mounted and the I/O count" },
+  osa_facilities: { label: "OSA Advanced Facilities", icon: ICONS.osa, target: ["chpid", "image", "cpc"], help: "Facilities of an OSA channel (Hercules QETH or LCS): code level, card trace, port status and parameters, MAC address and OAT entries" },
+  osa_sf: { label: "OSA/SF", icon: ICONS.osaSf, target: ["chpid", "image", "cpc"], help: "OSA Support Facility: customize the OSA Address Table (OAT) of an OSE channel (Hercules LCS), or display the addresses registered on an OSD channel" },
   system_info: { label: "System Information", icon: ICONS.sysinfo, target: ["cpc", "image"], help: "The CPC's machine type, model and serial number, the Hercules build, the host machine's processors and storage, and each image's resources" },
   mount: { label: "Mount Media", icon: ICONS.mount, target: "image", help: "Mount a tape, DASD or card file from the media library on a device of an active image, or unload a tape" },
   media_library: { label: "Media Library", icon: ICONS.media, target: ["cpc", "image"], help: "Upload, create, download and delete the tape, DASD and card image files kept on the CPC's Support Element" },
@@ -975,7 +977,7 @@ async function runTask(id, sel = selected()) {
   ({ single_object: singleObject, add_object: addObject, remove_object: objectDefs, hwmsg: openHwMessages, osmsg: openOsMessages,
      console3270: (s) => openConsoles(s, "3270"), consoleAscii: (s) => openConsoles(s, "ascii"), grouping: groupingTask,
      load: openLoad, details: openDetails, mount: mountMedia, media_library: mediaLibrary,
-     configure_chpid: configureChpids, chpid_pd: (s) => s.forEach((o) => chpidDetails(o, true)), system_info: systemInfo, activity: openActivity,
+     configure_chpid: configureChpids, osa_facilities: (s) => osaFacilities(s), osa_sf: (s) => osaFacilities(s, osaSf), chpid_pd: (s) => s.forEach((o) => chpidDetails(o, true)), system_info: systemInfo, activity: openActivity,
      profiles: openProfiles, new_profile: newProfile, display: openDisplay, hercules: openHercules })[id](sel);
 }
 
@@ -1341,7 +1343,7 @@ function chpidDetails(o, devicesFirst) {
     const c = (im?.chpids || []).find((x) => x.id === o.chpid);
     inst.replaceChildren(kv([["Channel path (CSS.CHPID)", "0." + o.chpid], ["Image", `${o.cpc.name}.${o.image.name}`],
       ["Status", c?.status || "Not defined"], ["Configured", c?.status === "Stopped" ? "Off" : c?.status === "Operating" ? "On" : "-"],
-      ["Channel type", "Hercules emulated (devices numbered " + o.chpid + "00-" + o.chpid + "FF)"],
+      ["Channel type", ({ OSD: "OSD (OSA-Express, QDIO: Hercules QETH)", OSE: "OSE (OSA-Express, non-QDIO: Hercules LCS)", CTC: "CTC (channel-to-channel)", FC: "Hercules emulated" })[c?.type] || "Hercules emulated"],
       ["Devices", (c?.devices || []).join(" ")]]));
   };
   const loadDevices = async () => {
@@ -1367,7 +1369,10 @@ function chpidDetails(o, devicesFirst) {
   const win = WM.create({
     title: devicesFirst ? `Channel Problem Determination - ${objName(o)}` : `${objName(o)} Details`,
     width: 720, height: 440, icon: devicesFirst ? ICONS.chpidPd : ICONS.details, onClose: () => S.listeners.delete(listener),
-    content: (c) => c.append(nb.el, h("div", { class: "buttons right" }, h("button", { class: "default", onclick: () => win.close() }, "OK"))),
+    content: (c) => c.append(nb.el, h("div", { class: "buttons right" },
+      ...(OSA_TYPES.includes(chpidRecord(o)?.type) && can("osa_facilities")
+        ? [h("button", { onclick: () => osaFacilities([o]) }, "Advanced Facilities..."), h("button", { onclick: () => osaSf(o) }, "OSA/SF...")] : []),
+      h("button", { class: "default", onclick: () => win.close() }, "OK"))),
   });
   S.listeners.add(listener);
   fillInst(); loadDevices();
@@ -1410,6 +1415,247 @@ function configureChpids(sel) {
     progress("Configure Channel Path On/Off", changes.map((r) => r.o),
       (o) => api("POST", imgPath(o.cpc.id, o.image.name, "actions/configure_chpid"),
         { chpid: o.chpid, online: target(changes.find((r) => r.o === o)) === "On" }));
+  }
+}
+
+// ------------------------------------------------- OSA Advanced Facilities
+// OSA channels are Hercules QETH devices (OSD: QDIO) and LCS devices (OSE:
+// non-QDIO).  The first window lists the OSA channels of the selection; the
+// facilities work on one channel that is online.
+const OSA_TYPES = ["OSD", "OSE"];
+function chpidRecord(o) {
+  const cpc = S.cpcs.find((c) => c.id === o.cpc.id);
+  const im = cpc && cpc.images.find((x) => x.name === o.image.name);
+  return (im?.chpids || []).find((x) => x.id === o.chpid);
+}
+function osaChannels(sel) {
+  const out = [], seen = new Set();
+  const add = (o) => { const k = objKey(o); if (!seen.has(k)) { seen.add(k); out.push(o); } };
+  for (const o of sel) {
+    if (o.kind === "chpid") add(o);
+    else for (const im of expandImages([o])) chpidObjects(im).forEach(add);
+  }
+  return out.map((o) => ({ o, c: chpidRecord(o) })).filter((x) => x.c && OSA_TYPES.includes(x.c.type));
+}
+const osaPath = (o, rest = "") => imgPath(o.cpc.id, o.image.name, `osa/${o.chpid}${rest}`);
+
+function osaFacilities(sel, then = osaAdvanced) {
+  const chans = osaChannels(sel);
+  const title = then === osaSf ? "OSA/SF" : "OSA Advanced Facilities";
+  if (!chans.length) return showError("The selected objects have no OSA channel paths. An OSA channel is a QETH device (channel type OSD) " +
+    "or an LCS device (channel type OSE) in the image's activation profile.", title);
+  const online = (x) => x.c.status === "Operating";
+  const onlyOne = chans.length === 1 && (online(chans[0]) || then === osaSf);
+  if (onlyOne) return then(chans[0].o);
+  let cur = Math.max(0, chans.findIndex(online));
+  const body = h("tbody");
+  const fill = () => body.replaceChildren(...chans.map((x, i) => h("tr", {
+    class: (i === cur ? "sel " : "") + (online(x) ? "" : "disabled"),
+    onclick: () => { cur = i; fill(); }, ondblclick: () => { cur = i; ok(); } },
+    h("td", {}, "0." + x.o.chpid), h("td", {}, `${x.o.cpc.name}.${x.o.image.name}`), h("td", {}, x.c.type),
+    h("td", {}, online(x) ? "Online" : x.c.status === "Stopped" ? "Unavailable (configured off)" : "Unavailable (image not active)"))));
+  const win = WM.create({
+    title, width: 600, height: 360, icon: ICONS.osa,
+    content: (c) => c.append(
+      h("p", {}, then === osaSf ? "Select the OSA channel whose OSA Address Table (OAT) you want to customize, then click OK."
+        : "Select an OSA channel, then click OK. Advanced facilities can be used only on OSA channels that are online; unavailable channels are listed in grey."),
+      h("div", { class: "listbox sunken" }, h("table", { class: "details" },
+        h("thead", {}, h("tr", {}, ...["Channel ID", "Image", "Channel type", "State"].map((t) => h("th", {}, t)))), body)),
+      h("div", { class: "buttons right" }, h("button", { class: "default", onclick: ok }, "OK"), h("button", { onclick: () => win.close() }, "Cancel"))),
+  });
+  fill();
+  function ok() {
+    const x = chans[cur];
+    if (!online(x) && then !== osaSf) return showError(`OSA advanced facilities can be used only on OSA channels that are online. Channel path 0.${x.o.chpid} is ${x.c.status === "Stopped" ? "configured off" : "not active"}.`, title);
+    win.close(); then(x.o);
+  }
+}
+
+// A list of radio-button choices with OK / Cancel, as the facilities panels.
+function choiceWindow(title, intro, choices, icon = ICONS.osa) {
+  const name = "ch-" + Math.random().toString(36).slice(2);
+  const radios = choices.map((c, i) => h("input", { type: "radio", name, disabled: !!c.disabled, checked: i === choices.findIndex((x) => !x.disabled) }));
+  const win = WM.create({
+    title, width: 560, height: 120 + choices.length * 30, icon, noMin: true,
+    content: (cnt) => cnt.append(h("p", {}, intro),
+      h("fieldset", {}, ...choices.map((c, i) => h("label", { class: c.disabled ? "disabled" : "", style: { display: "block", margin: "4px 0" },
+        title: c.note || "", ondblclick: () => !c.disabled && ok() }, radios[i], " " + c.label + (c.note ? `  (${c.note})` : "")))),
+      h("div", { style: { flex: 1 } }),
+      h("div", { class: "buttons right" }, h("button", { class: "default", onclick: ok }, "OK"), h("button", { onclick: () => win.close() }, "Cancel"))),
+  });
+  function ok() { const i = radios.findIndex((r) => r.checked); if (i >= 0) { win.close(); choices[i].run(); } }
+  return win;
+}
+
+function osaAdvanced(o) {
+  choiceWindow(`Advanced Facilities - ${o.cpc.name}.${o.image.name} CHPID 0.${o.chpid}`,
+    "Select one of the following, then click OK.", [
+      { label: "View code level", run: () => osaCodeLevel(o) },
+      { label: "Card trace/log/dump facilities...", run: () => osaTrace(o) },
+      { label: "Card specific advanced facilities...", run: () => osaCardSpecific(o) },
+      { label: "OSA/SF: customize the OSA Address Table (OAT)...", run: () => osaSf(o) },
+    ]);
+}
+
+async function osaInfo(o, title) {
+  try { return await api("GET", osaPath(o)); } catch (e) { showError(e.message, title); return null; }
+}
+
+function infoWindow(title, el, width = 560, height = 340) {
+  const win = WM.create({ title, width, height, icon: ICONS.osa,
+    content: (c) => c.append(el, h("div", { style: { flex: 1 } }), h("div", { class: "buttons right" }, h("button", { class: "default", onclick: () => win.close() }, "OK"))) });
+  return win;
+}
+
+async function osaCodeLevel(o) {
+  const r = await osaInfo(o, "View Code Level"); if (!r) return;
+  infoWindow(`View Code Level - CHPID 0.${o.chpid}`, h("div", {},
+    kv([["Channel path", "0." + r.chpid], ["Channel type", r.type], ["Devices", r.devices.join(" ")],
+      ["Card", r.type === "OSD" ? "Hercules QETH (OSA-Express, QDIO)" : "Hercules LCS (OSA-Express, non-QDIO)"]]),
+    h("pre", { class: "mono sunken", style: { background: "#fff", padding: "6px", userSelect: "text", whiteSpace: "pre-wrap" } }, r.code_level.join("\n"))));
+}
+
+async function osaTrace(o) {
+  const r = await osaInfo(o, "Card Trace/Log/Dump Facilities"); if (!r) return;
+  choiceWindow(`Card Trace/Log/Dump Facilities - CHPID 0.${o.chpid}`,
+    `The card trace is currently ${r.trace ? "on" : "off"}. Trace records (Hercules ${r.type === "OSD" ? "QETH" : "CTC/LCS"} debug output) appear in the image's Hardware Messages.`, [
+      { label: "Enable card trace", disabled: r.trace, run: () => setTrace(true) },
+      { label: "Disable card trace", disabled: !r.trace, run: () => setTrace(false) },
+      { label: "Dump card", disabled: true, note: "not emulated" },
+    ]);
+  function setTrace(on) {
+    api("POST", imgPath(o.cpc.id, o.image.name, "actions/osa_trace"), { chpid: o.chpid, on })
+      .then(() => messageBox("Card Trace/Log/Dump Facilities", `The card trace for channel path 0.${o.chpid} is now ${on ? "on" : "off"}.`, [["OK"]]))
+      .catch((e) => showError(e.message, "Card Trace/Log/Dump Facilities"));
+  }
+}
+
+function osaCardSpecific(o) {
+  choiceWindow(`Card Specific Advanced Facilities - CHPID 0.${o.chpid}`, "Select one of the following, then click OK.", [
+    { label: "Query port status", run: () => osaPort(o) },
+    { label: "View port parameters", run: () => osaParams(o) },
+    { label: "Display or alter MAC address", run: () => osaMac(o) },
+    { label: "Display or alter OAT entries (OSA/SF)", run: () => osaSf(o) },
+    { label: "Enable or disable ports", disabled: true, note: "not emulated: the port is always enabled" },
+    { label: "Set card mode", disabled: true, note: "not emulated: Ethernet" },
+  ]);
+}
+
+async function osaPort(o) {
+  const r = await osaInfo(o, "Query Port Status"); if (!r) return;
+  infoWindow(`Query Port Status - CHPID 0.${o.chpid}`, kv([["Port", String(r.port.id)], ["Port type", r.port.type],
+    ["Port state", r.port.state], ["SE control mode", r.port.se_control ? "Yes" : "No"], ["Hercules", r.port.hercules || "-"]]));
+}
+
+async function osaParams(o) {
+  const r = await osaInfo(o, "View Port Parameters"); if (!r) return;
+  const p = r.params;
+  infoWindow(`View Port Parameters - CHPID 0.${o.chpid}`, kv([["Host interface", p.iface], ["MAC address", p.hwaddr],
+    ["IP address", p.ipaddr || "-"], ["Netmask", p.netmask || "-"], ["MTU", p.mtu],
+    ...(r.type === "OSE" ? [["OAT file", p.oat || "(none: one IP entry from the statement)"]] : []),
+    ["Device statement", p.statement]]), 620, 340);
+}
+
+async function osaMac(o) {
+  const r = await osaInfo(o, "Display or Alter MAC Address"); if (!r) return;
+  const mac = h("input", { type: "text", value: /^[0-9A-F:]{17}$/i.test(r.params.hwaddr) ? r.params.hwaddr : "", style: { width: "14em" }, placeholder: "02:00:00:00:00:01" });
+  const err = h("div", { class: "error" });
+  const win = WM.create({
+    title: `Display or Alter MAC Address - CHPID 0.${o.chpid}`, width: 540, height: 280, icon: ICONS.osa, noMin: true,
+    content: (c) => c.append(kv([["Current MAC address", r.params.hwaddr]]),
+      h("div", { class: "form" }, ...field("New MAC address", mac, "locally administered (first byte 02, 06, 0A...); empty for the default")),
+      h("p", { class: "hint" }, "The new address is kept in the image's activation profile and is used from the next activation, or after you configure the channel path off and on."),
+      err, h("div", { style: { flex: 1 } }),
+      h("div", { class: "buttons right" }, h("button", { class: "default", onclick: save }, "Save"), h("button", { onclick: () => win.close() }, "Cancel"))),
+  });
+  async function save() {
+    try {
+      await api("POST", imgPath(o.cpc.id, o.image.name, "actions/osa_mac"), { chpid: o.chpid, hwaddr: mac.value.trim() });
+      win.close();
+      messageBox("Display or Alter MAC Address", `The MAC address of channel path 0.${o.chpid} is set to ${mac.value.trim() || "the default"}. ` +
+        "It takes effect at the next activation, or after Configure Channel Path Off and On.", [["OK"]], { width: 480, height: 200 });
+    } catch (e) { err.textContent = e.message; }
+  }
+}
+
+// An editable table: columns [{key, label, options?, width?}], rows mutated in place.
+function editTable(cols, rows, blank) {
+  const body = h("tbody");
+  let cur = 0;
+  const cell = (r, c) => {
+    const el = c.options
+      ? h("select", {}, ...c.options.map((v) => h("option", { value: v, selected: String(r[c.key]) === String(v) }, v)))
+      : h("input", { type: "text", value: r[c.key] ?? "", style: { width: c.width || "100%" } });
+    el.addEventListener("change", () => { r[c.key] = c.options && typeof c.options[0] === "number" ? Number(el.value) : el.value.trim(); if (c.onchange) { c.onchange(r); fill(); } });
+    return el;
+  };
+  const fill = () => body.replaceChildren(...rows.map((r, i) => h("tr", { class: i === cur ? "sel" : "", onmousedown: () => { cur = i; [...body.children].forEach((tr, j) => tr.classList.toggle("sel", j === i)); } },
+    ...cols.map((c) => h("td", {}, (c.when && !c.when(r)) ? "" : cell(r, c))))));
+  fill();
+  return {
+    el: h("div", {}, h("div", { class: "listbox sunken", style: { minHeight: "120px" } }, h("table", { class: "details" },
+      h("thead", {}, h("tr", {}, ...cols.map((c) => h("th", {}, c.label)))), body)),
+      h("div", { class: "buttons" },
+        h("button", { onclick: () => { rows.push(blank()); cur = rows.length - 1; fill(); } }, "Add"),
+        h("button", { onclick: () => { if (rows.length) { rows.splice(cur, 1); cur = Math.max(0, cur - 1); fill(); } } }, "Delete"))),
+    fill,
+  };
+}
+
+// OSA/SF: the OSA Address Table.  OSE (LCS) channels have a customized OAT
+// that Hercules reads from a file when the card starts; OSD (QDIO) channels
+// build theirs as the operating system registers addresses.
+async function osaSf(o) {
+  const title = `OSA/SF - ${o.cpc.name}.${o.image.name} CHPID 0.${o.chpid}`;
+  let r;
+  try { r = await api("GET", osaPath(o, "/oat")); } catch (e) { return showError(e.message, "OSA/SF"); }
+  if (!r.editable) {
+    const rows = r.registered.map((x) => h("tr", {}, h("td", {}, x.type === "MAC" ? "MAC" : "IP"), h("td", { class: "mono" }, x.address)));
+    return infoWindow(title, h("div", {},
+      h("p", {}, "This is an OSD (QDIO) channel. Its OAT is built by the operating system as it registers addresses, so it can be displayed but not customized."),
+      h("div", { class: "listbox sunken" }, h("table", { class: "details" }, h("thead", {}, h("tr", {}, h("th", {}, "Entry"), h("th", {}, "Registered address"))),
+        h("tbody", {}, ...(rows.length ? rows : [h("tr", {}, h("td", { colspan: 2 }, r.online ? "No addresses are registered." : "The channel is not online."))]))))), 560, 360);
+  }
+  const devs = r.devices;
+  const entries = r.entries.map((e) => ({ ...e })), hwadd = r.hwadd.map((x) => ({ ...x })), routes = r.routes.map((x) => ({ ...x }));
+  const ports = [0, 1, 2, 3];
+  const ent = editTable([
+    { key: "devnum", label: "Device", options: devs },
+    { key: "mode", label: "Mode", options: ["IP", "SNA"], onchange: (x) => { if (x.mode === "SNA") { x.type = ""; x.ip = ""; } else x.type = x.type || "NO"; } },
+    { key: "port", label: "Port", options: ports },
+    { key: "type", label: "Router", options: ["NO", "PRI", "SEC"], when: (x) => x.mode === "IP" },
+    { key: "ip", label: "Home IP address", when: (x) => x.mode === "IP" },
+  ], entries, () => ({ devnum: devs.find((d) => !entries.some((e) => e.devnum === d)) || devs[0], mode: "IP", port: 0, type: "NO", ip: "" }));
+  const hw = editTable([{ key: "port", label: "Port", options: ports }, { key: "mac", label: "MAC address" }], hwadd, () => ({ port: 0, mac: "02:00:00:00:00:01" }));
+  const rt = editTable([{ key: "port", label: "Port", options: ports }, { key: "net", label: "Network" }, { key: "mask", label: "Mask" }], routes,
+    () => ({ port: 0, net: "", mask: "255.255.255.0" }));
+  const err = h("div", { class: "error" }, (r.errors || []).join("\n"));
+  const nb = notebook([
+    { title: "OAT Entries", tab: "OAT Entries", el: h("div", {}, h("p", { class: "hint" },
+      "An IP entry uses an even/odd device pair: its own device reads and the other device of the pair writes. Router PRI or SEC makes it the primary or secondary default router. An SNA entry uses one device. Every device of the channel must be in exactly one entry: Hercules starts the card only when they all match."), ent.el) },
+    { title: "MAC Addresses", tab: "MAC Addresses", el: h("div", {}, h("p", { class: "hint" }, "A locally administered MAC address for a port (HWADD). Without one, the port uses its interface's own address."), hw.el) },
+    { title: "Routes", tab: "Routes", el: h("div", {}, h("p", { class: "hint" }, "Networks routed to a port's interface on the host (ROUTE)."), rt.el) },
+  ]);
+  const win = WM.create({
+    title, width: 720, height: 560, icon: ICONS.osa,
+    content: (c) => c.append(
+      kv([["Channel type", "OSE (non-QDIO, Hercules LCS)"], ["Devices", devs.join(" ")], ["OAT file", r.file || "(none yet: Hercules builds one IP entry from the device statement)"]]),
+      nb.el, err,
+      h("div", { class: "buttons right" },
+        h("button", { class: "default", onclick: () => save(false) }, "Save"),
+        h("button", { onclick: () => save(true), disabled: !r.online, title: r.online ? "" : "The channel is not online" }, "Save and Activate"),
+        h("button", { onclick: () => win.close() }, "Cancel"))),
+  });
+  async function save(activate) {
+    err.textContent = "";
+    if (activate && !(await messageBox("OSA/SF", `Activating the OAT configures channel path 0.${o.chpid} off and on: the operating system loses its connections through this OSA for a moment.\n\nContinue?`,
+      [["Yes", true], ["No", false]], { width: 480, height: 220 }))) return;
+    try {
+      const res = await api("PUT", osaPath(o, "/oat"), { entries, hwadd, routes, activate });
+      win.close();
+      messageBox("OSA/SF", res.activated ? `The OAT of channel path 0.${o.chpid} is saved and active.`
+        : `The OAT of channel path 0.${o.chpid} is saved. It is used from the next activation, after Configure Channel Path Off and On, or with Save and Activate.`, [["OK"]], { width: 480, height: 200 });
+    } catch (e) { err.textContent = e.message; }
   }
 }
 
@@ -1849,7 +2095,9 @@ const DEVICE_TYPES = [
   ["3490", "3490 tape", "tape"], ["3480", "3480 tape", "tape"], ["3420", "3420 tape", "tape"], ["3590", "3590 tape", "tape"],
   ["3505", "3505 card reader", "card"], ["3525", "3525 card punch", "print"], ["1403", "1403 printer", "print"],
   ["3215", "3215 console", ""], ["3270", "3270 terminal", ""], ["SYSG", "SYSG integrated 3270", ""],
+  ["QETH", "OSA-Express, QDIO (OSD): QETH, 3 devices", ""], ["LCS", "OSA-Express, non-QDIO (OSE): LCS, 2 devices", ""],
 ];
+const DEVICE_GROUPS = { QETH: 3, LCS: 2 };
 async function addDevice(cpc, textarea) {
   let lib = { files: [] };
   try { lib = await api("GET", mediaPath(cpc)); } catch { /* the device can still be added without a file */ }
@@ -1858,7 +2106,7 @@ async function addDevice(cpc, textarea) {
   const media = h("select", { style: { width: "100%" } });
   const newFile = h("input", { type: "text", placeholder: "for a punch or printer: a new file name" });
   const options = h("input", { type: "text" });
-  const defaults = { "3490": "0580", "3480": "0580", "3420": "0580", "3590": "0580", "3390": "0120", "3380": "0120", "3505": "000C", "3525": "000D", "1403": "000E", "3215": "0009", "3270": "0700", "SYSG": "0FFF" };
+  const defaults = { "3490": "0580", "3480": "0580", "3420": "0580", "3590": "0580", "3390": "0120", "3380": "0120", "3505": "000C", "3525": "000D", "1403": "000E", "3215": "0009", "3270": "0700", "SYSG": "0FFF", "QETH": "0400", "LCS": "0E20" };
   const fillMedia = () => {
     const kind = DEVICE_TYPES.find(([v]) => v === type.value)[2];
     const files = lib.files.filter((m) => kind && (m.kind === kind || m.kind === "other"));
@@ -1866,7 +2114,9 @@ async function addDevice(cpc, textarea) {
       ...files.map((m, i) => h("option", { value: m.path, selected: kind === "dasd" && i === 0 }, m.name)));
     media.disabled = !kind;
     newFile.disabled = !["print"].includes(kind);
-    options.value = type.value === "3505" ? "ascii eof" : type.value === "3215" ? "noprompt" : "";
+    options.value = type.value === "3505" ? "ascii eof" : type.value === "3215" ? "noprompt"
+      : type.value === "QETH" ? "chpid F0 ifname qeth0 ipaddr 192.168.200.1 netmask 255.255.255.0"
+      : type.value === "LCS" ? "-n /dev/net/tun 192.168.201.2" : "";
     if (!devnum.dataset.edited) devnum.value = defaults[type.value] || "";
   };
   devnum.addEventListener("input", () => { devnum.dataset.edited = "1"; });
@@ -1893,7 +2143,8 @@ async function addDevice(cpc, textarea) {
     }
     if (!file && kind === "tape") file = "*";
     if (!file && kind === "dasd") { err.textContent = "Choose a DASD volume, or create one with the Media Library task."; return; }
-    const line = [d.padStart(4, "0"), type.value, file, options.value.trim()].filter(Boolean).join(" ");
+    const n = DEVICE_GROUPS[type.value];
+    const line = [d.padStart(4, "0") + (n ? "." + n : ""), type.value, file, options.value.trim()].filter(Boolean).join(" ");
     textarea.value = textarea.value.replace(/\s*$/, "") + (textarea.value.trim() ? "\n" : "") + line;
     win.close();
   }
@@ -2424,6 +2675,7 @@ const HELP = {
   "obj:cpc": ["CPC", "The central processor complex. On a Support Element it is the machine the SE owns; on the HMC, each defined Support Element contributes its CPC."],
   "obj:image": ["Image", "A logical partition: on this console, one Hercules process built from the image's activation profile. Right-click an image for its CPs (Support Element)."],
   "obj:cp": ["CP", "A central processor of an image. Use the CP Toolbox task list to start or stop a single CP, or to display its registers."],
+  "osa": ["OSA channels and OSA/SF", "An OSA channel is a network card of the image. Hercules emulates two kinds: QETH devices are OSA-Express in QDIO mode (channel type OSD), and LCS devices are OSA-Express in non-QDIO mode (channel type OSE). Define one in the image's activation profile with Add Device on the I/O page: QETH takes 3 devices (e.g. 0400.3 QETH chpid F0 ifname qeth0), LCS 2 (e.g. 0E20.2 LCS -n /dev/net/tun 192.168.201.2). The host needs /dev/net/tun and the rights to create a tap interface.\n\nOSA Advanced Facilities (CHPID Operations) works on an OSA channel that is online: view the code level, turn the card trace on or off (its records go to Hardware Messages), query the port status, view the port parameters, display or alter the MAC address, and display the OAT entries. Enabling or disabling ports, setting the card mode and OSA-ICC are not emulated.\n\nOSA/SF customizes the OSA Address Table (OAT) of an OSE channel: IP entries (an even/odd device pair each, with an optional home address and default-router setting) and SNA entries (one device each), MAC addresses per port and routes. Every device of the channel must be in exactly one entry. Save keeps the table for the next activation or Configure Channel Path Off/On; Save and Activate configures the channel off and on to load it now. The OAT of an OSD channel is built by the operating system as it registers addresses, so OSA/SF only displays it."],
   "obj:chpid": ["Channel path (CHPID)", "A channel path of an image, labelled CSS.CHPID. Right-click an image and select CHPIDs to see them. Hercules puts each device on the channel path given by the high byte of its device number: device 0580 is on CHPID 05.\n\nStatus: Operating, Stopped (configured off) or Not activated (the image is not active). Use the CHPID Operations task list to configure a path on or off, or to see its devices (Channel Problem Determination)."],
   "obj:console": ["Hardware Management Console", "This console. It is shown in the Groups work area only while hardware messages are logged for it, for example when communication with a Support Element is lost. Drag it onto Hardware Messages to read them."],
   "obj:template": ["CPC Manual Definition", "Drag this template onto Add Object Definition (Object Definition task list) to define a CPC by the address of its Support Element."],
@@ -2457,7 +2709,7 @@ function openHelp(topic) {
   const tasks = [...new Set(taskLists().flatMap(([, tl]) => tl.tasks))].map((id) => "task:" + id);
   list.append(...section("Workplace", ["workplace", "colours", "locking"]),
     ...section("Views", VIEWS.map(([id]) => "view:" + id)),
-    ...section("Objects", ["group", "obj:cpc", "obj:image", "obj:chpid", ...(S.session.mode === "se" ? ["obj:cp"] : ["obj:console", "obj:template"])]),
+    ...section("Objects", ["group", "obj:cpc", "obj:image", "obj:chpid", "osa", ...(S.session.mode === "se" ? ["obj:cp"] : ["obj:console", "obj:template"])]),
     ...section("Tasks", tasks));
   helpWin = WM.create({
     title: "Help", width: 760, height: 480, icon: ICONS.help,

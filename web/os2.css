@@ -316,3 +316,7 @@ table.details td.num { text-align: right; }
 .progressbar { height: 14px; margin-top: 6px; background: var(--field); }
 .progressbar > div { height: 100%; width: 0; background: var(--select); }
 .listbox.droptarget { outline: 2px dashed var(--select); outline-offset: -3px; }
+
+/* OSA Advanced Facilities: unavailable channels and choices not emulated */
+table.details tr.disabled td, fieldset label.disabled { color: #808080; }
+table.details td select, table.details td input[type=text] { font: inherit; }
