@@ -229,6 +229,10 @@ table.details tr.sev-W td:first-child { color: #9a6a00; font-weight: bold; }
 .bar { height: 14px; background: #fff; position: relative; }
 .bar > div { position: absolute; left: 0; top: 0; bottom: 0; background: linear-gradient(#5a7de0, #2a3f8f); }
 .bar > span { position: absolute; right: 4px; top: -1px; font-size: 11px; }
+.bar.chan > div { background: linear-gradient(#5ad070, #1f8a35); }
+.bar.nodata { background: #c02020; }
+.bar.nodata > span { color: #fff; }
+details.dash > summary { cursor: default; padding: 2px 0; font-weight: bold; }
 
 /* ---------- desktop / logon ---------- */
 #desktop { position: absolute; inset: 0; }

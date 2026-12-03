@@ -880,7 +880,7 @@ const TASK_LISTS = {
     chpid: { name: "CHPID Operations", tasks: [...MSG, "configure_chpid", "chpid_pd", "osa_facilities", "details"] },
     change: { name: "Change Management", tasks: [...MSG, "system_info"] },
     toolbox: { name: "CP Toolbox", tasks: [...MSG, "start_cp", "stop_cp", "display", "store_status", "psw_restart", "interrupt", "hercules"] },
-    monitor: { name: "Monitor", tasks: [...MSG, "activity"] },
+    monitor: { name: "Monitor", tasks: [...MSG, "monitors_dashboard", "activity"] },
   },
   hmc: {
     daily: { name: "Daily", tasks: [...MSG, "activate", "reset_normal", "deactivate", "start_all", "stop_all", "grouping", "details"] },
@@ -889,7 +889,7 @@ const TASK_LISTS = {
     chpid: { name: "CHPID Operations", tasks: [...MSG, "configure_chpid", "chpid_pd", "osa_facilities", "details"] },
     change: { name: "Change Management", tasks: [...MSG, "system_info"] },
     objdef: { name: "Object Definition", tasks: [...MSG, "add_object", "remove_object"] },
-    monitor: { name: "Monitor", tasks: [...MSG, "activity"] },
+    monitor: { name: "Monitor", tasks: [...MSG, "monitors_dashboard", "activity"] },
   },
 };
 
@@ -923,7 +923,8 @@ const TASKS = {
   lp_add: { label: "Logical Processor Add", icon: ICONS.cpAdd, target: "image", help: "Add initial or reserved CPs to an image: on the running system without reactivating it, in its activation profile, or both" },
   store_status: { label: "Store Status", icon: ICONS.store, target: ["image", "cp"], action: "store_status", help: "Store CP status at the save areas" },
   details: { label: "Details", icon: ICONS.details, target: ["cpc", "image", "cp", "chpid"], help: "Status and properties of the selected objects" },
-  activity: { label: "System Activity", icon: ICONS.activity, target: "any", help: "CP utilization and MIPS of active images" },
+  activity: { label: "System Activity", icon: ICONS.activity, target: "any", help: "Processor and channel activity of the selected CPCs (or all): a summary line per CPC, and for one CPC the activity of each partition, CP and channel path" },
+  monitors_dashboard: { label: "Monitors Dashboard", icon: ICONS.dashboard, target: "any", help: "An overview of the selected CPCs (or all): processor usage, channel activity and MIPS, with the details of each partition; Open Activity shows their system activity" },
   profiles: { label: "Customize Activation Profiles", icon: ICONS.profile, target: "both", help: "Image profile: processors, storage, load, I/O" },
   new_profile: { label: "New Image Profile", icon: ICONS.addobj, target: "cpc", help: "Define a new image on the selected CPC" },
   display: { label: "Alter/Display", icon: ICONS.display, target: ["image", "cp"], help: "Display PSW, registers and storage" },
@@ -979,7 +980,7 @@ async function runTask(id, sel = selected()) {
   ({ single_object: singleObject, add_object: addObject, remove_object: objectDefs, hwmsg: openHwMessages, osmsg: openOsMessages,
      console3270: (s) => openConsoles(s, "3270"), consoleAscii: (s) => openConsoles(s, "ascii"), grouping: groupingTask,
      load: openLoad, load_media: openLoadMedia, lp_add: openLpAdd, details: openDetails, mount: mountMedia, media_library: mediaLibrary,
-     configure_chpid: configureChpids, osa_facilities: (s) => osaFacilities(s), chpid_pd: (s) => s.forEach((o) => chpidDetails(o, true)), system_info: systemInfo, activity: openActivity,
+     configure_chpid: configureChpids, osa_facilities: (s) => osaFacilities(s), chpid_pd: (s) => s.forEach((o) => chpidDetails(o, true)), system_info: systemInfo, activity: openActivity, monitors_dashboard: monitorsDashboard,
      profiles: openProfiles, new_profile: newProfile, display: openDisplay, hercules: openHercules })[id](sel);
 }
 
@@ -2801,29 +2802,184 @@ function cpcDetails(o) {
 }
 
 // ------------------------------------------------------------- system activity
+// Monitors Dashboard and System Activity (HMC and SE Operations Guides,
+// Monitor).  Processor activity is Hercules' own CP utilization (blue).
+// Hercules does not measure how busy a channel is, so channel activity
+// (green) is the I/O rate: start subchannel operations per second, from each
+// device's I/O count, shown against the busiest channel or CPC seen while
+// the window is open.  Power and air temperature are not shown: there is
+// nothing to measure them on.
 
-function openActivity(sel) {
-  const objs = () => sel.length ? expandImages(sel.map((o) => findObj(objKey(o))).filter(Boolean)) : expandImages(allObjects().filter((o) => o.kind === "cpc"));
-  const body = h("div", { class: "listbox sunken", style: { padding: "6px" } });
-  const fill = () => {
-    const rows = [];
-    for (const o of objs()) {
-      if (o.image.state === "not_activated") continue;
-      rows.push(h("tr", {}, h("td", { colspan: 3 }, h("b", {}, objName(o)), `  ${o.image.status}  -  ${(o.image.mips || 0).toFixed(2)} MIPS, ${o.image.sios || 0} SIO/s`)));
-      for (const [cp, v] of Object.entries(o.image.cpus || {}))
-        rows.push(h("tr", {}, h("td", { style: { paddingLeft: "18px", width: "80px" } }, cp), h("td", { style: { width: "80px" } }, v.state),
-          h("td", {}, h("div", { class: "bar sunken" }, h("div", { style: { width: v.util + "%" } }), h("span", {}, v.util + "%")))));
-    }
-    body.replaceChildren(rows.length ? h("table", { class: "details" }, rows) : h("div", { class: "hint" }, "No active images."));
+const activeImages = (cpc) => cpc.images.filter((i) => i.state !== "not_activated" && i.state !== "deactivating");
+const cpUtil = (cpus) => { const v = Object.values(cpus || {}).filter((c) => c.state !== "stopped").map((c) => c.util || 0); return v.length ? v.reduce((a, b) => a + b, 0) / Object.keys(cpus).length : 0; };
+
+function cpcActivity(cpc) {
+  const imgs = activeImages(cpc);
+  if (!imgs.length) return null;
+  const cps = imgs.flatMap((i) => Object.values(i.cpus || {}));
+  return {
+    cpu: cps.length ? cps.reduce((a, c) => a + (c.state === "stopped" ? 0 : c.util || 0), 0) / cps.length : 0,
+    mips: imgs.reduce((a, i) => a + (i.mips || 0), 0),
+    sios: imgs.reduce((a, i) => a + (i.sios || 0), 0),
+    images: imgs.length, cps: cps.length,
   };
+}
+
+function actBar(pct, label, chan) {
+  if (pct == null) return h("div", { class: "bar sunken nodata" }, h("span", {}, "Not available"));
+  const w = Math.max(0, Math.min(100, pct));
+  return h("div", { class: "bar sunken" + (chan ? " chan" : "") }, h("div", { style: { width: w + "%" } }), h("span", {}, label ?? Math.round(pct) + "%"));
+}
+
+// Peaks of I/O rates while activity windows are open, so a green bar has a
+// scale: key -> highest rate seen.
+const ioPeak = new Map();
+const ioScale = (key, rate) => { const p = Math.max(ioPeak.get(key) || 0, rate, 1); ioPeak.set(key, p); return (100 * rate) / p; };
+
+function monitorsDashboard(sel) {
+  const want = sel.filter((o) => o.kind === "cpc").map((o) => o.cpc.id);
+  const cpcs = () => S.cpcs.filter((c) => !want.length || want.includes(c.id));
+  const checks = new Map();
+  const table = h("tbody"), details = h("div");
+  const open = new Set();
+  function fill() {
+    table.replaceChildren(...cpcs().map((c) => {
+      const a = cpcActivity(c);
+      if (!checks.has(c.id)) checks.set(c.id, h("input", { type: "checkbox", checked: cpcs().length === 1 }));
+      return h("tr", { ondblclick: () => systemActivity([c]) },
+        h("td", {}, checks.get(c.id)), h("td", {}, c.name), h("td", {}, c.status || ""),
+        h("td", { style: { width: "150px" } }, actBar(a ? a.cpu : null)),
+        h("td", { style: { width: "150px" } }, actBar(a ? ioScale("cpc:" + c.id, a.sios) : null, a ? `${a.sios} SIO/s` : null, true)),
+        h("td", { class: "num" }, a ? a.mips.toFixed(1) : "-"),
+        h("td", { class: "num" }, a ? `${a.images} / ${c.images.length}` : `0 / ${c.images.length}`));
+    }));
+    details.replaceChildren(...cpcs().map((c) => {
+      const d = h("details", { class: "dash", open: open.has(c.id) },
+        h("summary", {}, `${c.name} details`),
+        h("table", { class: "details" },
+          h("tr", {}, h("th", {}, "Partition"), h("th", {}, "Status"), h("th", {}, "CPs"), h("th", {}, "Processor activity"), h("th", {}, "MIPS"), h("th", {}, "SIO/s")),
+          c.images.map((i) => {
+            const on = i.state !== "not_activated";
+            return h("tr", {}, h("td", {}, i.name), h("td", {}, i.status || ""),
+              h("td", { class: "num" }, on ? Object.keys(i.cpus || {}).length : "-"),
+              h("td", { style: { width: "150px" } }, on ? actBar(cpUtil(i.cpus)) : actBar(null)),
+              h("td", { class: "num" }, on ? (i.mips || 0).toFixed(1) : "-"), h("td", { class: "num" }, on ? i.sios || 0 : "-"));
+          })));
+      d.addEventListener("toggle", () => (d.open ? open.add(c.id) : open.delete(c.id)));
+      return d;
+    }));
+  }
   let timer = null;
-  const listener = (ev) => { if (ev.type === "status" || ev.type === "inventory") { clearTimeout(timer); timer = setTimeout(fill, 200); } };
+  const listener = (ev) => { if (ev.type === "status" || ev.type === "inventory") { clearTimeout(timer); timer = setTimeout(fill, 300); } };
   const win = WM.create({
-    title: "System Activity", width: 560, height: 420, icon: ICONS.activity, onClose: () => S.listeners.delete(listener),
-    content: (c) => c.append(body, h("div", { class: "buttons right" }, h("button", { onclick: () => win.close() }, "Close"))),
+    title: "Monitors Dashboard", width: 760, height: 500, icon: ICONS.dashboard, onClose: () => S.listeners.delete(listener),
+    content: (c) => c.append(
+      h("div", { class: "buttons" },
+        h("button", { onclick: () => { const pick = cpcs().filter((x) => checks.get(x.id)?.checked); if (!pick.length) return showError("Select one or more CPCs.", "Monitors Dashboard"); systemActivity(pick); } }, "Open Activity")),
+      h("p", { class: "hint" }, "Overview. Processor activity is the average of the CPs of the CPC's active partitions; channel activity is the I/O rate, against the highest seen while this window is open. Double-click a CPC for its system activity."),
+      h("div", { class: "listbox sunken" }, h("table", { class: "details" },
+        h("thead", {}, h("tr", {}, h("th", {}, ""), h("th", {}, "CPC"), h("th", {}, "Status"), h("th", {}, "Processor usage"), h("th", {}, "Channel activity"), h("th", {}, "MIPS"), h("th", {}, "Active partitions"))),
+        table)),
+      h("div", { class: "listbox sunken", style: { flex: 1, marginTop: "6px", padding: "4px" } }, details),
+      h("div", { class: "buttons right" }, h("button", { onclick: () => win.close() }, "Close"))),
   });
   S.listeners.add(listener);
   fill();
+}
+
+// System Activity: the summary (one line per CPC) and, for one CPC, the
+// detail window.  With several CPCs, double-click a line for its details.
+function systemActivity(cpcList) {
+  const ids = cpcList.map((c) => c.id);
+  const view = h("select", {}, [["both", "Processor and channel activity (graphics)"], ["proc", "Processor activity only"], ["text", "Processor and channel activity (text)"], ["chan", "Channel activity only"]]
+    .map(([v, t]) => h("option", { value: v }, t)));
+  const body = h("tbody");
+  function fill() {
+    const v = view.value;
+    body.replaceChildren(...S.cpcs.filter((c) => ids.includes(c.id)).map((c) => {
+      const a = cpcActivity(c);
+      const proc = actBar(a ? a.cpu : null), chan = actBar(a ? ioScale("cpc:" + c.id, a.sios) : null, a ? `${a.sios} SIO/s` : null, true);
+      const text = a ? `Processors ${Math.round(a.cpu)}%, channels ${a.sios} SIO/s` : "Activity data is not available";
+      return h("tr", { ondblclick: () => activityDetails(c) }, h("td", { style: { width: "100px" } }, c.name),
+        v === "text" ? h("td", { colspan: 2 }, text) : v === "proc" ? h("td", { colspan: 2 }, proc) : v === "chan" ? h("td", { colspan: 2 }, chan)
+          : [h("td", {}, proc), h("td", {}, chan)]);
+    }));
+  }
+  view.onchange = fill;
+  let timer = null;
+  const listener = (ev) => { if (ev.type === "status" || ev.type === "inventory") { clearTimeout(timer); timer = setTimeout(fill, 300); } };
+  const win = WM.create({
+    title: "System Activity Summary", width: 620, height: 260, icon: ICONS.activity, onClose: () => S.listeners.delete(listener),
+    content: (c) => c.append(h("div", { class: "form" }, ...field("View", view)),
+      h("div", { class: "listbox sunken", style: { flex: 1 } }, h("table", { class: "details" }, body)),
+      h("p", { class: "hint" }, "Blue: processor activity. Green: channel activity (I/O rate). Red: no activity data (no active partition). Double-click a CPC for its details.")),
+  });
+  S.listeners.add(listener);
+  fill();
+  if (ids.length === 1) activityDetails(cpcList[0]);
+  return win;
+}
+
+// System Activity details for one CPC: its partitions, their CPs, and the
+// I/O rate of each channel path, from the devices' I/O counts (polled).
+function activityDetails(cpcIn) {
+  const procs = h("div"), chans = h("div");
+  const last = new Map();      // image -> {t, io: {chpid: count}}
+  const rates = new Map();     // "image chpid" -> SIO/s
+  const cpc = () => S.cpcs.find((c) => c.id === cpcIn.id) || cpcIn;
+  function fill() {
+    const c = cpc();
+    const rows = [];
+    for (const i of activeImages(c)) {
+      rows.push(h("tr", {}, h("td", {}, h("b", {}, i.name)), h("td", {}, actBar(cpUtil(i.cpus))), h("td", {}, `${(i.mips || 0).toFixed(1)} MIPS, ${i.sios || 0} SIO/s`)));
+      for (const [cp, v] of Object.entries(i.cpus || {}))
+        rows.push(h("tr", {}, h("td", { style: { paddingLeft: "18px" } }, `${cp} (${v.state})`), h("td", {}, actBar(v.state === "stopped" ? 0 : v.util)), h("td", {})));
+    }
+    procs.replaceChildren(rows.length ? h("table", { class: "details" }, h("tr", {}, h("th", { style: { width: "160px" } }, "Partition / CP"), h("th", { style: { width: "220px" } }, "Processor activity"), h("th", {}, "")), rows)
+      : h("p", { class: "hint" }, "No partition is active: activity data is not available."));
+    const crow = [...rates.entries()].sort();
+    const top = Math.max(1, ...crow.map(([, r]) => r));
+    chans.replaceChildren(crow.length ? h("table", { class: "details" }, h("tr", {}, h("th", { style: { width: "160px" } }, "Partition / CHPID"), h("th", { style: { width: "220px" } }, "Channel activity"), h("th", {}, "")),
+      crow.map(([k, r]) => h("tr", {}, h("td", {}, k), h("td", {}, actBar((100 * r) / top, `${r.toFixed(1)} SIO/s`, true)), h("td", {}))))
+      : h("p", { class: "hint" }, "Measuring channel activity..."));
+  }
+  async function poll() {
+    for (const i of activeImages(cpc())) {
+      let r;
+      try { r = await api("GET", imgPath(cpc().id, i.name, "devices")); } catch { continue; }
+      if (!r.live) continue;
+      const io = {};
+      for (const d of r.devices) if (d.io != null) io[d.chpid] = (io[d.chpid] || 0) + d.io;
+      const t = Date.now(), prev = last.get(i.name);
+      if (prev) for (const [ch, n] of Object.entries(io)) rates.set(`${i.name} ${ch}`, Math.max(0, (n - (prev.io[ch] || 0)) / ((t - prev.t) / 1000)));
+      last.set(i.name, { t, io });
+    }
+    for (const k of [...rates.keys()]) if (!activeImages(cpc()).some((i) => k.startsWith(i.name + " "))) rates.delete(k);
+    fill();
+  }
+  const iv = setInterval(poll, 3000);
+  let timer = null;
+  const listener = (ev) => { if (ev.type === "status" || ev.type === "inventory") { clearTimeout(timer); timer = setTimeout(fill, 300); } };
+  const nb = notebook([{ title: "Processor Activity", tab: "Processors", el: procs }, { title: "Channel Activity", tab: "Channels", el: chans }]);
+  const win = WM.create({
+    title: `System Activity - ${cpcIn.name}`, width: 640, height: 480, icon: ICONS.activity,
+    onClose: () => { clearInterval(iv); S.listeners.delete(listener); },
+    content: (c) => c.append(nb.el, h("p", { class: "hint" }, "Channel activity is the I/O rate of each channel path, against the busiest one; Hercules does not measure channel busy time.")),
+  });
+  S.listeners.add(listener);
+  fill();
+  poll();
+  return win;
+}
+
+// The System Activity task: the CPCs of the selection (or all), as the guides
+// describe: one object, the summary and the details; several, the summary.
+function openActivity(sel) {
+  const ids = new Set();
+  const list = [];
+  for (const o of sel.length ? sel : allObjects().filter((x) => x.kind === "cpc")) if (o.cpc && !ids.has(o.cpc.id)) { ids.add(o.cpc.id); list.push(o.cpc); }
+  if (!list.length) return showError("There is no CPC to monitor.", "System Activity");
+  systemActivity(list);
 }
 
 // ----------------------------------------------------- activation profiles

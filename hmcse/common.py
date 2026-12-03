@@ -45,7 +45,7 @@ _SYS = {_S, _SV}
 # the hardware.
 TASK_ROLES = {
     # Object tasks
-    "hwmsg": _ALL, "osmsg": _ALL, "details": _ALL, "activity": _ALL, "single_object": _ALL,
+    "hwmsg": _ALL, "osmsg": _ALL, "details": _ALL, "activity": _ALL, "monitors_dashboard": _ALL, "single_object": _ALL,
     "activate": _OPS, "deactivate": _OPS, "reset_normal": _OPS, "reset_clear": _OPS, "load": _OPS,
     "console3270": _OPS, "consoleAscii": _OPS,
     "start_all": _ADV, "stop_all": _ADV, "psw_restart": _ADV, "interrupt": _ADV,
