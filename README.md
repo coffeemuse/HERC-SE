@@ -39,6 +39,12 @@ Set `HERCULES_BIN` if Hercules is installed somewhere else.
 3. On the HMC, log on as ACSADMIN: Task List → **Object Definition → Add Object Definition** (or drag
    the *CPC Manual Definition* template from the Undefined CPCs group onto it).
    Give the SE address (`http://server:9950`) and its API token. Repeat for each SE.
+   If an SE later moves or gets a new API token, select its CPC and use **Change
+   Object Definition** (ACSADMIN or SERVICE; also *Change...* in Remove Object
+   Definition's list). The new address must reach the same CPC, and the CPC
+   stays in its groups.
+
+   ![Change Object Definition](screenshots/53-change-object.png)
 4. Define images on the SE or the HMC: Task List → **Operational
    Customization**, select the CPC, then **New Image Profile**. The notebook has
    pages for Processor (CPs, architecture), Storage, Load (address, load
@@ -70,7 +76,7 @@ area (right), with resizable borders.
 | CPC Operational Customization | Customize Activation Profiles, New Image Profile, Logical Processor Add, Automatic Activation, Customize Scheduled Operations, Export/Import Profile Data | generates `hercules.cnf`; `maxcpu`, `engines`, `cf` |
 | CPC Configuration (HMC: Configuration) | Details (SE), System I/O Configuration Analyzer | `devlist` |
 | CP Toolbox (SE) | Start, Stop (single CPs), Alter/Display, Store Status, PSW Restart, Interrupt, Stop on CP Address Match, Hercules Command | `cpu`, `start`, `stop`, `psw`, `gpr`, `cr`, `r`, `v`, `store`, `b`, `s-` |
-| Object Definition (HMC) | Add Object Definition, Remove Object Definition | |
+| Object Definition (HMC) | Add Object Definition, Change Object Definition, Remove Object Definition | |
 | Monitor | Monitors Dashboard, System Activity | `qproc`, `devlist` |
 | Service | Backup Critical Data, Restore Critical Data (HMC console action: Backup Critical Console Data) | |
 
@@ -296,8 +302,8 @@ setup creates five default user IDs, each with the user role of the same name:
 | OPERATOR | PASSWORD | Operator | Messages, Activate, Deactivate, Reset Normal/Clear, Load, Mount Media, integrated consoles, view activation profiles |
 | ADVANCED | PASSWORD | Advanced Operator | Operator tasks, plus Start/Stop All, PSW Restart, Interrupt, CP Start/Stop, Object Locking Settings |
 | SYSPROG | PASSWORD | System Programmer | Advanced Operator tasks, plus Customize/Delete Activation Profiles (with the partition time offset), Media Library, Store Status, Power-on Reset, Automatic Activation, Customize Scheduled Operations, Export/Import Profile Data, Backup Critical Data (and Console Data, HMC), Alter/Display, Stop on CP Address Match, Logical Processor Add, Load from Removable Media or Server, System I/O Configuration Analyzer, Hercules commands, OSA Advanced Facilities (with OSA/SF and OSA-ICC), Grouping, SE API token, Configure 3270 Emulators (HMC) |
-| ACSADMIN | PASSWORD | Access Administrator | User Profiles, Add/Remove Object Definition, Grouping, SE API token. It cannot operate the hardware. |
-| SERVICE | SERVMODE | Service Representative | Hardware tasks as the system programmer, except customizing profiles and Grouping; Add Object Definition, Restore Critical Data |
+| ACSADMIN | PASSWORD | Access Administrator | User Profiles, Add/Change/Remove Object Definition, Grouping, SE API token. It cannot operate the hardware. |
+| SERVICE | SERVMODE | Service Representative | Hardware tasks as the system programmer, except customizing profiles and Grouping; Add and Change Object Definition, Restore Critical Data |
 
 Everyone can view messages, details, console events and System Activity, use
 Single Object Operations, User Settings and Change Password. Letter case is not

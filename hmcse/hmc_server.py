@@ -191,6 +191,7 @@ class HMC:
         r.add_get("/api/se-definitions", self.list_defs)
         r.add_post("/api/se-definitions", self.add_def)
         r.add_delete("/api/se-definitions/{id}", self.remove_def)
+        r.add_put("/api/se-definitions/{id}", self.change_def)
         r.add_get("/api/emulators", self.get_emulators)
         r.add_put("/api/emulators", self.put_emulators)
         r.add_get("/api/emulators/{index}/session", self.emulator_ws)
@@ -540,7 +541,8 @@ class HMC:
         probe = SELink(self, {"id": "probe", "name": "", "url": url, "token": token})
         await probe.refresh()
         if not probe.reachable:
-            return web.json_response({"error": f"Could not reach the Support Element at {url}: {probe.last_error}"}, status=400)
+            return web.json_response({"error": f"Could not reach the Support Element at {url}: "
+                                                   + ("it refused the API token" if probe.last_error == "Not logged on" else probe.last_error)}, status=400)
         cpc_name = probe.cpcs[0]["name"] if probe.cpcs else ""
         for d in self.config.data["se_definitions"]:
             if d["url"] == url:
@@ -554,6 +556,48 @@ class HMC:
         await asyncio.sleep(0.5)
         await self.publish_inventory()
         return web.json_response({"ok": True, "cpc": cpc_name})
+
+    async def change_def(self, request):
+        """Change Object Definition: a defined CPC's Support Element address,
+        API token (blank keeps it) or name.  The new address must reach the
+        same CPC: another CPC is a new definition (Add Object Definition).
+        The definition keeps its id, so groups and selections stay."""
+        user, _ = self.console.require(request, "change_object")
+        d = next((x for x in self.config.data["se_definitions"] if x["id"] == request.match_info["id"]), None)
+        if not d:
+            return web.json_response({"error": "No such object definition"}, status=404)
+        body = await request.json()
+        url = str(body.get("url") or d["url"]).strip().rstrip("/")
+        token = str(body.get("token") or "").strip() or d["token"]
+        name = str(body.get("name") or d["name"]).strip()[:16].upper()
+        if not re.match(r"^https?://[^\s/]+(:\d+)?$", url):
+            return web.json_response({"error": "Give the SE address as http://host:port"}, status=400)
+        if any(x["url"] == url and x is not d for x in self.config.data["se_definitions"]):
+            return web.json_response({"error": "Another definition has that Support Element address"}, status=409)
+        if url != d["url"] or token != d["token"]:
+            probe = SELink(self, {"id": "probe", "name": "", "url": url, "token": token})
+            await probe.refresh()
+            if not probe.reachable:
+                return web.json_response({"error": f"Could not reach the Support Element at {url}: "
+                                                   + ("it refused the API token" if probe.last_error == "Not logged on" else probe.last_error)}, status=400)
+            cpc_name = probe.cpcs[0]["name"] if probe.cpcs else ""
+            if d.get("cpc_name") and cpc_name != d["cpc_name"]:
+                return web.json_response({"error": f"The Support Element at {url} manages CPC {cpc_name or '?'}, not "
+                                                   f"{d['cpc_name']}. Use Add Object Definition for another CPC."}, status=409)
+        changes = [w for w, old, new in (("address", d["url"], url), ("API token", d["token"], token), ("name", d["name"], name)) if old != new]
+        if not changes:
+            return web.json_response({"ok": True, "changed": []})
+        d.update(url=url, token=token, name=name)
+        self.config.save()
+        link = self.links.pop(d["id"], None)
+        if link and link.task:
+            link.task.cancel()
+        self.start_link(d)
+        self.console.log_event(user, f"Changed the object definition of CPC {d.get('cpc_name')}: {', '.join(changes)}"
+                                     + (f" (now {url})" if "address" in changes else ""))
+        await asyncio.sleep(0.5)
+        await self.publish_inventory()
+        return web.json_response({"ok": True, "changed": changes})
 
     async def remove_def(self, request):
         user, _ = self.console.require(request, "remove_object")

@@ -889,7 +889,7 @@ const TASK_LISTS = {
     custom: { name: "Operational Customization", tasks: [...MSG, "profiles", "new_profile", "lp_add", "auto_activation", "scheduled_operations", "profile_data", "media_library", "osa_facilities"] },
     chpid: { name: "CHPID Operations", tasks: [...MSG, "configure_chpid", "chpid_pd", "osa_facilities", "details"] },
     change: { name: "Change Management", tasks: [...MSG, "system_info"] },
-    objdef: { name: "Object Definition", tasks: [...MSG, "add_object", "remove_object"] },
+    objdef: { name: "Object Definition", tasks: [...MSG, "add_object", "change_object", "remove_object"] },
     config: { name: "Configuration", tasks: [...MSG, "sioc"] },
     monitor: { name: "Monitor", tasks: [...MSG, "monitors_dashboard", "activity"] },
     service: { name: "Service", tasks: [...MSG, "backup_critical", "restore_critical"] },
@@ -924,6 +924,7 @@ const TASKS = {
   interrupt: { label: "Interrupt", icon: ICONS.interrupt, target: ["image", "cp"], action: "interrupt", help: "External (interrupt key) interruption" },
   single_object: { label: "Single Object Operations", icon: ICONS.console, target: "cpc", help: "Work on the selected CPC's Support Element workplace from this HMC, as your HMC user" },
   add_object: { label: "Add Object Definition", icon: ICONS.addobj, target: "none", help: "Define a CPC by the address of its Support Element" },
+  change_object: { label: "Change Object Definition", icon: ICONS.changeobj, target: "cpc", help: "Change the Support Element address, API token or name of the selected CPC's definition, for example after its SE moved; the CPC stays in its groups" },
   remove_object: { label: "Remove Object Definition", icon: ICONS.removeobj, target: "none", help: "Show or remove the defined Support Elements" },
   grouping: { label: "Grouping", icon: ICONS.grouping, target: "both", help: "Create, change or delete user-defined groups of CPCs and images" },
   console3270: { label: "Integrated 3270 Console", icon: ICONS.console3270, target: "image", hmcOnly: true, help: "The image's integrated 3270 console (the SCLP 3270 interface, Hercules' SYSG device), through the SE (one per image)" },
@@ -992,7 +993,7 @@ async function runTask(id, sel = selected()) {
     return progress(t.label, [...cpcs, ...objs], (o, step) => o.kind === "cpc" ? runCpcTask(o.cpc, t.action, {}, step)
       : api("POST", imgPath(o.cpc.id, o.image.name, "actions/" + t.action), o.kind === "cp" ? { cpu: o.cp.slice(2) } : {}));
   }
-  ({ single_object: singleObject, add_object: addObject, remove_object: objectDefs, hwmsg: openHwMessages, osmsg: openOsMessages,
+  ({ single_object: singleObject, add_object: addObject, change_object: (sel) => sel.filter((o) => o.kind === "cpc").forEach((o) => changeObject(o.cpc.id.split(":")[0])), remove_object: objectDefs, hwmsg: openHwMessages, osmsg: openOsMessages,
      console3270: (s) => openConsoles(s, "3270"), consoleAscii: (s) => openConsoles(s, "ascii"), grouping: groupingTask,
      load: openLoad, load_media: openLoadMedia, lp_add: openLpAdd, details: openDetails, mount: mountMedia, media_library: mediaLibrary,
      configure_chpid: configureChpids, osa_facilities: (s) => osaFacilities(s), chpid_pd: (s) => s.forEach((o) => chpidDetails(o, true)), system_info: systemInfo, activity: openActivity, monitors_dashboard: monitorsDashboard, sioc: (sel) => sel.forEach((o) => siocAnalyzer(o.cpc)),
@@ -4656,6 +4657,35 @@ function addObject() {
   }
 }
 
+// Change Object Definition: a defined CPC's SE address, API token or name.
+async function changeObject(defId, onDone) {
+  const T = "Change Object Definition";
+  let d;
+  try { d = (await api("GET", "/api/se-definitions")).find((x) => x.id === defId); } catch (e) { return showError(e.message, T); }
+  if (!d) return showError("The CPC's object definition was not found.", T);
+  const name = h("input", { type: "text", value: d.name, maxlength: 16 });
+  const url = h("input", { type: "text", value: d.url, style: { width: "100%" } });
+  const token = h("input", { type: "password", placeholder: "(unchanged)", style: { width: "100%" } });
+  const err = h("div", { class: "error" });
+  const win = WM.create({
+    title: `${T} - ${d.cpc_name || d.name}`, width: 560, height: 330, icon: ICONS.changeobj,
+    content: (c) => c.append(
+      kv([["CPC", d.cpc_name || "-"], ["Status", d.reachable ? "Communicating" : "No communication" + (d.error ? `: ${d.error}` : "")]]),
+      h("p", {}, "Change the address or API token of the CPC's Support Element, or the name it is shown by. The new address must reach the same CPC; leave the API token blank to keep it."),
+      h("div", { class: "form" }, ...field("SE address", url), ...field("API token", token), ...field("Name", name)),
+      err, h("div", { style: { flex: 1 } }),
+      h("div", { class: "buttons right" }, h("button", { class: "default", onclick: go }, "Change"), h("button", { onclick: () => win.close() }, "Cancel"))),
+  });
+  async function go() {
+    err.textContent = url.value.trim().replace(/\/$/, "") !== d.url || token.value ? "Contacting the Support Element..." : "";
+    try {
+      const r = await api("PUT", "/api/se-definitions/" + d.id, { url: url.value, token: token.value, name: name.value });
+      win.close();
+      messageBox(T, r.changed.length ? `The object definition of ${d.cpc_name || d.name} was changed: ${r.changed.join(", ")}.` : "Nothing was changed.");
+      refreshCpcs(); if (onDone) onDone();
+    } catch (e) { err.textContent = e.message; }
+  }
+}
 async function objectDefs() {
   let defs;
   try { defs = await api("GET", "/api/se-definitions"); } catch (e) { return showError(e.message); }
@@ -4671,6 +4701,7 @@ async function objectDefs() {
     content: (c) => c.append(h("div", { class: "listbox sunken" }, h("table", { class: "details" },
       h("thead", {}, h("tr", {}, h("th", {}, "Name"), h("th", {}, "CPC"), h("th", {}, "SE address"), h("th", {}, "Status"))), body)),
       h("div", { class: "buttons right" },
+        can("change_object") ? h("button", { onclick: () => chosen && changeObject(chosen.id, async () => { defs = await api("GET", "/api/se-definitions"); chosen = null; fill(); }) }, "Change...") : null,
         h("button", { onclick: async () => {
           if (!chosen) return;
           if (!(await messageBox("Remove Object Definition", `Remove ${chosen.name} (${chosen.url}) from this HMC? The CPC keeps running.`, [["Yes", true], ["No", false]]))) return;
