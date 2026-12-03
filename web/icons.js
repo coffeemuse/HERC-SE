@@ -1,0 +1,67 @@
+// Small original SVG icons, drawn for this console.
+const ICONS = (() => {
+  const s = (body, vb = "0 0 48 48") =>
+    `<svg viewBox="${vb}" width="44" height="44" xmlns="http://www.w3.org/2000/svg" shape-rendering="crispEdges">${body}</svg>`;
+  const frame = `<rect x="12" y="3" width="24" height="42" fill="#3c3c46" stroke="#000"/>
+    <rect x="15" y="7" width="18" height="4" fill="#6a6a78"/><rect x="15" y="13" width="18" height="4" fill="#6a6a78"/>
+    <rect x="15" y="19" width="18" height="4" fill="#6a6a78"/><rect x="15" y="25" width="18" height="4" fill="#6a6a78"/>
+    <rect x="16" y="35" width="3" height="3" fill="#2ee04a"/><rect x="21" y="35" width="3" height="3" fill="#f0c020"/>`;
+  return {
+    cpc: s(frame + `<rect x="10" y="44" width="28" height="2" fill="#000"/>`),
+    image: s(`<rect x="6" y="8" width="36" height="30" fill="#f4f4f4" stroke="#000"/>
+      <rect x="6" y="8" width="36" height="6" fill="#2a3f8f"/>
+      <rect x="10" y="18" width="12" height="16" fill="#3c3c46"/><rect x="26" y="18" width="12" height="16" fill="#9aa0b8"/>
+      <rect x="12" y="20" width="8" height="2" fill="#6a6a78"/><rect x="12" y="24" width="8" height="2" fill="#6a6a78"/>`),
+    group: s(`<path d="M4 12 h14 l4 4 h22 v24 h-40z" fill="#e8c45a" stroke="#000"/>
+      <path d="M4 18 h40 v22 h-40z" fill="#f4d878" stroke="#000"/>`),
+    groupCpc: s(`<path d="M4 12 h14 l4 4 h22 v24 h-40z" fill="#e8c45a" stroke="#000"/><path d="M4 18 h40 v22 h-40z" fill="#f4d878" stroke="#000"/>
+      <rect x="20" y="20" width="10" height="18" fill="#3c3c46" stroke="#000"/><rect x="22" y="33" width="2" height="2" fill="#2ee04a"/>`),
+    groupImg: s(`<path d="M4 12 h14 l4 4 h22 v24 h-40z" fill="#e8c45a" stroke="#000"/><path d="M4 18 h40 v22 h-40z" fill="#f4d878" stroke="#000"/>
+      <rect x="16" y="22" width="18" height="14" fill="#fff" stroke="#000"/><rect x="16" y="22" width="18" height="3" fill="#2a3f8f"/>`),
+    views: s(`<rect x="6" y="6" width="36" height="36" fill="#fff" stroke="#000"/><rect x="10" y="10" width="12" height="12" fill="#e8c45a" stroke="#000"/><rect x="26" y="10" width="12" height="12" fill="#3c3c46"/><rect x="10" y="26" width="12" height="12" fill="#9aa0b8"/><rect x="26" y="26" width="12" height="12" fill="#2a3f8f"/>`),
+    exceptions: s(`<path d="M24 5 L44 41 H4 Z" fill="#e02020" stroke="#000"/><rect x="22" y="16" width="4" height="13" fill="#fff"/><rect x="22" y="32" width="4" height="4" fill="#fff"/>`),
+    active: s(`<rect x="5" y="8" width="30" height="22" fill="#fff" stroke="#000"/><rect x="5" y="8" width="30" height="4" fill="#2a3f8f"/><rect x="13" y="18" width="30" height="22" fill="#fff" stroke="#000"/><rect x="13" y="18" width="30" height="4" fill="#2a3f8f"/>`),
+    console: s(`<rect x="6" y="6" width="36" height="26" fill="#3c3c46" stroke="#000"/><rect x="9" y="9" width="30" height="20" fill="#0e3a5a"/><rect x="12" y="12" width="14" height="2" fill="#9ef09e"/><rect x="12" y="16" width="20" height="2" fill="#9ef09e"/><rect x="18" y="32" width="12" height="5" fill="#9a9a9a"/><rect x="10" y="37" width="28" height="5" fill="#c6c6c6" stroke="#000"/>`),
+    tasklist: s(`<rect x="8" y="4" width="32" height="40" fill="#fff" stroke="#000"/><rect x="12" y="10" width="4" height="4" fill="#2a3f8f"/><rect x="19" y="11" width="16" height="2" fill="#000"/><rect x="12" y="19" width="4" height="4" fill="#2a3f8f"/><rect x="19" y="20" width="16" height="2" fill="#000"/><rect x="12" y="28" width="4" height="4" fill="#2a3f8f"/><rect x="19" y="29" width="16" height="2" fill="#000"/>`),
+    help: s(`<circle cx="24" cy="24" r="19" fill="#2a3f8f" stroke="#000"/><text x="24" y="33" font-size="26" font-weight="bold" text-anchor="middle" fill="#fff" font-family="Arial">?</text>`),
+    // task glyphs
+    power: s(`<circle cx="24" cy="26" r="15" fill="none" stroke="#18a018" stroke-width="5"/><rect x="21" y="4" width="6" height="22" fill="#18a018" stroke="#000"/>`),
+    powerOff: s(`<circle cx="24" cy="26" r="15" fill="none" stroke="#c02020" stroke-width="5"/><rect x="21" y="4" width="6" height="22" fill="#c02020" stroke="#000"/>`),
+    load: s(`<rect x="6" y="30" width="36" height="12" fill="#3c3c46" stroke="#000"/><path d="M24 4 v22 M14 16 l10 10 10-10" stroke="#2a3f8f" stroke-width="5" fill="none"/>`),
+    start: s(`<path d="M12 6 L40 24 L12 42 Z" fill="#18a018" stroke="#000"/>`),
+    stop: s(`<rect x="9" y="9" width="30" height="30" fill="#c02020" stroke="#000"/>`),
+    reset: s(`<path d="M38 24 A14 14 0 1 1 30 11" fill="none" stroke="#2a3f8f" stroke-width="5"/><path d="M26 3 L38 10 L26 17 Z" fill="#2a3f8f"/>`),
+    resetClear: s(`<path d="M38 24 A14 14 0 1 1 30 11" fill="none" stroke="#c02020" stroke-width="5"/><path d="M26 3 L38 10 L26 17 Z" fill="#c02020"/>`),
+    restart: s(`<rect x="6" y="14" width="36" height="20" fill="#fff" stroke="#000"/><text x="24" y="29" font-size="11" font-weight="bold" text-anchor="middle" font-family="Arial">PSW</text><path d="M40 8 a8 8 0 1 1 -10 -2" stroke="#2a3f8f" stroke-width="3" fill="none"/>`),
+    interrupt: s(`<path d="M28 3 L12 27 H22 L18 45 L36 19 H26 Z" fill="#f0c020" stroke="#000"/>`),
+    store: s(`<rect x="8" y="6" width="32" height="36" fill="#9aa0b8" stroke="#000"/><rect x="14" y="6" width="20" height="12" fill="#fff" stroke="#000"/><rect x="12" y="26" width="24" height="12" fill="#3c3c46"/>`),
+    hwmsg: s(`<rect x="4" y="8" width="40" height="30" fill="#fff" stroke="#000"/><path d="M4 8 L24 26 L44 8" fill="none" stroke="#000"/><rect x="30" y="28" width="12" height="12" fill="#3c3c46" stroke="#000"/>`),
+    osmsg: s(`<rect x="4" y="8" width="40" height="30" fill="#0e3a5a" stroke="#000"/><rect x="8" y="13" width="20" height="2" fill="#9ef09e"/><rect x="8" y="18" width="28" height="2" fill="#9ef09e"/><rect x="8" y="23" width="16" height="2" fill="#ffff80"/>`),
+    details: s(`<rect x="8" y="4" width="32" height="40" fill="#fff" stroke="#000"/><circle cx="24" cy="14" r="4" fill="#2a3f8f"/><rect x="21" y="21" width="6" height="16" fill="#2a3f8f"/>`),
+    profile: s(`<rect x="6" y="6" width="30" height="38" fill="#f4f4f4" stroke="#000"/><rect x="36" y="10" width="6" height="8" fill="#b4b4b4" stroke="#000"/><rect x="36" y="20" width="6" height="8" fill="#e8c45a" stroke="#000"/><rect x="10" y="12" width="20" height="2" fill="#000"/><rect x="10" y="18" width="20" height="2" fill="#000"/><rect x="10" y="24" width="14" height="2" fill="#000"/>`),
+    display: s(`<rect x="4" y="6" width="40" height="34" fill="#fff" stroke="#000"/><text x="24" y="21" font-size="10" text-anchor="middle" font-family="Courier New" font-weight="bold">0705</text><text x="24" y="33" font-size="10" text-anchor="middle" font-family="Courier New" font-weight="bold">C001</text>`),
+    command: s(`<rect x="4" y="10" width="40" height="28" fill="#000" stroke="#000"/><text x="8" y="29" font-size="14" fill="#9ef09e" font-family="Courier New" font-weight="bold">&gt;_</text>`),
+    activity: s(`<rect x="4" y="4" width="40" height="40" fill="#fff" stroke="#000"/><rect x="9" y="26" width="6" height="14" fill="#2a3f8f"/><rect x="18" y="14" width="6" height="26" fill="#2a3f8f"/><rect x="27" y="20" width="6" height="20" fill="#2a3f8f"/><rect x="36" y="9" width="5" height="31" fill="#c02020"/>`),
+    users: s(`<circle cx="18" cy="16" r="7" fill="#e8c45a" stroke="#000"/><path d="M5 40 a13 13 0 0 1 26 0z" fill="#2a3f8f" stroke="#000"/><circle cx="32" cy="18" r="6" fill="#f4d878" stroke="#000"/><path d="M22 40 a10 10 0 0 1 22 0z" fill="#4d63b8" stroke="#000"/>`),
+    events: s(`<rect x="8" y="4" width="32" height="40" fill="#fff" stroke="#000"/><rect x="12" y="10" width="24" height="2" fill="#000"/><rect x="12" y="16" width="24" height="2" fill="#000"/><rect x="12" y="22" width="24" height="2" fill="#000"/><rect x="12" y="28" width="18" height="2" fill="#000"/>`),
+    addobj: s(`<rect x="12" y="3" width="20" height="38" fill="#3c3c46" stroke="#000"/><circle cx="35" cy="35" r="10" fill="#18a018" stroke="#000"/><rect x="33" y="28" width="4" height="14" fill="#fff"/><rect x="28" y="33" width="14" height="4" fill="#fff"/>`),
+    removeobj: s(`<rect x="12" y="3" width="20" height="38" fill="#3c3c46" stroke="#000"/><circle cx="35" cy="35" r="10" fill="#c02020" stroke="#000"/><rect x="28" y="33" width="14" height="4" fill="#fff"/>`),
+    key: s(`<circle cx="15" cy="24" r="9" fill="#e8c45a" stroke="#000"/><rect x="22" y="22" width="22" height="5" fill="#e8c45a" stroke="#000"/><rect x="36" y="27" width="4" height="7" fill="#e8c45a" stroke="#000"/>`),
+    logoff: s(`<rect x="6" y="6" width="22" height="36" fill="#9aa0b8" stroke="#000"/><path d="M22 24 H44 M36 16 l8 8 -8 8" stroke="#c02020" stroke-width="4" fill="none"/>`),
+    hmc: s(`<rect x="4" y="6" width="40" height="28" fill="#3c3c46" stroke="#000"/><rect x="7" y="9" width="34" height="22" fill="#2a3f8f"/><rect x="10" y="13" width="6" height="14" fill="#c6c6c6"/><rect x="18" y="13" width="6" height="14" fill="#c6c6c6"/><rect x="26" y="13" width="6" height="14" fill="#c6c6c6"/><rect x="16" y="34" width="16" height="4" fill="#9a9a9a"/><rect x="8" y="38" width="32" height="5" fill="#c6c6c6" stroke="#000"/>`),
+  };
+})();
+
+// Icon packs: web/icons/custom/manifest.json maps icon names (the keys of ICONS
+// above, e.g. "cpc", "image", "hwmsg") to image files in the same folder, e.g.
+//   { "cpc": "cpc.png", "hwmsg": "hardware-messages.png" }
+// Any icon named there replaces the built-in drawing.
+const loadIconPack = fetch("/static/icons/custom/manifest.json")
+  .then((r) => (r.ok ? r.json() : {}))
+  .then((map) => {
+    for (const [name, file] of Object.entries(map || {})) {
+      if (!(name in ICONS) || !/^[\w.-]+$/.test(file)) continue;
+      ICONS[name] = `<img class="custom-icon" alt="" src="/static/icons/custom/${encodeURIComponent(file)}">`;
+    }
+  })
+  .catch(() => {});

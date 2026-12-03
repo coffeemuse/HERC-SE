@@ -1,0 +1,348 @@
+"""Support Element: runs on the Linux server that hosts Hercules.
+
+It owns one CPC.  Each image (LPAR) of the CPC is a Hercules process started
+from the image's activation profile.  The SE serves its own console and an
+API that a Hardware Management Console reaches with the SE's API token.
+"""
+
+import argparse
+import asyncio
+import os
+import re
+import secrets
+import time
+
+from aiohttp import web
+
+from . import common
+from .common import ACTION_ROLE, Console, ConfigFile
+from .hercules import HerculesImage, build_config
+
+NAME_RE = re.compile(r"^[A-Z0-9][A-Z0-9_]{0,7}$")
+CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
+
+DEFAULT_PROFILE = {
+    "description": "",
+    "archmode": "z/Arch",
+    "mainsize": 1024,
+    "numcpu": 1,
+    "maxcpu": 0,
+    "cpumodel": "3906",
+    "lparnum": "01",
+    "ostailor": "LINUX",
+    "devices": [],
+    "statements": [],
+    "load": {"address": "", "loadparm": "", "parm": "", "clear": True},
+    "auto_load": False,
+}
+
+
+def clean(value, field, maxlen=200):
+    value = str(value or "")
+    if CONTROL_CHARS.search(value) or len(value) > maxlen:
+        raise ValueError(f"{field} contains characters that are not allowed or is too long")
+    return value.strip()
+
+
+class SupportElement:
+    def __init__(self, config_path: str, data_dir: str, background: str = "auto"):
+        self.config = ConfigFile(config_path, {})
+        self.data_dir = data_dir
+        self.console = Console(self.config, "se", background)
+        self.images: dict[str, HerculesImage] = {}
+        for name in self.config.data.get("images", {}):
+            self._make_image(name)
+
+    @property
+    def cpc(self) -> dict:
+        return self.config.data.get("cpc", {})
+
+    def _make_image(self, name: str) -> HerculesImage:
+        img = HerculesImage(name, os.path.join(self.data_dir, "images", name), self._emit)
+        self.images[name] = img
+        return img
+
+    async def _emit(self, event: dict):
+        event["cpc"] = self.cpc.get("name", "")
+        await self.console.hub.publish(event)
+
+    def cpc_status(self) -> str:
+        statuses = [i.status_text() for i in self.images.values()]
+        if any(s in ("Disabled wait", "Check stopped") for s in statuses):
+            return "Exceptions"
+        if any(s == "Operating" for s in statuses):
+            return "Operating"
+        return "Not operating"
+
+    def cpc_info(self) -> dict:
+        images = []
+        for name, img in sorted(self.images.items()):
+            prof = self.config.data["images"].get(name, {})
+            s = img.summary()
+            s["description"] = prof.get("description", "")
+            s["numcpu"] = prof.get("numcpu", 1)
+            s["mainsize"] = prof.get("mainsize", 0)
+            s["archmode"] = prof.get("archmode", "z/Arch")
+            s["unread_hw"] = 0
+            images.append(s)
+        return {
+            "id": self.cpc.get("name", ""),
+            "name": self.cpc.get("name", ""),
+            "type": self.cpc.get("type", ""),
+            "model": self.cpc.get("model", ""),
+            "serial": self.cpc.get("serial", ""),
+            "status": self.cpc_status(),
+            "se": {"name": self.config.data.get("console_name", ""), "reachable": True},
+            "images": images,
+        }
+
+    def image(self, request) -> HerculesImage:
+        if request.match_info["cpc"] != self.cpc.get("name"):
+            raise web.HTTPNotFound(text='{"error":"No such CPC on this Support Element"}',
+                                   content_type="application/json")
+        name = request.match_info["image"]
+        if name not in self.images:
+            raise web.HTTPNotFound(text='{"error":"No such image"}', content_type="application/json")
+        return self.images[name]
+
+    # ---------------------------------------------------------------- routes
+
+    def build_app(self) -> web.Application:
+        app = web.Application(middlewares=[common.error_middleware])
+        self.console.add_routes(app)
+        r = app.router
+        r.add_post("/api/setup", self.setup)
+        r.add_get("/api/cpcs", self.list_cpcs)
+        r.add_get("/api/cpcs/{cpc}/images/{image}/messages", self.messages)
+        r.add_post("/api/cpcs/{cpc}/images/{image}/actions/{action}", self.action)
+        r.add_get("/api/cpcs/{cpc}/images/{image}/profile", self.get_profile)
+        r.add_put("/api/cpcs/{cpc}/images/{image}/profile", self.put_profile)
+        r.add_delete("/api/cpcs/{cpc}/images/{image}/profile", self.delete_profile)
+        r.add_get("/api/se/token", self.get_token)
+        r.add_post("/api/se/token", self.new_token)
+        app.on_shutdown.append(self.shutdown)
+        return app
+
+    async def setup(self, request):
+        if self.console.configured:
+            return web.json_response({"error": "This Support Element is already set up"}, status=409)
+        body = await request.json()
+        common.check_setup_key(body)
+        cpc = body.get("cpc", {})
+        name = clean(cpc.get("name", ""), "CPC name", 8).upper()
+        if not NAME_RE.match(name):
+            return web.json_response({"error": "CPC name must be 1-8 letters or digits"}, status=400)
+        serial = clean(cpc.get("serial", ""), "Serial", 6).upper() or secrets.token_hex(3).upper()
+        if not re.match(r"^[0-9A-F]{6}$", serial):
+            return web.json_response({"error": "Serial number must be 6 hexadecimal digits"}, status=400)
+        common.first_admin(self.config, body.get("admin_user"), body.get("admin_password"))
+        self.config.data.update({
+            "console_name": clean(body.get("console_name", "") or name + "SE", "Console name", 16).upper(),
+            "api_token": secrets.token_urlsafe(32),
+            "cpc": {"name": name, "type": clean(cpc.get("type", "3906"), "Type", 8),
+                    "model": clean(cpc.get("model", "M01"), "Model", 8), "serial": serial},
+            "images": {},
+        })
+        self.config.save()
+        self.console.log_event("SETUP", f"Support Element set up for CPC {name}")
+        return web.json_response({"ok": True, "api_token": self.config.data["api_token"]})
+
+    async def list_cpcs(self, request):
+        self.console.require(request)
+        return web.json_response([self.cpc_info()] if self.cpc else [])
+
+    async def messages(self, request):
+        self.console.require(request)
+        img = self.image(request)
+        kind = request.query.get("kind", "hw")
+        after = int(request.query.get("after", "0"))
+        src = img.hw_messages if kind == "hw" else img.os_messages
+        return web.json_response([m for m in src if m["seq"] > after][-1000:])
+
+    async def action(self, request):
+        action = request.match_info["action"]
+        needed = ACTION_ROLE.get(action)
+        if not needed:
+            return web.json_response({"error": f"Unknown task {action}"}, status=404)
+        user, _ = self.console.require(request, needed)
+        img = self.image(request)
+        body = await request.json() if request.can_read_body else {}
+        profile = self.config.data["images"][img.name]
+        result = {"ok": True}
+
+        if action == "activate":
+            prof = dict(profile)
+            prof["cpuserial"] = self.cpc.get("serial", "000001")
+            prof["cpumodel"] = profile.get("cpumodel") or self.cpc.get("type", "3906")
+            prof["lparname"] = img.name
+            await img.activate(prof)
+            ld = profile.get("load", {})
+            if profile.get("auto_load") and ld.get("address"):
+                await asyncio.sleep(1.5)
+                await img.command(self._load_cmd(ld))
+        elif action == "deactivate":
+            await img.deactivate()
+        elif action == "load":
+            ld = {
+                "address": clean(body.get("address", ""), "Load address"),
+                "loadparm": clean(body.get("loadparm", ""), "Load parameter", 8),
+                "parm": clean(body.get("parm", ""), "Operating system parameter", 64),
+                "clear": bool(body.get("clear", True)),
+            }
+            if not ld["address"]:
+                return web.json_response({"error": "A load address is needed"}, status=400)
+            if body.get("save"):
+                profile["load"] = ld
+                self.config.save()
+            await img.command(self._load_cmd(ld))
+        elif action in ("start_all", "stop_all", "reset_normal", "reset_clear",
+                        "psw_restart", "interrupt", "store_status"):
+            cmd = {"start_all": "startall", "stop_all": "stopall", "reset_normal": "sysreset",
+                   "reset_clear": "sysclear", "psw_restart": "restart", "interrupt": "ext",
+                   "store_status": "store"}[action]
+            await img.command(cmd)
+        elif action == "os_command":
+            text = clean(body.get("text", ""), "Command", 200)
+            await img.os_command(text, bool(body.get("priority")))
+        elif action == "hercules_command":
+            cmd = clean(body.get("command", ""), "Command", 200)
+            if not cmd:
+                return web.json_response({"error": "No command"}, status=400)
+            if cmd.split()[0].lower() in ("quit", "exit", "sh", "exec", "script", "rexx", "ldmod", "rmmod", "cd"):
+                return web.json_response({"error": f"'{cmd.split()[0]}' is not allowed from the console; use Deactivate"}, status=403)
+            await img.command(cmd)
+        elif action == "display":
+            what = body.get("what", "psw")
+            cpu = clean(body.get("cpu", ""), "CPU", 4)
+            if cpu:
+                if not re.match(r"^[0-9A-Fa-f]{1,2}$", cpu):
+                    return web.json_response({"error": "CPU must be a hexadecimal CPU address"}, status=400)
+                await img.query(f"cpu {cpu}", quiet=0.2, limit=1)
+            if what in ("psw", "gpr", "cr", "ar", "fpr"):
+                lines = await img.query(what)
+            elif what == "storage":
+                addr = clean(body.get("address", "0"), "Address", 16)
+                length = int(body.get("length", 256))
+                if not re.match(r"^[0-9A-Fa-f]{1,16}$", addr) or not 1 <= length <= 4096:
+                    return web.json_response({"error": "Address must be hexadecimal; length 1-4096"}, status=400)
+                end = int(addr, 16) + length - 1
+                kind = "v" if body.get("virtual") else "r"
+                lines = await img.query(f"{kind} {addr}-{end:X}")
+            else:
+                return web.json_response({"error": "Unknown display"}, status=400)
+            result["lines"] = lines
+            return web.json_response(result)
+
+        self.console.log_event(user, f"{action.replace('_', ' ').title()} {self.cpc['name']}.{img.name}")
+        return web.json_response(result)
+
+    @staticmethod
+    def _load_cmd(ld: dict) -> str:
+        cmd = ("iplc " if ld.get("clear") else "ipl ") + ld["address"]
+        if ld.get("loadparm"):
+            cmd += " loadparm " + ld["loadparm"].upper()
+        if ld.get("parm"):
+            cmd += " parm " + ld["parm"]
+        return cmd
+
+    async def get_profile(self, request):
+        self.console.require(request)
+        name = request.match_info["image"]
+        prof = self.config.data.get("images", {}).get(name)
+        if prof is None:
+            raise web.HTTPNotFound(text='{"error":"No such profile"}', content_type="application/json")
+        out = dict(prof, name=name)
+        out["generated_config"] = build_config(dict(prof, cpuserial=self.cpc.get("serial"), lparname=name))
+        return web.json_response(out)
+
+    async def put_profile(self, request):
+        user, _ = self.console.require(request, "sysprog")
+        if request.match_info["cpc"] != self.cpc.get("name"):
+            raise web.HTTPNotFound()
+        name = request.match_info["image"].upper()
+        if not NAME_RE.match(name):
+            return web.json_response({"error": "Image name must be 1-8 letters or digits"}, status=400)
+        body = await request.json()
+        prof = dict(DEFAULT_PROFILE)
+        prof.update(self.config.data["images"].get(name, {}))
+        prof["description"] = clean(body.get("description", prof["description"]), "Description", 64)
+        if body.get("archmode", prof["archmode"]) not in ("z/Arch", "ESA/390", "S/370"):
+            return web.json_response({"error": "Architecture mode must be z/Arch, ESA/390 or S/370"}, status=400)
+        prof["archmode"] = body.get("archmode", prof["archmode"])
+        prof["mainsize"] = int(body.get("mainsize", prof["mainsize"]))
+        prof["numcpu"] = int(body.get("numcpu", prof["numcpu"]))
+        if not (16 <= prof["mainsize"] <= 65536 and 1 <= prof["numcpu"] <= 64):
+            return web.json_response({"error": "Storage must be 16-65536 MB and CPs 1-64"}, status=400)
+        prof["cpumodel"] = clean(body.get("cpumodel", prof["cpumodel"]), "CPU model", 4)
+        prof["lparnum"] = clean(body.get("lparnum", prof["lparnum"]), "Partition number", 2)
+        prof["ostailor"] = clean(body.get("ostailor", prof["ostailor"]), "OS tailor", 8)
+        for key in ("devices", "statements"):
+            if key in body:
+                lines = [clean(l, "Statement") for l in body[key] if str(l).strip()]
+                bad = [l for l in lines if l.split()[0].lower() in ("sh", "exec", "script", "rexx", "ldmod", "httproot", "http", "include")]
+                if bad:
+                    return web.json_response({"error": f"Statement not allowed in a profile: {bad[0]}"}, status=400)
+                prof[key] = lines
+        if "load" in body:
+            ld = body["load"]
+            prof["load"] = {"address": clean(ld.get("address", ""), "Load address"),
+                            "loadparm": clean(ld.get("loadparm", ""), "Load parameter", 8),
+                            "parm": clean(ld.get("parm", ""), "Parameter", 64),
+                            "clear": bool(ld.get("clear", True))}
+        prof["auto_load"] = bool(body.get("auto_load", prof["auto_load"]))
+        new = name not in self.config.data["images"]
+        self.config.data["images"][name] = prof
+        self.config.save()
+        if name not in self.images:
+            self._make_image(name)
+        self.console.log_event(user, f"{'Created' if new else 'Changed'} image profile {name}")
+        await self._emit({"type": "inventory"})
+        return web.json_response({"ok": True})
+
+    async def delete_profile(self, request):
+        user, _ = self.console.require(request, "sysprog")
+        img = self.image(request)
+        if img.running:
+            return web.json_response({"error": "Deactivate the image before deleting its profile"}, status=409)
+        del self.config.data["images"][img.name]
+        del self.images[img.name]
+        self.config.save()
+        self.console.log_event(user, f"Deleted image profile {img.name}")
+        await self._emit({"type": "inventory"})
+        return web.json_response({"ok": True})
+
+    async def get_token(self, request):
+        self.console.require(request, "admin")
+        return web.json_response({"api_token": self.config.data.get("api_token")})
+
+    async def new_token(self, request):
+        user, _ = self.console.require(request, "admin")
+        self.config.data["api_token"] = secrets.token_urlsafe(32)
+        self.config.save()
+        self.console.log_event(user, "Generated a new SE API token")
+        return web.json_response({"api_token": self.config.data["api_token"]})
+
+    async def shutdown(self, app):
+        for img in self.images.values():
+            if img.running:
+                try:
+                    await img.deactivate()
+                except Exception:
+                    pass
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Support Element for a Hercules CPC")
+    ap.add_argument("--config", default=os.path.expanduser("~/.hmcse/se_config.json"))
+    ap.add_argument("--data", default=os.path.expanduser("~/.hmcse/se_data"))
+    ap.add_argument("--host", default="0.0.0.0")
+    ap.add_argument("--port", type=int, default=9950)
+    common.add_background_arg(ap)
+    args = ap.parse_args()
+    se = SupportElement(args.config, args.data, args.background)
+    common.announce_setup(se.console)
+    common.run(se.build_app(), args.host, args.port)
+
+
+if __name__ == "__main__":
+    main()

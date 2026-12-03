@@ -1,0 +1,343 @@
+"""Control of one Hercules process, which plays the part of one CPC image (LPAR).
+
+Hercules is started with the EXTERNALGUI argument, which loads its dyngui
+module.  In that mode:
+  * commands are read from stdin,
+  * log messages (HHCnnnnx hardware messages and SCLP console output from the
+    guest operating system) are written to stdout,
+  * machine status lines (STATUS=, SYS=, MIPS=, SIOS=, CPUPCTnn=) go to stderr.
+"""
+
+import asyncio
+import os
+import re
+import time
+from collections import deque
+
+HERCULES_BIN = os.environ.get("HERCULES_BIN", "/opt/hercules/bin/hercules")
+
+# Responses to the commands we send ourselves for polling are kept out of the
+# hardware message log.
+_QPROC_LINE = re.compile(r"^HHC17009I PROC (\w\w)(\w\w) (.) +(\d+)%")
+_QPROC_HDR = re.compile(r"^HHC17007I NumCPU = (\d+)")
+_MSGID = re.compile(r"^(HHC\d{5}[A-Z])\s?(.*)$")
+_DISABLED_WAIT = re.compile(r"HHC00809I Processor (\w+): disabled wait state (\S+ \S+)")
+
+
+def build_config(profile: dict) -> str:
+    """Turn an image activation profile into a Hercules configuration file."""
+    lines = [
+        "# Generated from the image activation profile; edit the profile, not this file.",
+        f"ARCHMODE  {profile.get('archmode', 'z/Arch')}",
+        f"MAINSIZE  {int(profile.get('mainsize', 1024))}",
+        f"NUMCPU    {int(profile.get('numcpu', 1))}",
+        f"MAXCPU    {max(int(profile.get('maxcpu', 0) or 0), int(profile.get('numcpu', 1)))}",
+        f"CPUMODEL  {profile.get('cpumodel', '3906')}",
+        f"CPUSERIAL {profile.get('cpuserial', '000001')}",
+        f"LPARNAME  {profile.get('lparname', profile.get('name', 'IMAGE1'))[:8]}",
+        f"LPARNUM   {profile.get('lparnum', '01')}",
+        "PANOPT    RATE=500",
+        "OSTAILOR  " + profile.get("ostailor", "LINUX"),
+    ]
+    for extra in profile.get("statements", []):
+        if extra.strip():
+            lines.append(extra)
+    lines.append("")
+    lines.append("# I/O configuration")
+    for dev in profile.get("devices", []):
+        if dev.strip():
+            lines.append(dev)
+    return "\n".join(lines) + "\n"
+
+
+class HerculesImage:
+    """One image: a Hercules process plus its live state."""
+
+    def __init__(self, name: str, workdir: str, emit):
+        self.name = name
+        self.workdir = workdir
+        self.emit = emit  # async callable(event_dict)
+        self.proc = None
+        self.state = "not_activated"
+        self.cpus = {}            # "CP00" -> {"state": "operating"|"stopped"|"stopping", "util": int}
+        self.psw = ""
+        self.target_cpu = ""
+        self.wait = False
+        self.checkstop = False
+        self.loading = False
+        self.disabled_wait = None
+        self.mips = 0.0
+        self.sios = 0
+        self.hw_messages = deque(maxlen=2000)
+        self.os_messages = deque(maxlen=5000)
+        self._seq = 0
+        self._tasks = []
+        self._last_status_emit = 0.0
+        self._os_partial = ""
+        self.activated_at = None
+        self._capture = None
+        self._capture_last = 0.0
+        self._capture_lock = asyncio.Lock()
+
+    # ------------------------------------------------------------------ state
+
+    def summary(self) -> dict:
+        return {
+            "name": self.name,
+            "state": self.state,
+            "status": self.status_text(),
+            "cpus": self.cpus,
+            "psw": self.psw,
+            "target_cpu": self.target_cpu,
+            "mips": self.mips,
+            "sios": self.sios,
+            "disabled_wait": self.disabled_wait,
+            "activated_at": self.activated_at,
+        }
+
+    def status_text(self) -> str:
+        if self.state == "not_activated":
+            return "Not activated"
+        if self.state == "activating":
+            return "Activating"
+        if self.state == "deactivating":
+            return "Deactivating"
+        if self.checkstop:
+            return "Check stopped"
+        if self.disabled_wait:
+            return "Disabled wait"
+        if self.loading:
+            return "Loading"
+        states = [c["state"] for c in self.cpus.values()]
+        if states and all(s == "stopped" for s in states):
+            return "Not operating"
+        if states and any(s == "stopped" for s in states):
+            return "Stopped CPs"
+        return "Operating"
+
+    @property
+    def running(self) -> bool:
+        return self.proc is not None and self.proc.returncode is None
+
+    # ------------------------------------------------------------- lifecycle
+
+    async def activate(self, profile: dict):
+        if self.running:
+            raise RuntimeError(f"Image {self.name} is already activated")
+        os.makedirs(self.workdir, exist_ok=True)
+        cfg_path = os.path.join(self.workdir, "hercules.cnf")
+        with open(cfg_path, "w") as f:
+            f.write(build_config(profile))
+        self.state = "activating"
+        self.cpus = {}
+        self.disabled_wait = None
+        self.checkstop = False
+        await self._hw("SE0001I", f"Activation of image {self.name} started")
+        self.proc = await asyncio.create_subprocess_exec(
+            HERCULES_BIN, "-f", cfg_path, "EXTERNALGUI",
+            cwd=self.workdir,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            start_new_session=True,
+        )
+        self.activated_at = time.time()
+        self._tasks = [
+            asyncio.create_task(self._read_log()),
+            asyncio.create_task(self._read_status()),
+            asyncio.create_task(self._poll()),
+            asyncio.create_task(self._watch_exit()),
+        ]
+        await self.send("]CPUPCTALL=1")
+        self.state = "active"
+        await self._hw("SE0002I", f"Image {self.name} activated")
+        await self._emit_status(force=True)
+
+    async def deactivate(self):
+        if not self.running:
+            self.state = "not_activated"
+            return
+        self.state = "deactivating"
+        await self._emit_status(force=True)
+        await self.send("quit")
+        try:
+            await asyncio.wait_for(self.proc.wait(), timeout=20)
+        except asyncio.TimeoutError:
+            self.proc.kill()
+            await self.proc.wait()
+
+    async def send(self, command: str):
+        if not self.running:
+            raise RuntimeError(f"Image {self.name} is not activated")
+        self.proc.stdin.write((command + "\n").encode())
+        await self.proc.stdin.drain()
+
+    async def command(self, command: str):
+        """A Hercules panel command entered by an operator."""
+        await self._hw("SE0010I", f"Command: {command}")
+        await self.send(command)
+
+    async def query(self, command: str, quiet: float = 0.4, limit: float = 4.0) -> list[str]:
+        """Run a display command and return its response lines instead of
+        logging them as hardware messages."""
+        async with self._capture_lock:
+            self._capture = []
+            self._capture_last = time.monotonic()
+            start = self._capture_last
+            try:
+                await self.send(command)
+                while True:
+                    await asyncio.sleep(0.1)
+                    now = time.monotonic()
+                    if now - start > limit or (len(self._capture) > 1 and now - self._capture_last > quiet):
+                        break
+                return [l for l in self._capture if not l.startswith("HHC01603I")]
+            finally:
+                self._capture = None
+
+    async def os_command(self, text: str, priority: bool = False):
+        """Send text to the operating system through the SCLP console."""
+        await self.send(("!" if priority else ".") + text)
+        await self._os(("Priority message: " if priority else "> ") + text, echo=True)
+
+    # --------------------------------------------------------- stream readers
+
+    async def _read_log(self):
+        stream = self.proc.stdout
+        while True:
+            raw = await stream.readline()
+            if not raw:
+                break
+            line = raw.decode("latin-1").rstrip("\r\n")
+            if line.startswith("HHC"):
+                await self._handle_hhc(line)
+            else:
+                await self._os(line)
+
+    async def _handle_hhc(self, line: str):
+        m = _QPROC_HDR.match(line)
+        if m:
+            self._qproc_seen = set()
+            return
+        if line.startswith("HHC17008I"):
+            return
+        m = _QPROC_LINE.match(line)
+        if m:
+            cpu = m.group(1) + m.group(2)
+            mark = m.group(3)
+            state = {"-": "operating", ":": "stopping", "*": "stopped"}.get(mark, "unknown")
+            self.cpus[cpu] = {"state": state, "util": int(m.group(4))}
+            getattr(self, "_qproc_seen", set()).add(cpu)
+            return
+        if line.startswith("HHC17010I"):
+            # end of qproc block: forget CPUs that were configured off
+            seen = getattr(self, "_qproc_seen", None)
+            if seen:
+                for cpu in list(self.cpus):
+                    if cpu not in seen:
+                        del self.cpus[cpu]
+            await self._emit_status(force=True)
+            return
+        if line.startswith("HHC01603I") and line[10:].strip() == "qproc":
+            return
+        if self._capture is not None:
+            self._capture.append(line)
+            self._capture_last = time.monotonic()
+            return
+        m = _DISABLED_WAIT.search(line)
+        if m:
+            self.disabled_wait = m.group(2)
+        if "HHC00811I" in line or "HHC01603I ipl" in line.lower():
+            self.disabled_wait = None
+        if "HHC00817I" in line or "check-stop" in line.lower() or "checkstop" in line.lower():
+            self.checkstop = True
+        mm = _MSGID.match(line)
+        msgid, text = (mm.group(1), mm.group(2)) if mm else ("", line)
+        await self._hw(msgid, text)
+
+    async def _read_status(self):
+        stream = self.proc.stderr
+        while True:
+            raw = await stream.readline()
+            if not raw:
+                break
+            line = raw.decode("latin-1").strip()
+            if line.startswith("STATUS="):
+                parts = line[7:].split()
+                if len(parts) >= 6 and parts[1].startswith("PSW="):
+                    self.target_cpu = parts[0]
+                    self.psw = parts[1][4:] + " " + parts[2] + " " + parts[3]
+                    flags = parts[4]
+                    self.wait = flags[2] == "W"
+                    self.loading = flags[3] == "L"
+                    if flags[4] == "C":
+                        self.checkstop = True
+                    if not self.wait:
+                        self.disabled_wait = None
+            elif line.startswith("MIPS="):
+                try:
+                    self.mips = float(line[5:])
+                except ValueError:
+                    pass
+            elif line.startswith("SIOS="):
+                try:
+                    self.sios = int(line[5:])
+                except ValueError:
+                    pass
+            elif line.startswith("CPUPCT") and line[6:8].isdigit():
+                cpu = "CP" + line[6:8]
+                try:
+                    pct = int(line.split("=", 1)[1])
+                except ValueError:
+                    continue
+                if cpu in self.cpus:
+                    self.cpus[cpu]["util"] = pct
+            await self._emit_status()
+
+    async def _poll(self):
+        await asyncio.sleep(1.0)
+        while self.running:
+            try:
+                await self.send("qproc")
+            except Exception:
+                break
+            await asyncio.sleep(2.0)
+
+    async def _watch_exit(self):
+        rc = await self.proc.wait()
+        await asyncio.sleep(0.2)  # let the readers drain
+        for t in self._tasks:
+            if t is not asyncio.current_task():
+                t.cancel()
+        self.state = "not_activated"
+        self.cpus = {}
+        self.psw = ""
+        self.mips = 0.0
+        self.sios = 0
+        self.activated_at = None
+        await self._hw("SE0003I", f"Image {self.name} deactivated (Hercules ended, rc={rc})")
+        await self._emit_status(force=True)
+
+    # ---------------------------------------------------------------- events
+
+    def _next(self):
+        self._seq += 1
+        return self._seq
+
+    async def _hw(self, msgid: str, text: str):
+        msg = {"seq": self._next(), "time": time.time(), "id": msgid, "text": text,
+               "severity": (msgid[-1] if msgid else "I")}
+        self.hw_messages.append(msg)
+        await self.emit({"type": "hwmsg", "image": self.name, "msg": msg})
+
+    async def _os(self, text: str, echo: bool = False):
+        msg = {"seq": self._next(), "time": time.time(), "text": text, "echo": echo}
+        self.os_messages.append(msg)
+        await self.emit({"type": "osmsg", "image": self.name, "msg": msg})
+
+    async def _emit_status(self, force: bool = False):
+        now = time.monotonic()
+        if not force and now - self._last_status_emit < 1.0:
+            return
+        self._last_status_emit = now
+        await self.emit({"type": "status", "image": self.name, "summary": self.summary()})

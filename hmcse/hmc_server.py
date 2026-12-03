@@ -1,0 +1,273 @@
+"""Hardware Management Console: manages several CPCs through their Support
+Elements.  Each SE is defined once ("Add Object Definition") with its address
+and API token; the HMC then forwards tasks to it and relays its events."""
+
+import argparse
+import asyncio
+import json
+import os
+import re
+import time
+import uuid
+
+import aiohttp
+from aiohttp import web
+
+from . import common
+from .common import ACTION_ROLE, Console, ConfigFile
+
+
+class SELink:
+    """Connection from the HMC to one Support Element."""
+
+    def __init__(self, hmc: "HMC", definition: dict):
+        self.hmc = hmc
+        self.d = definition
+        self.reachable = False
+        self.last_error = ""
+        self.cpcs: list[dict] = []
+        self.task = None
+
+    @property
+    def base(self) -> str:
+        return self.d["url"].rstrip("/")
+
+    def headers(self, user: str = "") -> dict:
+        h = {"Authorization": f"Bearer {self.d['token']}"}
+        if user:
+            h["X-HMC-User"] = f"{self.hmc.config.data.get('console_name', 'HMC')}/{user}"
+        return h
+
+    async def request(self, method: str, path: str, user: str = "", **kw):
+        async with self.hmc.http.request(method, self.base + path, headers=self.headers(user),
+                                         timeout=aiohttp.ClientTimeout(total=30), **kw) as resp:
+            try:
+                data = await resp.json(content_type=None)
+            except Exception:
+                data = {"error": (await resp.text())[:300]}
+            return resp.status, data
+
+    async def refresh(self):
+        try:
+            status, data = await self.request("GET", "/api/cpcs")
+            if status != 200:
+                raise RuntimeError(data.get("error", f"HTTP {status}") if isinstance(data, dict) else f"HTTP {status}")
+            self.cpcs = data
+            self.reachable = True
+            self.last_error = ""
+        except Exception as e:
+            self.reachable = False
+            self.last_error = str(e) or type(e).__name__
+
+    async def run(self):
+        """Keep an event stream open to the SE, reconnecting when it drops."""
+        delay = 2
+        while True:
+            try:
+                ws_url = re.sub(r"^http", "ws", self.base) + "/api/events"
+                async with self.hmc.http.ws_connect(ws_url, headers=self.headers(), heartbeat=30) as ws:
+                    await self.refresh()
+                    await self.hmc.publish_inventory()
+                    delay = 2
+                    async for msg in ws:
+                        if msg.type != aiohttp.WSMsgType.TEXT:
+                            continue
+                        event = json.loads(msg.data)
+                        event["se"] = self.d["id"]
+                        if event.get("type") in ("status", "inventory"):
+                            self._apply(event)
+                        if event.get("type") == "inventory":
+                            await self.refresh()
+                        await self.hmc.console.hub.publish(event)
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                self.last_error = str(e) or type(e).__name__
+            was = self.reachable
+            self.reachable = False
+            if was:
+                await self.hmc.publish_inventory()
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, 30)
+
+    def _apply(self, event: dict):
+        if event.get("type") != "status":
+            return
+        for cpc in self.cpcs:
+            if cpc["name"] == event.get("cpc"):
+                for i, img in enumerate(cpc["images"]):
+                    if img["name"] == event["image"]:
+                        keep = {k: img.get(k) for k in ("description", "numcpu", "mainsize", "archmode")}
+                        cpc["images"][i] = dict(event["summary"], **keep)
+
+
+class HMC:
+    def __init__(self, config_path: str, background: str = "auto"):
+        self.config = ConfigFile(config_path, {})
+        self.config.data.setdefault("se_definitions", [])
+        self.console = Console(self.config, "hmc", background)
+        self.links: dict[str, SELink] = {}
+        self.http: aiohttp.ClientSession | None = None
+
+    def cpc_list(self) -> list[dict]:
+        out = []
+        for link in self.links.values():
+            if link.reachable and link.cpcs:
+                for cpc in link.cpcs:
+                    c = dict(cpc)
+                    c["id"] = f"{link.d['id']}:{cpc['name']}"
+                    c["se"] = {"id": link.d["id"], "name": link.d["name"], "url": link.d["url"], "reachable": True}
+                    out.append(c)
+            else:
+                out.append({
+                    "id": f"{link.d['id']}:{link.d.get('cpc_name') or link.d['name']}",
+                    "name": link.d.get("cpc_name") or link.d["name"],
+                    "type": "", "model": "", "serial": "",
+                    "status": "No communication",
+                    "se": {"id": link.d["id"], "name": link.d["name"], "url": link.d["url"],
+                           "reachable": False, "error": link.last_error},
+                    "images": [],
+                })
+        return sorted(out, key=lambda c: c["name"])
+
+    async def publish_inventory(self):
+        await self.console.hub.publish({"type": "inventory"})
+
+    def link_for(self, cpc_id: str) -> tuple[SELink, str]:
+        se_id, _, name = cpc_id.partition(":")
+        link = self.links.get(se_id)
+        if not link:
+            raise web.HTTPNotFound(text='{"error":"No such CPC"}', content_type="application/json")
+        if not link.reachable:
+            raise web.HTTPServiceUnavailable(text=json.dumps({"error": f"No communication with the Support Element for {name}: {link.last_error}"}),
+                                             content_type="application/json")
+        return link, name
+
+    def start_link(self, d: dict):
+        link = SELink(self, d)
+        self.links[d["id"]] = link
+        link.task = asyncio.create_task(link.run())
+
+    # ---------------------------------------------------------------- routes
+
+    def build_app(self) -> web.Application:
+        app = web.Application(middlewares=[common.error_middleware])
+        self.console.add_routes(app)
+        r = app.router
+        r.add_post("/api/setup", self.setup)
+        r.add_get("/api/cpcs", self.list_cpcs)
+        r.add_route("*", "/api/cpcs/{cpc}/images/{image}/{rest:.*}", self.forward)
+        r.add_get("/api/se-definitions", self.list_defs)
+        r.add_post("/api/se-definitions", self.add_def)
+        r.add_delete("/api/se-definitions/{id}", self.remove_def)
+        app.on_startup.append(self.startup)
+        app.on_cleanup.append(self.cleanup)
+        return app
+
+    async def startup(self, app):
+        self.http = aiohttp.ClientSession()
+        for d in self.config.data["se_definitions"]:
+            self.start_link(d)
+
+    async def cleanup(self, app):
+        for link in self.links.values():
+            link.task.cancel()
+        await self.http.close()
+
+    async def setup(self, request):
+        if self.console.configured:
+            return web.json_response({"error": "This console is already set up"}, status=409)
+        body = await request.json()
+        common.check_setup_key(body)
+        common.first_admin(self.config, body.get("admin_user"), body.get("admin_password"))
+        self.config.data["console_name"] = str(body.get("console_name") or "HMC1").upper()[:16]
+        self.config.save()
+        self.console.log_event("SETUP", "Hardware Management Console set up")
+        return web.json_response({"ok": True})
+
+    async def list_cpcs(self, request):
+        self.console.require(request)
+        return web.json_response(self.cpc_list())
+
+    async def forward(self, request):
+        """Forward an image task to the SE that owns the CPC, after checking
+        the HMC user's own role."""
+        rest = request.match_info["rest"]
+        if rest.startswith("actions/"):
+            needed = ACTION_ROLE.get(rest[8:], "admin")
+        elif rest == "profile" and request.method in ("PUT", "DELETE"):
+            needed = "sysprog"
+        else:
+            needed = "operator"
+        user, _ = self.console.require(request, needed)
+        link, cpc_name = self.link_for(request.match_info["cpc"])
+        path = f"/api/cpcs/{cpc_name}/images/{request.match_info['image']}/{rest}"
+        kw = {"params": dict(request.query)}
+        if request.can_read_body:
+            kw["json"] = await request.json()
+        status, data = await link.request(request.method, path, user=user, **kw)
+        if request.method != "GET" and status < 300:
+            self.console.log_event(user, f"{request.method} {rest} on {cpc_name}.{request.match_info['image']}")
+        return web.json_response(data, status=status)
+
+    async def list_defs(self, request):
+        self.console.require(request, "operator")
+        return web.json_response([
+            {"id": d["id"], "name": d["name"], "url": d["url"], "cpc_name": d.get("cpc_name", ""),
+             "reachable": self.links[d["id"]].reachable if d["id"] in self.links else False,
+             "error": self.links[d["id"]].last_error if d["id"] in self.links else ""}
+            for d in self.config.data["se_definitions"]])
+
+    async def add_def(self, request):
+        user, _ = self.console.require(request, "admin")
+        body = await request.json()
+        url = str(body.get("url", "")).strip().rstrip("/")
+        token = str(body.get("token", "")).strip()
+        if not re.match(r"^https?://[^\s/]+(:\d+)?$", url) or not token:
+            return web.json_response({"error": "Give the SE address as http://host:port and its API token"}, status=400)
+        # Check the definition before saving it.
+        probe = SELink(self, {"id": "probe", "name": "", "url": url, "token": token})
+        await probe.refresh()
+        if not probe.reachable:
+            return web.json_response({"error": f"Could not reach the Support Element at {url}: {probe.last_error}"}, status=400)
+        cpc_name = probe.cpcs[0]["name"] if probe.cpcs else ""
+        for d in self.config.data["se_definitions"]:
+            if d["url"] == url:
+                return web.json_response({"error": "That Support Element is already defined"}, status=409)
+        d = {"id": uuid.uuid4().hex[:8], "name": str(body.get("name") or cpc_name or url)[:16].upper(),
+             "url": url, "token": token, "cpc_name": cpc_name, "added": time.time()}
+        self.config.data["se_definitions"].append(d)
+        self.config.save()
+        self.start_link(d)
+        self.console.log_event(user, f"Added object definition for CPC {cpc_name} ({url})")
+        await asyncio.sleep(0.5)
+        await self.publish_inventory()
+        return web.json_response({"ok": True, "cpc": cpc_name})
+
+    async def remove_def(self, request):
+        user, _ = self.console.require(request, "admin")
+        id_ = request.match_info["id"]
+        defs = self.config.data["se_definitions"]
+        self.config.data["se_definitions"] = [d for d in defs if d["id"] != id_]
+        self.config.save()
+        link = self.links.pop(id_, None)
+        if link:
+            link.task.cancel()
+        self.console.log_event(user, f"Removed object definition {id_}")
+        await self.publish_inventory()
+        return web.json_response({"ok": True})
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Hardware Management Console for Hercules Support Elements")
+    ap.add_argument("--config", default=os.path.expanduser("~/.hmcse/hmc_config.json"))
+    ap.add_argument("--host", default="0.0.0.0")
+    ap.add_argument("--port", type=int, default=9960)
+    args = ap.parse_args()
+    hmc = HMC(args.config, "none")
+    common.announce_setup(hmc.console)
+    common.run(hmc.build_app(), args.host, args.port)
+
+
+if __name__ == "__main__":
+    main()
