@@ -28,6 +28,7 @@ from .media import MediaLibrary, chpid_type, device_class, option, parse_devlist
 from .osa import OsaFacilities
 from .reset import ResetProfiles
 from .schedule import Scheduler
+from .profile_data import ProfileData
 from . import processors as ptypes
 
 NAME_RE = re.compile(r"^[A-Z0-9][A-Z0-9_]{0,7}$")
@@ -112,6 +113,7 @@ class SupportElement:
         self.osa = OsaFacilities(self)
         self.reset = ResetProfiles(self)
         self.schedule = Scheduler(self)
+        self.profile_data = ProfileData(self)
         self._load_watch: dict = {}
 
     @property
@@ -220,6 +222,7 @@ class SupportElement:
         self.osa.routes(r)
         self.reset.routes(r)
         self.schedule.routes(r)
+        self.profile_data.routes(r)
         r.add_get("/api/cpcs/{cpc}/images/{image}/profile", self.get_profile)
         r.add_put("/api/cpcs/{cpc}/images/{image}/profile", self.put_profile)
         r.add_delete("/api/cpcs/{cpc}/images/{image}/profile", self.delete_profile)
@@ -724,33 +727,28 @@ class SupportElement:
         out["generated_config"] = build_config(dict(prof, cpuserial=self.cpc.get("serial"), lparname=name))
         return web.json_response(out)
 
-    async def put_profile(self, request):
-        user, _ = self.console.require(request, "customize_profiles")
-        if request.match_info["cpc"] != self.cpc.get("name"):
-            raise web.HTTPNotFound()
-        name = request.match_info["image"].upper()
-        if not NAME_RE.match(name):
-            return web.json_response({"error": "Image name must be 1-8 letters or digits"}, status=400)
-        if name in self.reset.profiles():
-            return web.json_response({"error": f"{name} is the name of a reset profile. Activation profiles must have unique names."}, status=409)
-        body = await request.json()
+    def build_profile(self, body: dict, base: dict) -> dict:
+        """An image profile from base changed by body, as Customize Activation
+        Profiles saves it; ValueError says what is wrong."""
+        if not isinstance(body, dict):
+            raise ValueError("A profile is a set of values")
         prof = dict(DEFAULT_PROFILE)
-        prof.update(self.config.data["images"].get(name, {}))
+        prof.update(base)
         prof["description"] = clean(body.get("description", prof["description"]), "Description", 64)
         if body.get("archmode", prof["archmode"]) not in ("z/Arch", "ESA/390", "S/370"):
-            return web.json_response({"error": "Architecture mode must be z/Arch, ESA/390 or S/370"}, status=400)
+            raise ValueError("Architecture mode must be z/Arch, ESA/390 or S/370")
         prof["archmode"] = body.get("archmode", prof["archmode"])
         prof["mainsize"] = int(body.get("mainsize", prof["mainsize"]))
         if not 16 <= prof["mainsize"] <= 65536:
-            return web.json_response({"error": "Storage must be 16-65536 MB"}, status=400)
+            raise ValueError("Storage must be 16-65536 MB")
         mode = str(body.get("mode", prof.get("mode") or ptypes.DEFAULT_MODE))
         if "processors" in body:
             try:
                 procs = {t: [int(v) for v in (body["processors"].get(t) or [0, 0])][:2] for t in ptypes.TYPE_NAMES}
             except (TypeError, ValueError, AttributeError):
-                return web.json_response({"error": "Give the initial and reserved number of each processor type"}, status=400)
+                raise ValueError("Give the initial and reserved number of each processor type")
             if any(len(v) != 2 for v in procs.values()):
-                return web.json_response({"error": "Give the initial and reserved number of each processor type"}, status=400)
+                raise ValueError("Give the initial and reserved number of each processor type")
         elif "numcpu" in body or "maxcpu" in body:
             n = int(body.get("numcpu", prof["numcpu"]))
             procs = ptypes.of_profile({"numcpu": n, "maxcpu": int(body.get("maxcpu", 0) or 0)})
@@ -758,7 +756,7 @@ class SupportElement:
             procs = ptypes.of_profile(prof)
         err = ptypes.check(mode, procs, self.cpc.get("type", ""))
         if err:
-            return web.json_response({"error": err}, status=400)
+            raise ValueError(err)
         prof["mode"] = mode
         prof["processors"] = procs
         prof["numcpu"], prof["maxcpu"] = ptypes.totals(procs)
@@ -770,7 +768,7 @@ class SupportElement:
                 lines = [clean(l, "Statement") for l in body[key] if str(l).strip()]
                 bad = [l for l in lines if l.split()[0].lower() in ("sh", "exec", "script", "rexx", "ldmod", "httproot", "http", "include")]
                 if bad:
-                    return web.json_response({"error": f"Statement not allowed in a profile: {bad[0]}"}, status=400)
+                    raise ValueError(f"Statement not allowed in a profile: {bad[0]}")
                 prof[key] = lines
         if "load" in body:
             prof["load"] = load_values(body["load"])
@@ -781,7 +779,7 @@ class SupportElement:
             for c in chans:
                 c = str(c).strip().upper()
                 if not re.match(r"^[0-9A-F]{1,2}$", c):
-                    return web.json_response({"error": "OSA-ICC 3215 channels are channel path IDs (two hexadecimal digits)"}, status=400)
+                    raise ValueError("OSA-ICC 3215 channels are channel path IDs (two hexadecimal digits)")
                 if c.zfill(2) not in out:
                     out.append(c.zfill(2))
             prof["osc3215"] = out
@@ -789,8 +787,24 @@ class SupportElement:
             if key in body:
                 v = clean(body[key], "Console device", 4).upper()
                 if v and not re.match(r"^[0-9A-F]{1,4}$", v):
-                    return web.json_response({"error": "A console device must be a hexadecimal device number"}, status=400)
+                    raise ValueError("A console device must be a hexadecimal device number")
                 prof[key] = v.zfill(4) if v else ""
+        return prof
+
+    async def put_profile(self, request):
+        user, _ = self.console.require(request, "customize_profiles")
+        if request.match_info["cpc"] != self.cpc.get("name"):
+            raise web.HTTPNotFound()
+        name = request.match_info["image"].upper()
+        if not NAME_RE.match(name):
+            return web.json_response({"error": "Image name must be 1-8 letters or digits"}, status=400)
+        if name in self.reset.profiles():
+            return web.json_response({"error": f"{name} is the name of a reset profile. Activation profiles must have unique names."}, status=409)
+        body = await request.json()
+        try:
+            prof = self.build_profile(body, self.config.data["images"].get(name, {}))
+        except ValueError as e:
+            return web.json_response({"error": str(e)}, status=400)
         new = name not in self.config.data["images"]
         self.config.data["images"][name] = prof
         self.config.save()

@@ -57,6 +57,7 @@ TASK_ROLES = {
     "power_on_reset": _SYS,                 # Power-on reset (CPC Recovery)
     "auto_activation": _SYS,                # Automatic Activation (CPC Operational Customization)
     "scheduled_operations": _SYS,           # Customize Scheduled Operations
+    "profile_data": _SYS,                   # Export/Import Profile Data
     "profiles": _OPS,                       # View Activation Profiles
     "customize_profiles": {_S},             # Customize/Delete Activation Profiles
     "grouping": {_S, _AC},

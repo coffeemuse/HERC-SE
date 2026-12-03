@@ -875,7 +875,7 @@ const TASK_LISTS = {
   se: {
     daily: { name: "Daily", tasks: [...MSG, "activate", "reset_normal", "deactivate", "start_all", "stop_all", "details"] },
     recovery: { name: "CPC Recovery", tasks: [...MSG, "start_all", "stop_all", "reset_normal", "reset_clear", "load", "load_media", "mount", "power_on_reset", "psw_restart", "interrupt"] },
-    custom: { name: "CPC Operational Customization", tasks: [...MSG, "profiles", "new_profile", "lp_add", "auto_activation", "scheduled_operations", "osa_facilities"] },
+    custom: { name: "CPC Operational Customization", tasks: [...MSG, "profiles", "new_profile", "lp_add", "auto_activation", "scheduled_operations", "profile_data", "osa_facilities"] },
     config: { name: "CPC Configuration", tasks: [...MSG, "details", "media_library", "sioc"] },
     chpid: { name: "CHPID Operations", tasks: [...MSG, "configure_chpid", "chpid_pd", "osa_facilities", "details"] },
     change: { name: "Change Management", tasks: [...MSG, "system_info"] },
@@ -885,7 +885,7 @@ const TASK_LISTS = {
   hmc: {
     daily: { name: "Daily", tasks: [...MSG, "activate", "reset_normal", "deactivate", "start_all", "stop_all", "grouping", "details"] },
     recovery: { name: "Recovery", tasks: [...MSG, "console3270", "consoleAscii", "load", "load_media", "mount", "power_on_reset", "psw_restart", "reset_clear", "reset_normal", "single_object", "start_all", "stop_all", "interrupt"] },
-    custom: { name: "Operational Customization", tasks: [...MSG, "profiles", "new_profile", "lp_add", "auto_activation", "scheduled_operations", "media_library", "osa_facilities"] },
+    custom: { name: "Operational Customization", tasks: [...MSG, "profiles", "new_profile", "lp_add", "auto_activation", "scheduled_operations", "profile_data", "media_library", "osa_facilities"] },
     chpid: { name: "CHPID Operations", tasks: [...MSG, "configure_chpid", "chpid_pd", "osa_facilities", "details"] },
     change: { name: "Change Management", tasks: [...MSG, "system_info"] },
     objdef: { name: "Object Definition", tasks: [...MSG, "add_object", "remove_object"] },
@@ -901,6 +901,7 @@ const TASKS = {
   deactivate: { label: "Deactivate", icon: ICONS.powerOff, target: "both", action: "deactivate", confirm: true, help: "End the selected images, or every image of a CPC" },
   auto_activation: { label: "Automatic Activation", icon: ICONS.autoAct, target: "cpc", help: "Whether the CPC is activated automatically when power is restored (here: when its Support Element starts), with the reset profile it was last activated with" },
   scheduled_operations: { label: "Customize Scheduled Operations", icon: ICONS.schedule, target: "cpc", help: "Schedule Activate or Deactivate of the selected CPCs to run at a later time, once or repeated; view, delete and sort the scheduled operations" },
+  profile_data: { label: "Export/Import Profile Data", icon: ICONS.profileData, target: "cpc", help: "Export the CPC's activation profiles to the Support Element's hard drive or to removable media (a file), or import them from there" },
   power_on_reset: { label: "Power-on Reset", icon: ICONS.por, target: "cpc", help: "Initialize the CPC with a reset profile: every image is ended. Activate the CPC afterwards to activate its partitions." },
   reset_normal: { label: "Reset Normal", icon: ICONS.reset, target: "both", action: "reset_normal", confirm: true, help: "System reset" },
   reset_clear: { label: "Reset Clear", icon: ICONS.resetClear, target: "both", action: "reset_clear", confirm: true, help: "System reset with storage cleared" },
@@ -990,7 +991,7 @@ async function runTask(id, sel = selected()) {
      console3270: (s) => openConsoles(s, "3270"), consoleAscii: (s) => openConsoles(s, "ascii"), grouping: groupingTask,
      load: openLoad, load_media: openLoadMedia, lp_add: openLpAdd, details: openDetails, mount: mountMedia, media_library: mediaLibrary,
      configure_chpid: configureChpids, osa_facilities: (s) => osaFacilities(s), chpid_pd: (s) => s.forEach((o) => chpidDetails(o, true)), system_info: systemInfo, activity: openActivity, monitors_dashboard: monitorsDashboard, sioc: (sel) => sel.forEach((o) => siocAnalyzer(o.cpc)),
-     power_on_reset: porWindow, auto_activation: autoActivation, scheduled_operations: scheduledOperations, profiles: openProfiles, new_profile: newProfile, display: openDisplay, hercules: openHercules })[id](sel);
+     power_on_reset: porWindow, auto_activation: autoActivation, scheduled_operations: scheduledOperations, profile_data: (sel) => sel.filter((o) => o.kind === "cpc").forEach((o) => profileData(o.cpc)), profiles: openProfiles, new_profile: newProfile, display: openDisplay, hercules: openHercules })[id](sel);
 }
 
 // Object Locking Settings > Relock after a task has been run.
@@ -3519,6 +3520,101 @@ async function scheduledOperations(sel) {
         repeat: rep.checked ? { weekdays: days.flatMap((x, i) => (x.checked ? [i] : [])), interval: +interval.value, unit: unit.value, count: +count.value } : null };
       try { await api("POST", schedPath(cpc), b); w.close(); await fill(); } catch (e) { err.textContent = e.message; }
     }
+  }
+}
+
+// Export/Import Profile Data (SE Operations Guide, p. 88): the CPC's
+// activation profiles to or from the SE's hard drive (saved copies) or
+// removable media (a file on this computer).  An import is checked whole
+// first: either every profile in it is imported or none.
+async function profileData(cpc) {
+  const T = "Export/Import Profiles";
+  const path = (rest = "") => `/api/cpcs/${encodeURIComponent(cpc.id)}/profile_data${rest}`;
+  let data;
+  try { data = await api("GET", path()); } catch (e) { showError(e.message, T); return; }
+  const opts = [["exp_disk", "Export profiles to hard drive"], ["exp_media", "Export profiles to removable media"],
+    ["imp_disk", "Import profiles from hard drive"], ["imp_media", "Import profiles from removable media"]];
+  const radios = opts.map(([v, t], i) => ({ v, b: h("input", { type: "radio", name: "pd-opt", value: v, checked: i === 0 }), t }));
+  let chosen = null;
+  const saved = h("tbody");
+  const file = h("input", { type: "file", accept: ".json,application/json" });
+  const assign = h("input", { type: "checkbox", checked: true });
+  const err = h("div", { class: "error" });
+  const when = (t) => new Date(t * 1000).toLocaleString();
+  const fillSaved = () => {
+    if (chosen && !data.saved.some((x) => x.id === chosen)) chosen = null;
+    chosen = chosen || data.saved[0]?.id || null;
+    saved.replaceChildren(...(data.saved.length ? data.saved.map((x) => h("tr", { class: x.id === chosen ? "sel" : "", onclick: () => { chosen = x.id; fillSaved(); } },
+      h("td", {}, when(x.exported)), h("td", {}, x.exported_by), h("td", {}, x.cpc), h("td", {}, `${x.reset.length} reset, ${x.images.length} image`)))
+      : [h("tr", {}, h("td", { colspan: 4 }, "No profile data has been exported to the hard drive."))]));
+  };
+  fillSaved();
+  const del = h("button", { onclick: delSaved }, "Delete");
+  const savedBox = h("div", {}, h("div", { class: "listbox sunken", style: { height: "120px" } }, h("table", { class: "details" },
+    h("thead", {}, h("tr", {}, ...["Exported", "By", "CPC", "Profiles"].map((x) => h("th", {}, x)))), saved)),
+    h("div", { class: "buttons" }, del));
+  const fileBox = h("div", { class: "form" }, ...field("File", file));
+  const sync = () => {
+    const v = radios.find((r) => r.b.checked).v;
+    savedBox.style.display = v === "imp_disk" ? "" : "none";
+    fileBox.style.display = v === "imp_media" ? "" : "none";
+    assignRow.style.display = v.startsWith("imp") ? "" : "none";
+    err.textContent = "";
+  };
+  const assignRow = h("label", { style: { display: "block", margin: "6px 0" } }, assign, " Assign the activation profile named in the data to the CPC");
+  for (const r of radios) r.b.onchange = sync;
+  const win = WM.create({
+    title: `${T} - ${cpc.name}`, width: 600, height: 470, icon: ICONS.profileData,
+    content: (c) => c.append(
+      h("p", {}, `The CPC has ${data.current.reset.length} reset and ${data.current.images.length} image profile(s). Select an option, then click OK. An import replaces profiles of the same name and keeps the others.`),
+      h("div", {}, radios.map((r) => h("label", { style: { display: "block", padding: "2px 0" } }, r.b, " ", r.t))),
+      savedBox, fileBox, assignRow, err,
+      h("div", { class: "buttons right" }, h("button", { class: "default", onclick: ok }, "OK"), h("button", { onclick: () => win.close() }, "Cancel"))),
+  });
+  sync();
+  async function refresh() { data = await api("GET", path()); fillSaved(); }
+  async function delSaved() {
+    if (!chosen) return;
+    if (!(await messageBox(T, "Delete the selected saved profile data?", [["Yes", true], ["No", false]]))) return;
+    try { await api("DELETE", path("/" + chosen)); await refresh(); } catch (e) { err.textContent = e.message; }
+  }
+  async function ok() {
+    err.textContent = "";
+    const v = radios.find((r) => r.b.checked).v;
+    try {
+      if (v === "exp_disk") {
+        const r = await api("POST", path("/export"), { target: "disk" });
+        await refresh();
+        messageBox(T, `The profiles were exported to the hard drive: ${r.reset.length} reset and ${r.images.length} image profile(s).`, [["OK", null]]);
+      } else if (v === "exp_media") {
+        const r = await api("POST", path("/export"), { target: "media" });
+        const a = h("a", { href: URL.createObjectURL(new Blob([JSON.stringify(r.data, null, 1)], { type: "application/json" })), download: r.filename });
+        document.body.append(a); a.click(); a.remove();
+        messageBox(T, `The profiles were exported to ${r.filename}.`, [["OK", null]]);
+      } else {
+        let body, about;
+        if (v === "imp_disk") {
+          const x = data.saved.find((s) => s.id === chosen);
+          if (!x) { err.textContent = "Select a saved copy."; return; }
+          body = { source: "disk", id: chosen }; about = x;
+        } else {
+          const f = file.files[0];
+          if (!f) { err.textContent = "Select a file."; return; }
+          let d;
+          try { d = JSON.parse(await f.text()); } catch { err.textContent = "The file is not profile data."; return; }
+          body = { source: "media", data: d };
+          about = { reset: Object.keys(d.reset_profiles || {}), images: Object.keys(d.image_profiles || {}), cpc: d.cpc?.name || "?", exported: d.exported || 0 };
+        }
+        body.assign = assign.checked;
+        const all = [...about.reset, ...about.images];
+        const replaced = all.filter((n) => data.current.reset.includes(n) || data.current.images.includes(n));
+        if (!(await messageBox(T, `Import ${about.reset.length} reset and ${about.images.length} image profile(s) exported from ${about.cpc} on ${when(about.exported)}?`
+          + (replaced.length ? `\n\nThese profiles will be replaced: ${replaced.join(", ")}.` : ""), [["OK", true], ["Cancel", false]]))) return;
+        const r = await api("POST", path("/import"), body);
+        await refresh(); refreshCpcs();
+        messageBox(T, r.text + ".", [["OK", null]]);
+      }
+    } catch (e) { err.textContent = e.message; }
   }
 }
 

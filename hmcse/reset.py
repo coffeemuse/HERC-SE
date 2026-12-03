@@ -169,34 +169,46 @@ class ResetProfiles:
             return _json_error(400, "A profile name is 1-8 letters or digits")
         if name in self.data.get("images", {}):
             return _json_error(409, f"{name} is the name of an image profile. Activation profiles must have unique names.")
-        body = await request.json()
-        desc = str(body.get("description", ""))[:64]
-        if re.search(r"[\x00-\x1f\x7f]", desc):
-            return _json_error(400, "The description has control characters")
-        parts = body.get("partitions", [])
-        if not isinstance(parts, list):
-            return _json_error(400, "Partitions must be a list")
-        imgs = self.data.get("images", {})
-        seen = []
-        for p in parts:
-            p = str(p).upper()
-            if p not in imgs:
-                return _json_error(400, f"There is no image profile {p}")
-            if p in seen:
-                return _json_error(400, f"Partition {p} is listed twice")
-            seen.append(p)
         try:
-            delay = int(body.get("load_delay", 0) or 0)
-        except (TypeError, ValueError):
-            return _json_error(400, "The load delay is a number of seconds")
-        if not 0 <= delay <= MAX_LOAD_DELAY:
-            return _json_error(400, "The load delay is 0 to 59 seconds or 1 to 100 minutes")
+            entry = self.build(await request.json(), self.data.get("images", {}))
+        except ValueError as e:
+            return _json_error(400, str(e))
         new = name not in self.profiles()
-        self.profiles()[name] = {"description": desc, "partitions": seen, "load_delay": delay}
+        self.profiles()[name] = entry
         self.se.config.save()
         self.se.console.log_event(user, f"{'Created' if new else 'Changed'} reset profile {name}")
         await self.se._emit({"type": "inventory"})
         return web.json_response({"ok": True})
+
+    @staticmethod
+    def build(body: dict, images) -> dict:
+        """A reset profile from the values given, checked against the image
+        profiles' names; ValueError says what is wrong."""
+        if not isinstance(body, dict):
+            raise ValueError("A profile is a set of values")
+        desc = str(body.get("description", ""))[:64]
+        if re.search(r"[\x00-\x1f\x7f]", desc):
+            raise ValueError("The description has control characters")
+        parts = body.get("partitions", [])
+        if parts is None and body.get("default"):
+            parts = None                # DEFAULT: every image, until customized
+        elif not isinstance(parts, list):
+            raise ValueError("Partitions must be a list")
+        seen = None if parts is None else []
+        for p in parts or []:
+            p = str(p).upper()
+            if p not in images:
+                raise ValueError(f"There is no image profile {p}")
+            if p in seen:
+                raise ValueError(f"Partition {p} is listed twice")
+            seen.append(p)
+        try:
+            delay = int(body.get("load_delay", 0) or 0)
+        except (TypeError, ValueError):
+            raise ValueError("The load delay is a number of seconds")
+        if not 0 <= delay <= MAX_LOAD_DELAY:
+            raise ValueError("The load delay is 0 to 59 seconds or 1 to 100 minutes")
+        return {"description": desc, "partitions": seen, "load_delay": delay}
 
     async def delete(self, request):
         user, _ = self.se.console.require(request, "customize_profiles")
