@@ -11,6 +11,7 @@ module.  In that mode:
 import asyncio
 import os
 import re
+import signal
 import time
 from collections import deque
 
@@ -142,6 +143,7 @@ class HerculesImage:
     async def activate(self, profile: dict):
         if self.running:
             raise RuntimeError(f"Image {self.name} is already activated")
+        await self._ended()     # the last process's ending must be handled first
         os.makedirs(self.workdir, exist_ok=True)
         self.cnslport = profile.get("cnslport")
         cfg_path = os.path.join(self.workdir, "hercules.cnf")
@@ -165,8 +167,8 @@ class HerculesImage:
             asyncio.create_task(self._read_log()),
             asyncio.create_task(self._read_status()),
             asyncio.create_task(self._poll()),
-            asyncio.create_task(self._watch_exit()),
         ]
+        self._exit_task = asyncio.create_task(self._watch_exit(self.proc, list(self._tasks)))
         await self.send("]CPUPCTALL=1")
         self.state = "active"
         await self._hw("SE0002I", f"Image {self.name} activated")
@@ -184,6 +186,13 @@ class HerculesImage:
         except asyncio.TimeoutError:
             self.proc.kill()
             await self.proc.wait()
+        await self._ended()
+
+    async def _ended(self):
+        """Wait until the ending of the last Hercules process is handled."""
+        t = getattr(self, "_exit_task", None)
+        if t and not t.done():
+            await asyncio.shield(t)
 
     async def send(self, command: str):
         if not self.running:
@@ -341,12 +350,18 @@ class HerculesImage:
                 break
             await asyncio.sleep(2.0)
 
-    async def _watch_exit(self):
-        rc = await self.proc.wait()
+    async def _watch_exit(self, proc, tasks):
+        rc = await proc.wait()
+        # Hercules runs in its own process group (session).  A helper it
+        # forked can outlive it (one forked for an LCS device's interface can
+        # hang before it runs hercifc), so end the whole group.
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
         await asyncio.sleep(0.2)  # let the readers drain
-        for t in self._tasks:
-            if t is not asyncio.current_task():
-                t.cancel()
+        for t in tasks:
+            t.cancel()
         self.state = "not_activated"
         self.cpus = {}
         self.run_numcpu = self.run_maxcpu = 0
