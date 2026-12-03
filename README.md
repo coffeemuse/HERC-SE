@@ -67,7 +67,7 @@ area (right), with resizable borders.
 |---|---|---|
 | Daily | Activate, Reset Normal, Deactivate, Start All, Stop All, Details (HMC: also Grouping) | starts/ends Hercules (for a CPC, per its reset profile), `sysreset`, `startall`, `stopall` |
 | CPC Recovery (HMC: Recovery) | Start All, Stop All, Reset Normal, Reset Clear, Load, Load from Removable Media or Server, Power-on Reset, PSW Restart, Interrupt (HMC: also the integrated consoles, Single Object Operations) | `sysclear`, `iplc`/`ipl`, `store`, `sclproot`, `restart`, `ext` |
-| CPC Operational Customization | Customize Activation Profiles, New Image Profile, Logical Processor Add | generates `hercules.cnf`; `maxcpu`, `engines`, `cf` |
+| CPC Operational Customization | Customize Activation Profiles, New Image Profile, Logical Processor Add, Automatic Activation | generates `hercules.cnf`; `maxcpu`, `engines`, `cf` |
 | CPC Configuration (HMC: Configuration) | Details (SE), System I/O Configuration Analyzer | `devlist` |
 | CP Toolbox (SE) | Start, Stop (single CPs), Alter/Display, Store Status, PSW Restart, Interrupt, Hercules Command | `cpu`, `start`, `stop`, `psw`, `gpr`, `cr`, `r`, `v`, `store` |
 | Object Definition (HMC) | Add Object Definition, Remove Object Definition | |
@@ -94,10 +94,19 @@ Every task list also has Hardware Messages and Operating System Messages.
     profile and ends every image: each image is a Hercules process, and the
     image profiles stand in for the IOCDS. Activate the CPC afterwards to
     activate its partitions.
+  * **Automatic Activation** (System Programmer, Service; CPC Operational
+    Customization) is a CPC setting: select the CPC, then *Options > Enable
+    automatic activation* (or *Disable*), and *Save*. The guide's "power is
+    restored" is the SE starting: if the setting is enabled and the CPC was
+    operating when the SE stopped (activated or power-on reset, and not since
+    deactivated with Deactivate on the CPC), the SE activates the CPC with the
+    reset profile it was last reset with, loading the images whose profiles
+    say *Load during activation*. The event log and CPC Details show it.
 
   | | |
   |---|---|
   | ![Reset profile, Partitions page](screenshots/43-reset-profile.png) | ![Power-on Reset](screenshots/44-power-on-reset.png) |
+  | ![Customize Automatic Activation](screenshots/46-auto-activation.png) | |
 * **Load** has the guide's *Store status* option (Normal load only: Hercules
   `store` before the `ipl`) and a *Time-out value* of 60-600 seconds, also on the
   Load page of the image profile. The load ends when the processor leaves the IPL
@@ -217,7 +226,7 @@ setup creates five default user IDs, each with the user role of the same name:
 |---|---|---|---|
 | OPERATOR | PASSWORD | Operator | Messages, Activate, Deactivate, Reset Normal/Clear, Load, Mount Media, integrated consoles, view activation profiles |
 | ADVANCED | PASSWORD | Advanced Operator | Operator tasks, plus Start/Stop All, PSW Restart, Interrupt, CP Start/Stop, Object Locking Settings |
-| SYSPROG | PASSWORD | System Programmer | Advanced Operator tasks, plus Customize/Delete Activation Profiles, Media Library, Store Status, Power-on Reset, Alter/Display, Logical Processor Add, Load from Removable Media or Server, System I/O Configuration Analyzer, Hercules commands, OSA Advanced Facilities (with OSA/SF and OSA-ICC), Grouping, SE API token, Configure 3270 Emulators (HMC) |
+| SYSPROG | PASSWORD | System Programmer | Advanced Operator tasks, plus Customize/Delete Activation Profiles, Media Library, Store Status, Power-on Reset, Automatic Activation, Alter/Display, Logical Processor Add, Load from Removable Media or Server, System I/O Configuration Analyzer, Hercules commands, OSA Advanced Facilities (with OSA/SF and OSA-ICC), Grouping, SE API token, Configure 3270 Emulators (HMC) |
 | ACSADMIN | PASSWORD | Access Administrator | User Profiles, Add/Remove Object Definition, Grouping, SE API token. It cannot operate the hardware. |
 | SERVICE | SERVMODE | Service Representative | Hardware tasks as the system programmer, except customizing profiles and Grouping; Add Object Definition |
 

@@ -159,6 +159,7 @@ class SupportElement:
             "status": self.cpc_status(),
             "activation_profile": self.reset.assigned,
             "last_reset_profile": self.cpc.get("last_reset_profile", ""),
+            "auto_activation": bool(self.cpc.get("auto_activation")),
             "se": {"name": self.config.data.get("console_name", ""), "reachable": True},
             "images": images,
         }
@@ -222,6 +223,7 @@ class SupportElement:
         r.add_get("/api/cpcs/{cpc}/images/{image}/console/{kind}", self.console_ws)
         r.add_get("/api/se/token", self.get_token)
         r.add_post("/api/se/token", self.new_token)
+        app.on_startup.append(self.startup)
         app.on_shutdown.append(self.shutdown)
         return app
 
@@ -909,6 +911,11 @@ class SupportElement:
         self.config.save()
         self.console.log_event(user, "Generated a new SE API token")
         return web.json_response({"api_token": self.config.data["api_token"]})
+
+    async def startup(self, app):
+        """The SE starting is the CPC's power being restored."""
+        if self.console.configured:
+            await self.reset.power_restored()
 
     async def shutdown(self, app):
         for img in self.images.values():

@@ -15,6 +15,15 @@ power-on reset setting is which reset profile was used.  So Activate does a
 power-on reset when the CPC is not operational, or when it was last reset
 with another profile; otherwise it activates only the profile's partitions
 that are not active yet.
+
+Automatic activation (SE guide, CPC Operational Customization) "is a CPC
+setting that controls whether the CPC is activated automatically when power
+is restored following a utility power failure ... using the same reset
+profile used most recently to activate the CPC".  Here the SE starting is
+power being restored: if the setting is enabled and the CPC was operating
+when the SE stopped (not deactivated with the CPC Deactivate task), the SE
+activates it with the reset profile it was last reset with, loading the
+images whose profiles say Load during activation.
 """
 
 import asyncio
@@ -93,6 +102,55 @@ class ResetProfiles:
         r.add_delete("/api/cpcs/{cpc}/profiles/reset/{name}", self.delete)
         r.add_post("/api/cpcs/{cpc}/profiles/assign", self.assign)
         r.add_post("/api/cpcs/{cpc}/actions/{action}", self.action)
+        r.add_get("/api/cpcs/{cpc}/auto_activation", self.get_auto)
+        r.add_put("/api/cpcs/{cpc}/auto_activation", self.put_auto)
+
+    # ------------------------------------------------- automatic activation
+
+    def auto_info(self) -> dict:
+        cpc = self.se.cpc
+        return {"name": cpc.get("name", ""), "enabled": bool(cpc.get("auto_activation")),
+                "operating": bool(cpc.get("operating")),
+                "profile": cpc.get("last_reset_profile") or self.assigned,
+                "last": cpc.get("last_auto_activation", "")}
+
+    async def get_auto(self, request):
+        self.se.console.require(request, "auto_activation")
+        self._cpc(request)
+        return web.json_response(self.auto_info())
+
+    async def put_auto(self, request):
+        user, _ = self.se.console.require(request, "auto_activation")
+        self._cpc(request)
+        body = await request.json()
+        if not isinstance(body.get("enabled"), bool):
+            return _json_error(400, "enabled must be true or false")
+        if body["enabled"] != bool(self.se.cpc.get("auto_activation")):
+            self.se.cpc["auto_activation"] = body["enabled"]
+            self.se.config.save()
+            self.se.console.log_event(user, f"{'Enabled' if body['enabled'] else 'Disabled'} automatic activation "
+                                            f"of CPC {self.se.cpc.get('name')}")
+            await self.se._emit({"type": "inventory"})
+        return web.json_response(self.auto_info())
+
+    async def power_restored(self):
+        """At SE start: activate the CPC if automatic activation is enabled
+        and the CPC was operating when the SE stopped."""
+        cpc = self.se.cpc
+        if not cpc.get("name") or not cpc.get("auto_activation"):
+            return None
+        if not cpc.get("operating"):
+            self.se.console.log_event("AUTO", f"Automatic activation of CPC {cpc['name']} not done: "
+                                              "the CPC was not operating when power was lost")
+            return None
+        name = cpc.get("last_reset_profile") or self.assigned
+        if name not in self.profiles():
+            name = self.assigned
+        cpc["last_auto_activation"] = time.time()
+        self.se.config.save()
+        self.se.console.log_event("AUTO", f"Power restored: automatic activation of CPC {cpc['name']} "
+                                          f"with reset profile {name}")
+        return self.start("activate", name, "AUTO")
 
     def _cpc(self, request):
         if request.match_info["cpc"] != self.se.cpc.get("name"):
@@ -184,6 +242,11 @@ class ResetProfiles:
             return _json_error(404, f"There is no reset profile {name}")
         if self.busy:
             return _json_error(409, f"{self.busy} of the CPC is in progress")
+        return web.json_response({"task": self.start(action, name, user), "profile": name})
+
+    def start(self, action, name, user) -> int:
+        """Run a CPC task in the background; its steps and outcome are sent
+        as cpctask events."""
         self.seq += 1
         tid = self.seq
         label = {"activate": "Activate", "deactivate": "Deactivate", "power_on_reset": "Power-on reset"}[action]
@@ -203,7 +266,7 @@ class ResetProfiles:
         t = asyncio.create_task(go())
         self.tasks.add(t)
         t.add_done_callback(self.tasks.discard)
-        return web.json_response({"task": tid, "profile": name})
+        return tid
 
     async def _event(self, tid, **kw):
         await self.se._emit(dict({"type": "cpctask", "id": tid}, **kw))
@@ -223,6 +286,7 @@ class ResetProfiles:
         ended = await self._end_all(tid)
         self.se.cpc["last_reset_profile"] = name
         self.se.cpc["last_reset_at"] = time.time()
+        self.se.cpc["operating"] = True
         self.se.config.save()
         await self.se._emit({"type": "inventory"})
         return True, (f"Power-on reset with reset profile {name} completed" +
@@ -230,6 +294,9 @@ class ResetProfiles:
 
     async def _deactivate(self, tid, name, user):
         ended = await self._end_all(tid)
+        self.se.cpc["operating"] = False
+        self.se.config.save()
+        await self.se._emit({"type": "inventory"})
         return True, ("Deactivate completed: " + ", ".join(ended) + " ended") if ended else "No image was active"
 
     async def _activate(self, tid, name, user):

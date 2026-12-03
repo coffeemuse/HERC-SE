@@ -875,7 +875,7 @@ const TASK_LISTS = {
   se: {
     daily: { name: "Daily", tasks: [...MSG, "activate", "reset_normal", "deactivate", "start_all", "stop_all", "details"] },
     recovery: { name: "CPC Recovery", tasks: [...MSG, "start_all", "stop_all", "reset_normal", "reset_clear", "load", "load_media", "mount", "power_on_reset", "psw_restart", "interrupt"] },
-    custom: { name: "CPC Operational Customization", tasks: [...MSG, "profiles", "new_profile", "lp_add", "osa_facilities"] },
+    custom: { name: "CPC Operational Customization", tasks: [...MSG, "profiles", "new_profile", "lp_add", "auto_activation", "osa_facilities"] },
     config: { name: "CPC Configuration", tasks: [...MSG, "details", "media_library", "sioc"] },
     chpid: { name: "CHPID Operations", tasks: [...MSG, "configure_chpid", "chpid_pd", "osa_facilities", "details"] },
     change: { name: "Change Management", tasks: [...MSG, "system_info"] },
@@ -885,7 +885,7 @@ const TASK_LISTS = {
   hmc: {
     daily: { name: "Daily", tasks: [...MSG, "activate", "reset_normal", "deactivate", "start_all", "stop_all", "grouping", "details"] },
     recovery: { name: "Recovery", tasks: [...MSG, "console3270", "consoleAscii", "load", "load_media", "mount", "power_on_reset", "psw_restart", "reset_clear", "reset_normal", "single_object", "start_all", "stop_all", "interrupt"] },
-    custom: { name: "Operational Customization", tasks: [...MSG, "profiles", "new_profile", "lp_add", "media_library", "osa_facilities"] },
+    custom: { name: "Operational Customization", tasks: [...MSG, "profiles", "new_profile", "lp_add", "auto_activation", "media_library", "osa_facilities"] },
     chpid: { name: "CHPID Operations", tasks: [...MSG, "configure_chpid", "chpid_pd", "osa_facilities", "details"] },
     change: { name: "Change Management", tasks: [...MSG, "system_info"] },
     objdef: { name: "Object Definition", tasks: [...MSG, "add_object", "remove_object"] },
@@ -899,6 +899,7 @@ const TASKS = {
   osmsg: { label: "Operating System Messages", icon: ICONS.osmsg, target: ["image", "cpc"], help: "The operating system's console (SCLP), with a command line" },
   activate: { label: "Activate", icon: ICONS.power, target: "both", action: "activate", help: "Activate the selected images from their image profiles, or a CPC from its activation (reset) profile: a power-on reset if one is needed, then the profile's partitions in order, loaded as their image profiles say" },
   deactivate: { label: "Deactivate", icon: ICONS.powerOff, target: "both", action: "deactivate", confirm: true, help: "End the selected images, or every image of a CPC" },
+  auto_activation: { label: "Automatic Activation", icon: ICONS.autoAct, target: "cpc", help: "Whether the CPC is activated automatically when power is restored (here: when its Support Element starts), with the reset profile it was last activated with" },
   power_on_reset: { label: "Power-on Reset", icon: ICONS.por, target: "cpc", help: "Initialize the CPC with a reset profile: every image is ended. Activate the CPC afterwards to activate its partitions." },
   reset_normal: { label: "Reset Normal", icon: ICONS.reset, target: "both", action: "reset_normal", confirm: true, help: "System reset" },
   reset_clear: { label: "Reset Clear", icon: ICONS.resetClear, target: "both", action: "reset_clear", confirm: true, help: "System reset with storage cleared" },
@@ -988,7 +989,7 @@ async function runTask(id, sel = selected()) {
      console3270: (s) => openConsoles(s, "3270"), consoleAscii: (s) => openConsoles(s, "ascii"), grouping: groupingTask,
      load: openLoad, load_media: openLoadMedia, lp_add: openLpAdd, details: openDetails, mount: mountMedia, media_library: mediaLibrary,
      configure_chpid: configureChpids, osa_facilities: (s) => osaFacilities(s), chpid_pd: (s) => s.forEach((o) => chpidDetails(o, true)), system_info: systemInfo, activity: openActivity, monitors_dashboard: monitorsDashboard, sioc: (sel) => sel.forEach((o) => siocAnalyzer(o.cpc)),
-     power_on_reset: porWindow, profiles: openProfiles, new_profile: newProfile, display: openDisplay, hercules: openHercules })[id](sel);
+     power_on_reset: porWindow, auto_activation: autoActivation, profiles: openProfiles, new_profile: newProfile, display: openDisplay, hercules: openHercules })[id](sel);
 }
 
 // Object Locking Settings > Relock after a task has been run.
@@ -2850,6 +2851,7 @@ function cpcDetails(o) {
   const gen = h("div", {}, kv([["CPC name", c.name], ["Machine type", c.type], ["Model", c.model], ["Serial number", c.serial],
     ["Status", c.status], ["Acceptable status", acceptableFor(o).join(", ") || "(none)"],
     ["Activation profile", c.activation_profile || "DEFAULT"], ["Last power-on reset", c.last_reset_profile ? `with ${c.last_reset_profile}` : "-"],
+    ["Automatic activation", c.auto_activation ? "Enabled" : "Disabled"],
     ["Support Element", c.se?.name], ...(c.se?.url ? [["SE address", c.se.url]] : []),
     ...(c.se?.error ? [["Communication error", c.se.error]] : [])]), lockoutField(o));
   const imgs = h("table", { class: "details" }, h("tr", {}, h("th", {}, "Image"), h("th", {}, "Status"), h("th", {}, "Mode"), h("th", {}, "Processors"), h("th", {}, "Storage")),
@@ -3299,6 +3301,56 @@ async function porWindow(sel) {
       relock("power_on_reset", [o]);
       progress(T, [o], (x, step) => runCpcTask(o.cpc, "power_on_reset", { profile: pick.value }, step));
     }
+  }
+}
+
+// Automatic Activation (SE Operations Guide, CPC Operational Customization):
+// a CPC setting; when it is enabled the CPC is activated when power is
+// restored, with the reset profile it was last activated with.  The
+// Customize Automatic Activation window lists the CPCs; Options enables or
+// disables the selected one, and Save keeps the change.
+async function autoActivation(sel) {
+  const T = "Customize Automatic Activation";
+  const cpcs = sel.filter((x) => x.kind === "cpc").map((o) => o.cpc);
+  const rows = [];
+  for (const cpc of cpcs) {
+    try { rows.push({ cpc, info: await api("GET", `/api/cpcs/${encodeURIComponent(cpc.id)}/auto_activation`) }); }
+    catch (e) { showError(`${cpc.name}: ${e.message}`, T); }
+  }
+  if (!rows.length) return;
+  for (const r of rows) r.enabled = r.info.enabled;
+  let chosen = rows[0];
+  const body = h("tbody");
+  const table = h("div", { class: "listbox sunken", style: { flex: 1 } }, h("table", { class: "details" },
+    h("thead", {}, h("tr", {}, h("th", {}, "CPC"), h("th", {}, "Automatic activation"), h("th", {}, "Reset profile"), h("th", {}, "CPC operating"))), body));
+  const fill = () => body.replaceChildren(...rows.map((r) => {
+    const tr = h("tr", { class: r === chosen ? "sel" : "", onclick: () => { chosen = r; fill(); } },
+      h("td", {}, r.cpc.name), h("td", {}, (r.enabled ? "Enabled" : "Disabled") + (r.enabled !== r.info.enabled ? " *" : "")),
+      h("td", {}, r.info.profile), h("td", {}, r.info.operating ? "Yes" : "No"));
+    return tr;
+  }));
+  fill();
+  const set = (v) => () => { if (chosen) { chosen.enabled = v; fill(); } };
+  const win = WM.create({
+    title: T, width: 600, height: 320, icon: ICONS.autoAct,
+    menu: [["Options", () => [
+      ["Enable automatic activation", set(true), { disabled: !chosen || chosen.enabled }],
+      ["Disable automatic activation", set(false), { disabled: !chosen || !chosen.enabled }]]]],
+    content: (c) => c.append(
+      h("p", {}, "Select a CPC, then use Options to enable or disable automatic activation, and Save. When it is enabled, the CPC is activated when power is restored (when its Support Element starts) if it was operating when power was lost, with the reset profile it was last activated with."),
+      table,
+      h("div", { class: "hint" }, "* changed, not saved yet"),
+      h("div", { class: "buttons right" },
+        h("button", { class: "default", onclick: save }, "Save"),
+        h("button", { onclick: () => win.close() }, "Cancel"))),
+  });
+  async function save() {
+    for (const r of rows.filter((x) => x.enabled !== x.info.enabled)) {
+      try { r.info = await api("PUT", `/api/cpcs/${encodeURIComponent(r.cpc.id)}/auto_activation`, { enabled: r.enabled }); }
+      catch (e) { showError(`${r.cpc.name}: ${e.message}`, T); fill(); return; }
+    }
+    win.close();
+    refreshCpcs();
   }
 }
 
