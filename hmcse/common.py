@@ -58,6 +58,7 @@ TASK_ROLES = {
     "auto_activation": _SYS,                # Automatic Activation (CPC Operational Customization)
     "scheduled_operations": _SYS,           # Customize Scheduled Operations
     "profile_data": _SYS,                   # Export/Import Profile Data
+    "address_match": {_S},                  # Stop on CP Address Match (CP Toolbox; system programmer)
     "backup_critical": _SYS,                # Backup Critical Data (of a CPC's SE)
     "restore_critical": {_SV},              # Restore Critical Data
     "backup_console": _SYS,                 # Backup Critical Console Data (HMC)
@@ -96,6 +97,7 @@ ACTION_TASK = {
     "osa_mode": "osa_facilities", "osa_activate": "osa_facilities", "osa_reset": "osa_facilities",
     "osc_drop": "osa_facilities", "osc_logo": "osa_facilities", "osc_ping": "osa_facilities",
     "osc_query": "osa_facilities",
+    "address_match": "address_match",
 }
 
 # An HMC talking to an SE with the SE's API token ("machine") has already

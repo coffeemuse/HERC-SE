@@ -25,6 +25,7 @@ _QPROC_LINE = re.compile(r"^HHC17009I PROC (\w\w)(\w\w) (.) +(\d+)%")
 _QPROC_HDR = re.compile(r"^HHC17007I NumCPU = (\d+).*MaxCPU = (\d+)")
 _MSGID = re.compile(r"^(HHC\d{5}[A-Z])\s?(.*)$")
 _ENGINE_SET = re.compile(r"^HHC00827I Processor \w\w([0-9A-F]{2}): engine [0-9A-F]+ type \d+ set: (\w\w)")
+_BREAK = re.compile(r"^HHC02324I (\w+): PSW=(\w+) (\w+) INST=(\w+)\s+(.*?)\s*$")
 _DISABLED_WAIT = re.compile(r"HHC00809I Processor (\w+): disabled wait state (\S+ \S+)")
 
 
@@ -113,6 +114,7 @@ class HerculesImage:
         self.offline_chpids = set()  # channel paths configured off since activation
         self.osa_debug = set()       # OSA channel paths with the card trace on
         self.osa_disabled = set()    # OSA channel paths whose port is disabled
+        self.addr_match = None       # Stop on CP Address Match: {"from", "to", "set_by", "hit"}
         self._capture = None
         self._capture_last = 0.0
         self._capture_lock = asyncio.Lock()
@@ -134,6 +136,7 @@ class HerculesImage:
             "sios": self.sios,
             "disabled_wait": self.disabled_wait,
             "activated_at": self.activated_at,
+            "address_match": self.addr_match,
         }
 
     def status_text(self) -> str:
@@ -176,6 +179,7 @@ class HerculesImage:
         self.cpus = {}
         self.disabled_wait = None
         self.checkstop = False
+        self.addr_match = None
         await self._hw("SE0001I", f"Activation of image {self.name} started")
         self.proc = await asyncio.create_subprocess_exec(
             HERCULES_BIN, "-f", cfg_path, "EXTERNALGUI",
@@ -306,6 +310,9 @@ class HerculesImage:
             self.engines[a] = m.group(2)
         if "ipl failed" in line:
             self.ipl_error = line.split("ipl failed:", 1)[-1].strip()
+        m = _BREAK.match(line)
+        if m and self.addr_match:
+            await self._address_matched(m)
         if self._capture is not None:
             self._capture.append(line)
             self._capture_last = time.monotonic()
@@ -321,6 +328,41 @@ class HerculesImage:
         mm = _MSGID.match(line)
         msgid, text = (mm.group(1), mm.group(2)) if mm else ("", line)
         await self._hw(msgid, text)
+
+    # ------------------------------------------------- Stop on CP Address Match
+
+    async def set_address_match(self, start: int, end: int, user: str):
+        """Stop all CPs when a CP is about to run an instruction at an address
+        from start to end (Hercules instruction break, "b")."""
+        await self.send(f"b {start:X}-{end:X}")
+        self.addr_match = {"from": f"{start:X}", "to": f"{end:X}", "set_by": user, "set_at": time.time(), "hit": None}
+        where = f"{start:X}" if start == end else f"{start:X}-{end:X}"
+        await self._hw("SE0050I", f"Stop on CP address match set for address {where}")
+        await self._emit_status(force=True)
+
+    async def reset_address_match(self):
+        await self.send("s-")
+        self.addr_match = None
+        await self._hw("SE0051I", "Stop on CP address match reset")
+        await self._emit_status(force=True)
+
+    async def _address_matched(self, m):
+        """A CP reached the address: Hercules stops only that CP, so stop the
+        others, as the console stops all CPs on an address match."""
+        cpu, addr = m.group(1), int(m.group(3), 16)
+        am = self.addr_match
+        if not int(am["from"], 16) <= addr <= int(am["to"], 16):
+            return                      # instruction stepping entered as a Hercules command
+        now = time.time()
+        first = am["hit"] is None or now - am["hit"]["time"] > 2   # CPs reaching it together: one stop
+        if first:
+            am["hit"] = {"cpu": cpu, "psw": f"{m.group(2)} {m.group(3)}", "time": now,
+                         "instruction": " ".join(f"{m.group(4)} {m.group(5)}".split()[:3])}
+        am["hit"]["time"] = now
+        await self.send("stopall")
+        if first:
+            await self._hw("SE0052I", f"Stop on CP address match: {cpu} reached address {addr:X}; all CPs stopped")
+        await self.send("qproc")
 
     async def _read_status(self):
         stream = self.proc.stderr

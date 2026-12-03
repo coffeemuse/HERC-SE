@@ -879,7 +879,7 @@ const TASK_LISTS = {
     config: { name: "CPC Configuration", tasks: [...MSG, "details", "media_library", "sioc"] },
     chpid: { name: "CHPID Operations", tasks: [...MSG, "configure_chpid", "chpid_pd", "osa_facilities", "details"] },
     change: { name: "Change Management", tasks: [...MSG, "system_info"] },
-    toolbox: { name: "CP Toolbox", tasks: [...MSG, "start_cp", "stop_cp", "display", "store_status", "psw_restart", "interrupt", "hercules"] },
+    toolbox: { name: "CP Toolbox", tasks: [...MSG, "start_cp", "stop_cp", "display", "store_status", "psw_restart", "interrupt", "address_match", "hercules"] },
     monitor: { name: "Monitor", tasks: [...MSG, "monitors_dashboard", "activity"] },
     service: { name: "Service", tasks: [...MSG, "backup_critical", "restore_critical"] },
   },
@@ -937,6 +937,7 @@ const TASKS = {
   monitors_dashboard: { label: "Monitors Dashboard", icon: ICONS.dashboard, target: "any", help: "An overview of the selected CPCs (or all): processor usage, channel activity and MIPS, with the details of each partition; Open Activity shows their system activity" },
   profiles: { label: "Customize Activation Profiles", icon: ICONS.profile, target: "both", help: "For a CPC, its reset and image profiles, and which reset profile is assigned as its activation profile; for an image, its image profile: processors, storage, load, I/O" },
   new_profile: { label: "New Image Profile", icon: ICONS.addobj, target: "cpc", help: "Define a new image on the selected CPC" },
+  address_match: { label: "Stop on CP Address Match", icon: ICONS.addrMatch, target: ["image", "cp"], help: "Stop all CPs of the image when a CP is about to run an instruction at a given main storage address (or range); Reset removes the condition" },
   display: { label: "Alter/Display", icon: ICONS.display, target: ["image", "cp"], help: "Display PSW, registers and storage" },
   hercules: { label: "Hercules Command", icon: ICONS.command, target: "image", help: "Enter a Hercules panel command (system programmer)" },
 };
@@ -997,7 +998,7 @@ async function runTask(id, sel = selected()) {
      configure_chpid: configureChpids, osa_facilities: (s) => osaFacilities(s), chpid_pd: (s) => s.forEach((o) => chpidDetails(o, true)), system_info: systemInfo, activity: openActivity, monitors_dashboard: monitorsDashboard, sioc: (sel) => sel.forEach((o) => siocAnalyzer(o.cpc)),
      power_on_reset: porWindow, auto_activation: autoActivation, scheduled_operations: scheduledOperations, profile_data: (sel) => sel.filter((o) => o.kind === "cpc").forEach((o) => profileData(o.cpc)),
      backup_critical: (sel) => sel.filter((o) => o.kind === "cpc").forEach((o) => backupWindow(o.cpc, false)),
-     restore_critical: (sel) => sel.filter((o) => o.kind === "cpc").forEach((o) => backupWindow(o.cpc, true)), profiles: openProfiles, new_profile: newProfile, display: openDisplay, hercules: openHercules })[id](sel);
+     restore_critical: (sel) => sel.filter((o) => o.kind === "cpc").forEach((o) => backupWindow(o.cpc, true)), profiles: openProfiles, new_profile: newProfile, display: openDisplay, address_match: addressMatch, hercules: openHercules })[id](sel);
 }
 
 // Object Locking Settings > Relock after a task has been run.
@@ -1509,6 +1510,7 @@ function imageDetails(o) {
       ["Main storage", `${im.mainsize} MB`],
       ["PSW (" + (im.target_cpu || "-") + ")", im.psw || "-"],
       ["Disabled wait PSW", im.disabled_wait || "-"],
+      ["Test mode", im.address_match ? `Stop on CP address match ${im.address_match.from}${im.address_match.to !== im.address_match.from ? "-" + im.address_match.to : ""}` : "-"],
       ["MIPS", im.mips?.toFixed?.(2)], ["SIO rate", im.sios],
       ["Activated", im.activated_at ? fmtTime(im.activated_at) : "-"],
       ["Unread hardware messages", S.hwUnread.get(key) || 0],
@@ -4220,6 +4222,49 @@ function consoleWindow(o, kind, key, emu) {
 }
 
 // ------------------------------------------------------------ alter/display
+
+// Stop on CP Address Match (CP Toolbox): all CPs of the image stop when a CP
+// is about to run an instruction at the address (Hercules instruction break;
+// Hercules cannot watch data accesses).  The SE stops the other CPs.
+function addressMatch(sel) {
+  for (const o of expandImages(sel)) {
+    const T = "Stop on CP Address Match";
+    const cur = () => S.cpcs.find((c) => c.id === o.cpc.id)?.images.find((x) => x.name === o.image.name) || o.image;
+    const am0 = cur().address_match;
+    const addr = h("input", { type: "text", value: am0?.from || "", maxlength: 16, style: { width: "12em" } });
+    const to = h("input", { type: "text", value: am0 && am0.to !== am0.from ? am0.to : "", maxlength: 16, style: { width: "12em" } });
+    const state = h("div"), err = h("div", { class: "error" });
+    const fill = () => {
+      const im = cur(), am = im.address_match;
+      state.replaceChildren(kv([
+        ["Image", `${o.cpc.name}.${o.image.name} (${im.status})`],
+        ["Address match", am ? `Set for ${am.from}${am.to !== am.from ? "-" + am.to : ""} by ${am.set_by}` : "Not set"],
+        ["Last match", am?.hit ? `${am.hit.cpu} at ${fmtTime(am.hit.time)}: ${am.hit.instruction}` : "-"],
+        ["Stopped PSW", am?.hit ? am.hit.psw : "-"],
+      ]));
+    };
+    const listener = (ev) => { if ((ev.type === "status" && evCpcId(ev) + "/" + ev.image === imgKey(o)) || ev.type === "inventory") fill(); };
+    S.listeners.add(listener);
+    const send = async (body) => {
+      err.textContent = "";
+      try { await api("POST", imgPath(o.cpc.id, o.image.name, "actions/address_match"), body); await refreshCpcs(); fill(); }
+      catch (e) { err.textContent = e.message; }
+    };
+    const win = WM.create({
+      title: `${T} - ${objName(o)}`, width: 560, height: 400, icon: ICONS.addrMatch, onClose: () => S.listeners.delete(listener),
+      content: (c) => c.append(state,
+        h("p", {}, "When a CP of the image is about to run an instruction at the address, all CPs are stopped. Start or Start All resumes them; the condition stays set until it is reset."),
+        h("div", { class: "form" }, ...field("Address", addr, "hexadecimal instruction address"),
+          ...field("Last address", to, "optional: match a range (Hercules extension)")),
+        err, h("div", { style: { flex: 1 } }),
+        h("div", { class: "buttons right" },
+          h("button", { class: "default", onclick: () => send({ address: addr.value.trim(), to: to.value.trim() }) }, "Set"),
+          h("button", { onclick: () => send({ reset: true }) }, "Reset"),
+          h("button", { onclick: () => win.close() }, "Close"))),
+    });
+    fill();
+  }
+}
 
 function openDisplay(sel) {
   for (const o of expandImages(sel)) {

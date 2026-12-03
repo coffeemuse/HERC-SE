@@ -445,6 +445,31 @@ class SupportElement:
                     return web.json_response({"error": "CPU must be a hexadecimal CPU address"}, status=400)
                 await img.command(f"cpu {cpu}")
             await img.command(cmd)
+        elif action == "address_match":
+            # Stop on CP Address Match: set (address, optionally a last
+            # address) or reset (reset: true).
+            if not img.running or img.state != "active":
+                return web.json_response({"error": f"Image {img.name} is not activated"}, status=409)
+            if body.get("reset"):
+                await img.reset_address_match()
+                self.console.log_event(user, f"Reset stop on CP address match of {img.name}")
+            else:
+                vals = []
+                for key in ("address", "to"):
+                    v = clean(body.get(key, ""), "Address", 16).upper()
+                    if v and not re.match(r"^[0-9A-F]{1,16}$", v):
+                        return web.json_response({"error": "An address is hexadecimal, at most 16 digits"}, status=400)
+                    vals.append(int(v, 16) if v else None)
+                start, end = vals
+                if start is None:
+                    return web.json_response({"error": "Enter the address to match"}, status=400)
+                end = start if end is None else end
+                if end < start:
+                    return web.json_response({"error": "The last address is lower than the address"}, status=400)
+                await img.set_address_match(start, end, user)
+                self.console.log_event(user, f"Set stop on CP address match of {img.name}: {start:X}"
+                                             + (f"-{end:X}" if end != start else ""))
+            result["address_match"] = img.addr_match
         elif action == "os_command":
             text = clean(body.get("text", ""), "Command", 200)
             await img.os_command(text, bool(body.get("priority")))
