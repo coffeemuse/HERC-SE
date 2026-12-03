@@ -140,11 +140,18 @@ table.details tr.sev-E td:first-child, table.details tr.sev-S td:first-child { c
 table.details tr.sev-W td:first-child { color: #9a6a00; font-weight: bold; }
 
 /* ---------- workplace: views / work area / tasks ---------- */
-.workplace { display: grid; grid-template-rows: auto 1fr; grid-template-columns: 1fr 300px; gap: 6px; height: 100%; padding: 0 !important; }
+.workplace { display: flex; flex-direction: row; height: 100%; padding: 0 !important; gap: 0; }
+.wp-left { flex: 1; display: flex; flex-direction: column; min-width: 200px; }
+.wp-left .work { flex: 1; }
+.area.tasks { flex: none; position: relative; }
+.splitter { flex: none; background: var(--face); }
+.splitter.v { width: 6px; cursor: ew-resize; }
+.splitter.h { height: 6px; cursor: ns-resize; }
+.splitter:hover { background: #a0a0a0; }
 .area { display: flex; flex-direction: column; min-height: 0; }
-.area-title { background: var(--face); padding: 2px 6px; font-weight: bold; border-bottom: 1px solid var(--shadow); display: flex; justify-content: space-between; }
-.area-body { flex: 1; background: var(--work); overflow: auto; display: flex; flex-wrap: wrap; align-content: flex-start; gap: 4px; padding: 8px; }
-.views { grid-column: 1 / -1; }
+.area-title { background: var(--face); padding: 2px 6px; font-weight: bold; border-bottom: 1px solid var(--shadow); display: flex; justify-content: center; }
+.area-body { flex: 1; min-height: 0; background: var(--work); overflow: auto; display: flex; flex-wrap: wrap; align-content: flex-start; gap: 4px; padding: 8px; }
+.views { flex: none; }
 .views .area-body { flex-wrap: nowrap; padding: 4px 8px; background: var(--views); overflow-x: auto; }
 .icon {
   width: 96px;
@@ -259,3 +266,12 @@ table.details tr.sev-W td:first-child { color: #9a6a00; font-weight: bold; }
 .tascii-screen { flex: 1; color: #e0e0e0; white-space: pre-wrap; word-break: break-all; overflow: auto; }
 .keypad { display: flex; flex-wrap: wrap; gap: 2px; padding-top: 4px; }
 .keypad button.pf { min-width: 52px; padding: 1px 4px; margin: 1px; }
+
+/* Message marks (classic workplace): hardware messages blue, OS messages cyan */
+.icon.hwmark .pic { background: #0000ff; }
+.icon.osmark .pic { background: #00ffff; }
+.icon.flash-os .pic { animation: flash-os 1s steps(1) infinite; }
+@keyframes flash-os { 50% { background: #00ffff; } }
+.task-ring { position: absolute; right: 4px; bottom: 4px; display: flex; gap: 2px; }
+.task-ring .arrow { min-width: 26px; width: 26px; height: 20px; padding: 0; margin: 0; }
+.statusline > span:first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

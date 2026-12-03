@@ -9,7 +9,8 @@ const S = {
   group: null,
   taskList: "daily",
   hw: new Map(), hwLoaded: new Set(), hwUnread: new Map(),
-  os: new Map(), osLoaded: new Set(),
+  os: new Map(), osLoaded: new Set(), osUnread: new Map(),
+  acceptable: {},       // object key -> statuses that count as acceptable (default: Operating)
   listeners: new Set(),
   ws: null, wsOk: false,
   workplace: null,
@@ -69,6 +70,7 @@ function handleEvent(ev) {
     const arr = S.os.get(key);
     arr.push(ev.msg);
     if (arr.length > 5000) arr.splice(0, arr.length - 5000);
+    if (!ev.msg.echo && !openOsWindows.has(key)) { S.osUnread.set(key, (S.osUnread.get(key) || 0) + 1); scheduleRender(); }
   }
   for (const fn of S.listeners) { try { fn(ev); } catch (e) { console.error(e); } }
 }
@@ -109,9 +111,27 @@ const findObj = (key) => allObjects().find((o) => objKey(o) === key);
 const selected = () => [...S.sel].map(findObj).filter(Boolean);
 
 function objStatus(o) { return o.kind === "cpc" ? o.cpc.status : o.image.status; }
+// Statuses an object can have, for the Acceptable Status settings.  Transient
+// states (activating, loading...) never count as exceptions.
+const IMAGE_STATUSES = ["Operating", "Not operating", "Not activated", "Stopped CPs", "Disabled wait", "Check stopped"];
+const CPC_STATUSES = ["Operating", "Not operating", "Exceptions", "No communication"];
+const TRANSIENT = ["Activating", "Deactivating", "Loading"];
+
+function acceptableFor(o) { return S.acceptable[objKey(o)] || ["Operating"]; }
 function isException(o) {
   const s = objStatus(o);
-  return ["Disabled wait", "Check stopped", "No communication", "Exceptions"].includes(s);
+  if (TRANSIENT.includes(s)) return false;
+  return !acceptableFor(o).includes(s);
+}
+function unreadHw(o) { return expandImages([o]).reduce((n, x) => n + (S.hwUnread.get(imgKey(x)) || 0), 0); }
+function unreadOs(o) { return expandImages([o]).reduce((n, x) => n + (S.osUnread.get(imgKey(x)) || 0), 0); }
+// Background class of an object or group icon: red for an exception, then
+// blue for hardware messages, cyan for operating system messages.
+function markClass(objs) {
+  if (objs.some(isException)) return "exception";
+  if (objs.some((o) => unreadHw(o))) return "hwmark";
+  if (objs.some((o) => unreadOs(o))) return "osmark";
+  return "";
 }
 
 // ------------------------------------------------------------------ setup / logon
@@ -220,10 +240,13 @@ const VIEWS = [
 let areas = {};
 
 function startWorkplace(product) {
-  const name = S.session.console_name;
+  const v = S.session.version ? ` (Version ${S.session.version})` : "";
+  const title = S.session.mode === "se"
+    ? `${S.session.console_name || "SE"}: Support Element Workplace${v}`
+    : `${S.session.console_name || "HMC"}: Hardware Management Console Workplace${v}`;
+  const saved = JSON.parse(localStorage.getItem("workplaceLayout") || "{}");
   S.workplace = WM.create({
-    title: `${product} Workplace${name ? " (" + name + ")" : ""}`,
-    noClose: true, status: true, x: 0, y: 0, width: 4000, height: 4000, icon: ICONS.hmc,
+    title, noClose: true, status: true, x: 0, y: 0, width: 4000, height: 4000, icon: ICONS.hmc,
     content: (c) => {
       c.classList.add("workplace");
       areas.views = h("div", { class: "area-body" });
@@ -231,22 +254,67 @@ function startWorkplace(product) {
       areas.work = h("div", { class: "area-body watermarked", onclick: (e) => { if (e.target === areas.work) { S.sel.clear(); render(); } } });
       areas.taskTitle = h("span");
       areas.tasks = h("div", { class: "area-body watermarked" });
-      c.append(
-        h("div", { class: "area views sunken" }, h("div", { class: "area-title" }, h("span", {}, "Views")), areas.views),
-        h("div", { class: "area sunken" }, h("div", { class: "area-title" }, areas.workTitle, h("span", { class: "hint" }, "Select objects, then double-click a task (or drag objects onto it)")), areas.work),
-        h("div", { class: "area tasks sunken" }, h("div", { class: "area-title" }, areas.taskTitle), areas.tasks));
+      areas.tasks.addEventListener("contextmenu", (e) => { e.preventDefault(); taskListMenu(e); });
+      const ring = h("div", { class: "task-ring" },
+        h("button", { class: "arrow", title: "Task ring backward", onclick: () => ringStep(-1) }, "\u25C4"),
+        h("button", { class: "arrow", title: "Task ring forward", onclick: () => ringStep(1) }, "\u25BA"));
+      const left = h("div", { class: "wp-left" },
+        h("div", { class: "area views sunken", style: { height: (saved.views || 190) + "px" } },
+          h("div", { class: "area-title" }, h("span", {}, "Views")), areas.views),
+        h("div", { class: "splitter h" }),
+        h("div", { class: "area work sunken" }, h("div", { class: "area-title" }, areas.workTitle), areas.work));
+      const tasks = h("div", { class: "area tasks sunken", style: { width: (saved.tasks || 380) + "px" } },
+        h("div", { class: "area-title" }, areas.taskTitle), areas.tasks, ring);
+      c.append(left, h("div", { class: "splitter v" }), tasks);
+      // The borders between the three areas can be dragged.
+      const viewsArea = left.firstChild;
+      dragSplit(left.querySelector(".splitter.h"), (dx, dy, st) => { viewsArea.style.height = Math.max(90, st.h + dy) + "px"; },
+        () => ({ h: viewsArea.offsetHeight }));
+      dragSplit(c.querySelector(".splitter.v"), (dx, dy, st) => { tasks.style.width = Math.max(180, st.w - dx) + "px"; },
+        () => ({ w: tasks.offsetWidth }));
+      // Hover hints in the status line, as on the classic workplace.
+      viewsArea.addEventListener("mouseenter", () => setHint("Change the contents of the work area by double-clicking on a view icon."));
+      left.lastChild.addEventListener("mouseenter", () => setHint(workHint()));
+      tasks.addEventListener("mouseenter", () => setHint("Select objects in the work area, then double-click a task or drag the objects onto it. Right-click for other task lists."));
+      function dragSplit(el, move, init) {
+        el.addEventListener("mousedown", (e) => {
+          e.preventDefault();
+          const sx = e.clientX, sy = e.clientY, st = init();
+          const mm = (ev) => move(ev.clientX - sx, ev.clientY - sy, st);
+          const mu = () => {
+            document.removeEventListener("mousemove", mm); document.removeEventListener("mouseup", mu);
+            localStorage.setItem("workplaceLayout", JSON.stringify({ views: viewsArea.offsetHeight, tasks: tasks.offsetWidth }));
+          };
+          document.addEventListener("mousemove", mm); document.addEventListener("mouseup", mu);
+        });
+      }
     },
   });
   S.workplace.el.classList.add("maximized");
   WM.onchange = () => { if (S.view === "active") scheduleRender(); };
   setInterval(updateStatusLine, 1000);
+  api("GET", "/api/acceptable-status").then((a) => { S.acceptable = a || {}; scheduleRender(); }).catch(() => {});
+  setHint(workHint());
   connectEvents();
   render();
+}
+
+let hint = "";
+function setHint(text) { hint = text; updateStatusLine(); }
+function workHint() {
+  return {
+    groups: "Open a group by double-clicking on it; select objects, then start a task.",
+    exceptions: "Objects whose status is not acceptable. Double-click an image for its details.",
+    active: "Double-click a task to bring its window to the front.",
+    console: "Double-click a console action to start it.",
+    tasklist: "Change the contents of the tasks area by double-clicking on a task list icon.",
+  }[S.view] || "";
 }
 
 function updateStatusLine() {
   if (!S.workplace) return;
   S.workplace.setStatus(
+    h("span", { class: "hintline" }, hint),
     `User: ${S.session.user} (${S.session.role})`,
     S.wsOk ? "Connected" : "No connection to the console server - retrying",
     `${S.cpcs.length} CPC(s)`,
@@ -273,7 +341,10 @@ function iconEl({ key, label, sub, pic, classes = [], onclick, ondblclick, dragg
 function render() {
   if (!S.workplace) return;
   applyBackground();
-  const unread = [...S.hwUnread.values()].reduce((a, b) => a + b, 0);
+  const unread = {
+    hw: [...S.hwUnread.values()].reduce((a, b) => a + b, 0),
+    os: [...S.osUnread.values()].reduce((a, b) => a + b, 0),
+  };
   const anyException = allObjects().some(isException);
   areas.views.classList.toggle("status-bad", anyException);
   areas.views.classList.toggle("status-good", !anyException && S.cpcs.length > 0);
@@ -292,19 +363,20 @@ function setView(id) {
   if (id === "help") { about(); return; }
   S.view = id;
   if (id === "groups") S.group = null;
+  setHint(workHint());
   render();
 }
 
 function objectIcon(o) {
   const key = objKey(o);
   const st = objStatus(o);
-  const unread = o.kind === "image" ? (S.hwUnread.get(imgKey(o)) || 0) : 0;
+  const unread = unreadHw(o), unreadO = unreadOs(o);
   return iconEl({
     key, label: o.kind === "cpc" ? o.cpc.name : o.image.name,
     sub: o.kind === "image" ? `${o.cpc.name} - ${st}` : st,
     pic: o.kind === "cpc" ? ICONS.cpc : ICONS.image,
-    title: `${objName(o)}\nStatus: ${st}${unread ? `\n${unread} new hardware message(s)` : ""}`,
-    classes: [S.sel.has(key) ? "selected" : "", isException(o) ? "exception" : "",
+    title: `${objName(o)}\nStatus: ${st}${unread ? `\n${unread} new hardware message(s)` : ""}${unreadO ? `\n${unreadO} new operating system message(s)` : ""}`,
+    classes: [S.sel.has(key) ? "selected" : "", markClass([o]),
       st === "Operating" ? "operating" : "", st === "Not activated" || st === "No communication" ? "notact" : ""],
     draggable: true,
     onclick: (e) => {
@@ -325,10 +397,13 @@ function renderWork() {
     const crumb = (label, fn) => h("a", { onclick: fn }, label);
     if (!S.group) {
       title = "Groups Work Area";
+      const all = allObjects();
+      const cpcs = all.filter((o) => o.kind === "cpc"), imgs = all.filter((o) => o.kind === "image");
       items = [
-        iconEl({ label: "Defined CPCs", pic: ICONS.groupCpc, ondblclick: () => { S.group = "cpcs"; render(); } }),
-        iconEl({ label: "CPC Images", pic: ICONS.groupImg, ondblclick: () => { S.group = "images"; render(); } }),
-        ...S.cpcs.map((c) => iconEl({ label: `${c.name} Images`, pic: ICONS.group, ondblclick: () => { S.group = "cpc:" + c.id; render(); } })),
+        iconEl({ label: "Defined CPCs", pic: ICONS.groupCpc, classes: [markClass(cpcs)], ondblclick: () => { S.group = "cpcs"; render(); } }),
+        iconEl({ label: "CPC Images", pic: ICONS.groupImg, classes: [markClass(imgs)], ondblclick: () => { S.group = "images"; render(); } }),
+        ...S.cpcs.map((c) => iconEl({ label: `${c.name} Images`, pic: ICONS.group, classes: [markClass(imgs.filter((o) => o.cpc.id === c.id))],
+          ondblclick: () => { S.group = "cpc:" + c.id; render(); } })),
       ];
     } else {
       let objs = [], label = "";
@@ -338,8 +413,8 @@ function renderWork() {
       title = h("span", { class: "breadcrumb" }, crumb("Groups", () => { S.group = null; render(); }), " > ", h("b", {}, label));
       items = objs.map(objectIcon);
       if (!objs.length) items = [h("div", { class: "hint" }, S.group === "cpcs"
-        ? (S.session.mode === "hmc" ? "No CPCs are defined. Use Console Actions > Add Object Definition." : "No CPC.")
-        : "No images. Use the Operational Customization task list > Customize Activation Profiles on a CPC to define one.")];
+        ? (S.session.mode === "hmc" ? "No CPCs are defined. Use the Object Definition task list > Add Object Definition." : "No CPC.")
+        : "No images. Select the CPC, then use the CPC Operational Customization task list > New Image Profile.")];
     }
   } else if (S.view === "exceptions") {
     title = "Exceptions Work Area";
@@ -355,7 +430,7 @@ function renderWork() {
     items = consoleActions().map(([label, pic, fn]) => iconEl({ label, pic, ondblclick: fn }));
   } else if (S.view === "tasklist") {
     title = "Task List Work Area";
-    items = Object.entries(TASK_LISTS).map(([id, tl]) => iconEl({
+    items = taskLists().map(([id, tl]) => iconEl({
       label: tl.name, pic: ICONS.tasklist, classes: [S.taskList === id ? "selected" : ""],
       onclick: () => { S.taskList = id; render(); }, ondblclick: () => { S.taskList = id; render(); },
     }));
@@ -364,16 +439,22 @@ function renderWork() {
   areas.work.replaceChildren(...items);
 }
 
+function taskLists() {
+  return Object.entries(TASK_LISTS[S.session.mode] || TASK_LISTS.se);
+}
+
 function renderTasks(unread) {
-  const tl = TASK_LISTS[S.taskList];
-  areas.taskTitle.textContent = `${tl.name} Tasks`;
+  const lists = taskLists();
+  if (!lists.some(([id]) => id === S.taskList)) S.taskList = lists[0][0];
+  const tl = Object.fromEntries(lists)[S.taskList];
+  areas.taskTitle.textContent = tl.name;
   const sel = selected();
-  areas.tasks.replaceChildren(...tl.tasks.filter((id) => !TASKS[id].hmcOnly || S.session.mode === "hmc").map((id) => {
+  areas.tasks.replaceChildren(...tl.tasks.map((id) => {
     const t = TASKS[id];
     const ok = taskApplies(t, sel);
     const el = iconEl({
       label: t.label, pic: t.icon,
-      classes: [ok ? "" : "disabled", id === "hwmsg" && unread ? "flash" : ""],
+      classes: [ok ? "" : "disabled", id === "hwmsg" && unread.hw ? "flash" : "", id === "osmsg" && unread.os ? "flash-os" : ""],
       title: t.help,
       ondblclick: () => runTask(id),
     });
@@ -384,6 +465,17 @@ function renderTasks(unread) {
   }));
 }
 
+function ringStep(d) {
+  const ids = taskLists().map(([id]) => id);
+  S.taskList = ids[(ids.indexOf(S.taskList) + d + ids.length) % ids.length];
+  render();
+}
+
+function taskListMenu(e) {
+  const anchor = { getBoundingClientRect: () => ({ left: e.clientX, bottom: e.clientY }) };
+  WM.popup(anchor, taskLists().map(([id, tl]) => [tl.name, () => { S.taskList = id; render(); }]));
+}
+
 function taskApplies(t, sel) {
   if (t.target === "none" || t.target === "any") return true;
   if (!sel.length) return false;
@@ -392,11 +484,24 @@ function taskApplies(t, sel) {
 
 // ------------------------------------------------------------------ tasks
 
+// Task lists, laid out after the classic workplace.  Every list starts with
+// the two message tasks.
+const MSG = ["hwmsg", "osmsg"];
 const TASK_LISTS = {
-  daily: { name: "Daily", tasks: ["hwmsg", "osmsg", "activate", "reset_normal", "deactivate", "start_all", "stop_all", "details", "activity"] },
-  recovery: { name: "Recovery", tasks: ["hwmsg", "osmsg", "console3270", "consoleAscii", "load", "reset_normal", "reset_clear", "psw_restart", "interrupt", "start_all", "stop_all", "store_status"] },
-  custom: { name: "Operational Customization", tasks: ["profiles", "new_profile", "details"] },
-  toolbox: { name: "CP Toolbox", tasks: ["display", "hercules", "activity", "hwmsg"] },
+  se: {
+    daily: { name: "Daily", tasks: [...MSG, "activate", "reset_normal", "deactivate", "start_all", "stop_all", "details", "activity"] },
+    recovery: { name: "CPC Recovery", tasks: [...MSG, "load", "reset_normal", "reset_clear", "psw_restart", "interrupt", "start_all", "stop_all"] },
+    custom: { name: "CPC Operational Customization", tasks: [...MSG, "profiles", "new_profile"] },
+    config: { name: "CPC Configuration", tasks: [...MSG, "details"] },
+    toolbox: { name: "CP Toolbox", tasks: [...MSG, "display", "store_status", "hercules", "activity"] },
+  },
+  hmc: {
+    daily: { name: "Daily", tasks: [...MSG, "activate", "reset_normal", "deactivate", "start_all", "stop_all", "details"] },
+    recovery: { name: "Recovery", tasks: [...MSG, "console3270", "consoleAscii", "load", "psw_restart", "reset_clear", "reset_normal", "single_object", "start_all", "stop_all", "interrupt"] },
+    custom: { name: "Operational Customization", tasks: [...MSG, "profiles", "new_profile"] },
+    objdef: { name: "Object Definition", tasks: [...MSG, "add_object", "remove_object"] },
+    monitor: { name: "Monitor", tasks: [...MSG, "activity"] },
+  },
 };
 
 const TASKS = {
@@ -411,6 +516,9 @@ const TASKS = {
   stop_all: { label: "Stop All", icon: ICONS.stop, target: "both", action: "stop_all", confirm: true, help: "Stop all CPs" },
   psw_restart: { label: "PSW Restart", icon: ICONS.restart, target: "image", action: "psw_restart", confirm: true, help: "Restart interruption" },
   interrupt: { label: "Interrupt", icon: ICONS.interrupt, target: "image", action: "interrupt", help: "External (interrupt key) interruption" },
+  single_object: { label: "Single Object Operations", icon: ICONS.console, target: "cpc", help: "Open the selected CPC's Support Element console" },
+  add_object: { label: "Add Object Definition", icon: ICONS.addobj, target: "none", help: "Define a CPC by the address of its Support Element" },
+  remove_object: { label: "Remove Object Definition", icon: ICONS.removeobj, target: "none", help: "Show or remove the defined Support Elements" },
   console3270: { label: "Integrated 3270 Console", icon: ICONS.console3270, target: "image", hmcOnly: true, help: "A 3270 console for the image's operating system, through the SE (one per image)" },
   consoleAscii: { label: "Integrated ASCII Console", icon: ICONS.consoleAscii, target: "image", hmcOnly: true, help: "A line-mode ASCII console (3215/1052) for the image, through the SE (one per image)" },
   store_status: { label: "Store Status", icon: ICONS.store, target: "image", action: "store_status", help: "Store CP status at the save areas" },
@@ -449,9 +557,16 @@ async function runTask(id) {
     }
     return progress(t.label, objs, (o) => api("POST", imgPath(o.cpc.id, o.image.name, "actions/" + t.action), {}));
   }
-  ({ hwmsg: openHwMessages, osmsg: openOsMessages, console3270: (s) => openConsoles(s, "3270"), consoleAscii: (s) => openConsoles(s, "ascii"),
+  ({ single_object: singleObject, add_object: addObject, remove_object: objectDefs, hwmsg: openHwMessages, osmsg: openOsMessages, console3270: (s) => openConsoles(s, "3270"), consoleAscii: (s) => openConsoles(s, "ascii"),
      load: openLoad, details: openDetails, activity: openActivity,
      profiles: openProfiles, new_profile: newProfile, display: openDisplay, hercules: openHercules })[id](sel);
+}
+
+function singleObject(sel) {
+  for (const o of sel) {
+    if (!o.cpc.se?.url) { showError(`The Support Element address of ${o.cpc.name} is not known.`, "Single Object Operations"); continue; }
+    window.open(o.cpc.se.url + "/", "_blank", "noopener");
+  }
 }
 
 function confirmTask(label, objs) {
@@ -551,12 +666,17 @@ async function openHwMessages(sel) {
 
 // ---------------------------------------------------- operating system messages
 
+const openOsWindows = new Map();   // image key -> window
+
 function openOsMessages(sel) {
   for (const o of expandImages(sel)) osWindow(o);
 }
 
 async function osWindow(o) {
   const key = imgKey(o);
+  if (openOsWindows.has(key)) { WM.focus(openOsWindows.get(key)); return; }
+  S.osUnread.delete(key);
+  scheduleRender();
   const out = h("div", { class: "console-out" });
   const cmd = h("input", { type: "text", style: { flex: 1 }, placeholder: "Command to the operating system" });
   const prio = h("input", { type: "checkbox" });
@@ -584,7 +704,7 @@ async function osWindow(o) {
   const listener = (ev) => { if (ev.type === "osmsg" && evCpcId(ev) + "/" + ev.image === key) append(ev.msg); };
   const win = WM.create({
     title: `Operating System Messages - ${objName(o)}`, width: 760, height: 480, icon: ICONS.osmsg,
-    onClose: () => S.listeners.delete(listener),
+    onClose: () => { S.listeners.delete(listener); openOsWindows.delete(key); },
     content: (c) => c.append(out,
       h("div", { style: { display: "flex", gap: "6px", alignItems: "center", paddingTop: "6px" } },
         h("label", {}, "Command:"), cmd, h("label", {}, prio, "Priority"),
@@ -602,6 +722,7 @@ async function osWindow(o) {
   for (const m of (S.os.get(key) || []).slice(-3000)) append(m);
   out.scrollTop = out.scrollHeight;
   S.listeners.add(listener);
+  openOsWindows.set(key, win);
   cmd.focus();
 }
 
@@ -676,13 +797,35 @@ function imageDetails(o) {
         h("td", {}, h("div", { class: "bar sunken" }, h("div", { style: { width: v.util + "%" } }), h("span", {}, v.util + "%")))))));
   };
   const listener = (ev) => { if (ev.type === "status" && evCpcId(ev) + "/" + ev.image === key) fill(); };
-  const nb = notebook([{ title: "Instance Information", tab: "Instance", el: inst }, { title: "Processors", tab: "Processors", el: procs }]);
+  const nb = notebook([{ title: "Instance Information", tab: "Instance", el: inst }, { title: "Processors", tab: "Processors", el: procs },
+    { title: "Acceptable Status", tab: "Acceptable Status", el: acceptablePage(o, IMAGE_STATUSES) }]);
   const win = WM.create({
     title: `${objName(o)} Details`, width: 600, height: 460, icon: ICONS.details, onClose: () => S.listeners.delete(listener),
     content: (c) => c.append(nb.el, h("div", { class: "buttons right" }, h("button", { class: "default", onclick: () => win.close() }, "OK"))),
   });
   S.listeners.add(listener);
   fill();
+}
+
+// Notebook page: which statuses count as acceptable for this object.  Any other
+// status is an exception (red background, Exceptions view).
+function acceptablePage(o, statuses) {
+  const current = acceptableFor(o);
+  const boxes = statuses.map((st) => [st, h("input", { type: "checkbox", checked: current.includes(st) })]);
+  const msg = h("span", { class: "hint" });
+  return h("div", {},
+    h("p", {}, `Select the statuses that are acceptable for ${objName(o)}. Any other status is shown as an exception.`),
+    h("fieldset", {}, h("legend", {}, "Acceptable status"), ...boxes.map(([st, cb]) => h("div", {}, h("label", {}, cb, st)))),
+    h("div", { class: "buttons" },
+      h("button", { onclick: async () => {
+        const chosen = boxes.filter(([, cb]) => cb.checked).map(([st]) => st);
+        try {
+          await api("PUT", "/api/acceptable-status", { object: objKey(o), name: objName(o), statuses: chosen });
+          if (chosen.length === 1 && chosen[0] === "Operating") delete S.acceptable[objKey(o)]; else S.acceptable[objKey(o)] = chosen;
+          msg.textContent = "Saved."; scheduleRender();
+        } catch (e) { showError(e.message, "Acceptable Status"); }
+      } }, "Save"),
+      h("button", { onclick: () => boxes.forEach(([st, cb]) => { cb.checked = st === "Operating"; }) }, "Default"), msg));
 }
 
 function cpcDetails(o) {
@@ -692,7 +835,8 @@ function cpcDetails(o) {
     ...(c.se?.error ? [["Communication error", c.se.error]] : [])]);
   const imgs = h("table", { class: "details" }, h("tr", {}, h("th", {}, "Image"), h("th", {}, "Status"), h("th", {}, "CPs"), h("th", {}, "Storage")),
     c.images.map((i) => h("tr", {}, h("td", {}, i.name), h("td", {}, i.status), h("td", {}, i.numcpu), h("td", {}, i.mainsize + " MB"))));
-  const nb = notebook([{ title: "CPC Information", tab: "General", el: gen }, { title: "Images", tab: "Images", el: imgs }]);
+  const nb = notebook([{ title: "CPC Information", tab: "General", el: gen }, { title: "Images", tab: "Images", el: imgs },
+    { title: "Acceptable Status", tab: "Acceptable Status", el: acceptablePage(o, CPC_STATUSES) }]);
   const win = WM.create({
     title: `${c.name} Details`, width: 560, height: 420, icon: ICONS.details,
     content: (cl) => cl.append(nb.el, h("div", { class: "buttons right" }, h("button", { class: "default", onclick: () => win.close() }, "OK"))),
@@ -1029,11 +1173,7 @@ function chooseBackground() {
 
 function consoleActions() {
   const a = [["View Console Events", ICONS.events, viewEvents]];
-  if (S.session.mode === "hmc") {
-    a.push(["Add Object Definition", ICONS.addobj, addObject], ["Object Definitions", ICONS.removeobj, objectDefs]);
-  } else {
-    a.push(["SE API Token", ICONS.key, seToken]);
-  }
+  if (S.session.mode === "se") a.push(["SE API Token", ICONS.key, seToken]);
   if (S.session.mode === "se") a.push(["Workplace Background", ICONS.views, chooseBackground]);
   a.push(["User Profiles", ICONS.users, users], ["Logoff", ICONS.logoff, logoff]);
   return a;

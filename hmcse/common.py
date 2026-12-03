@@ -12,6 +12,8 @@ from collections import deque
 
 from aiohttp import web
 
+from . import __version__
+
 WEB_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web")
 
 ROLES = ["operator", "sysprog", "admin"]
@@ -139,6 +141,7 @@ class Console:
                 "console_name": self.config.data.get("console_name", ""),
                 "user": user, "role": role,
                 "background": self.background,
+                "version": __version__,
             }
             if extra_session_info:
                 info.update(extra_session_info())
@@ -204,6 +207,27 @@ class Console:
             self.log_event(admin, f"User {name} removed")
             return web.json_response({"ok": True})
 
+        async def get_acceptable(request):
+            self.require(request, "operator")
+            return web.json_response(self.config.data.get("acceptable_status", {}))
+
+        async def put_acceptable(request):
+            """Acceptable status settings, per object key, kept by this console."""
+            user, _ = self.require(request, "operator")
+            body = await request.json()
+            key = str(body.get("object", ""))[:200]
+            statuses = [str(s)[:40] for s in body.get("statuses", [])][:20]
+            if not key:
+                return web.json_response({"error": "No object"}, status=400)
+            store = self.config.data.setdefault("acceptable_status", {})
+            if statuses == ["Operating"]:
+                store.pop(key, None)          # the default
+            else:
+                store[key] = statuses
+            self.config.save()
+            self.log_event(user, f"Acceptable status of {body.get('name', key)} set to {', '.join(statuses) or 'none'}")
+            return web.json_response({"ok": True})
+
         async def console_events(request):
             self.require(request, "operator")
             return web.json_response(list(self.events))
@@ -230,6 +254,8 @@ class Console:
         app.router.add_post("/api/users", put_user)
         app.router.add_delete("/api/users/{user}", delete_user)
         app.router.add_get("/api/console-events", console_events)
+        app.router.add_get("/api/acceptable-status", get_acceptable)
+        app.router.add_put("/api/acceptable-status", put_acceptable)
         app.router.add_get("/api/events", events_ws)
         app.router.add_get("/", index)
         app.router.add_static("/static/", WEB_DIR)
