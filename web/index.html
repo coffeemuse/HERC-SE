@@ -4,14 +4,19 @@
 <meta charset="utf-8">
 <title>Console</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<link rel="stylesheet" href="/static/os2.css">
+<link rel="stylesheet" href="static/os2.css">
 </head>
 <body>
 <div id="desktop"></div>
 <div id="minimized"></div>
-<script src="/static/icons.js"></script>
-<script src="/static/wm.js"></script>
-<script src="/static/tn3270.js"></script>
-<script src="/static/app.js"></script>
+<script>
+// Path the console is served under: "" normally, "/soo/<id>" when the HMC shows
+// an SE's workplace through Single Object Operations.
+const ROOT = location.pathname.replace(/\/[^/]*$/, "");
+</script>
+<script src="static/icons.js"></script>
+<script src="static/wm.js"></script>
+<script src="static/tn3270.js"></script>
+<script src="static/app.js"></script>
 </body>
 </html>

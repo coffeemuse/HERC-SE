@@ -82,12 +82,12 @@ const ICONS = (() => {
 // above, e.g. "cpc", "image", "hwmsg") to image files in the same folder, e.g.
 //   { "cpc": "cpc.png", "hwmsg": "hardware-messages.png" }
 // Any icon named there replaces the built-in drawing.
-const loadIconPack = fetch("/static/icons/custom/manifest.json")
+const loadIconPack = fetch(ROOT + "/static/icons/custom/manifest.json")
   .then((r) => (r.ok ? r.json() : {}))
   .then((map) => {
     for (const [name, file] of Object.entries(map || {})) {
       if (!(name in ICONS) || !/^[\w.-]+$/.test(file)) continue;
-      ICONS[name] = `<img class="custom-icon" alt="" src="/static/icons/custom/${encodeURIComponent(file)}">`;
+      ICONS[name] = `<img class="custom-icon" alt="" src="${ROOT}/static/icons/custom/${encodeURIComponent(file)}">`;
     }
   })
   .catch(() => {});

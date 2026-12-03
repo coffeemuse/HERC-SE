@@ -86,6 +86,19 @@ class Hub:
             self.clients.discard(ws)
 
 
+class _ProfileSettings:
+    """Mapping view of the settings kept in user profiles."""
+
+    def __init__(self, users: dict):
+        self.users = users
+
+    def get(self, user, default=None):
+        return self.users[user].get("settings", default)
+
+    def __setitem__(self, user, value):
+        self.users[user]["settings"] = value
+
+
 class Console:
     """Users, sessions and console event log for one console (SE or HMC)."""
 
@@ -125,6 +138,11 @@ class Console:
             token = self.config.data.get("api_token", "")
             if token and hmac.compare_digest(auth[7:].strip(), token):
                 hmc = request.headers.get("X-HMC-User", "hmc")
+                # Single Object Operations: an HMC user working on this SE's
+                # workplace, with the role that user has on the HMC.
+                soo = request.headers.get("X-SOO-Role", "")
+                if soo in ROLES:
+                    return f"{hmc}"[:64], soo
                 return f"HMC:{hmc}"[:64], "machine"
         sid = request.cookies.get("session")
         s = self.sessions.get(sid or "")
@@ -143,6 +161,15 @@ class Console:
                                     content_type="application/json")
         return user, role
 
+    def _settings_store(self, user: str) -> dict:
+        """Where a user's workplace settings are kept: {user: settings}.  Users
+        of this console keep them in their profile; HMC users working here
+        through Single Object Operations keep them under their HMC name."""
+        users = self.config.data.get("users", {})
+        if user in users:
+            return _ProfileSettings(users)
+        return self.config.data.setdefault("remote_user_settings", {})
+
     # ----------------------------------------------------------------- routes
 
     def add_routes(self, app: web.Application, extra_session_info=None):
@@ -156,6 +183,7 @@ class Console:
                 "background": self.background,
                 "version": __version__,
                 "books": bool(hercules_docs()),
+                "soo": bool(user) and self.mode == "se" and bool(request.headers.get("X-SOO-Role")),
             }
             if extra_session_info:
                 info.update(extra_session_info())
@@ -246,18 +274,14 @@ class Console:
             """Each user's own workplace settings (selection, hover help, colours,
             object locks), as the classic workplace keeps them per user."""
             user, _ = self.require(request, "operator")
-            u = self.config.data.get("users", {}).get(user)
-            return web.json_response((u or {}).get("settings", {}))
+            return web.json_response(self._settings_store(user).get(user, {}))
 
         async def put_user_settings(request):
             user, _ = self.require(request, "operator")
             body = await request.json()
             if not isinstance(body, dict) or len(json.dumps(body)) > 64000:
                 return web.json_response({"error": "Settings are not valid"}, status=400)
-            u = self.config.data.get("users", {}).get(user)
-            if u is None:
-                return web.json_response({"error": "This user cannot keep settings"}, status=400)
-            u["settings"] = body
+            self._settings_store(user)[user] = body
             self.config.save()
             return web.json_response({"ok": True})
 

@@ -25,7 +25,7 @@ const S = {
 // ------------------------------------------------------------------ server
 
 async function api(method, path, body) {
-  const resp = await fetch(path, {
+  const resp = await fetch(ROOT + path, {
     method,
     headers: body !== undefined ? { "Content-Type": "application/json" } : {},
     body: body !== undefined ? JSON.stringify(body) : undefined,
@@ -42,7 +42,7 @@ const imgPath = (cpcId, name, rest) =>
   `/api/cpcs/${encodeURIComponent(cpcId)}/images/${encodeURIComponent(name)}/${rest}`;
 
 function connectEvents() {
-  const ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/api/events");
+  const ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + ROOT + "/api/events");
   S.ws = ws;
   ws.onopen = () => { S.wsOk = true; updateStatusLine(); refreshCpcs(); };
   ws.onclose = () => { S.wsOk = false; updateStatusLine(); setTimeout(connectEvents, 3000); };
@@ -726,14 +726,14 @@ function renderWork() {
 // Online books: this console's guide, and the Hercules manuals when the
 // server has them installed.
 function BOOKS() {
-  const b = [["Console Operations Guide", "/books/console-guide"]];
+  const b = [["Console Operations Guide", ROOT + "/books/console-guide"]];
   if (S.session.books) b.push(
-    ["Hercules: Installation and Operation", "/books/hercules/hercinst.html"],
-    ["Hercules: Configuration File", "/books/hercules/hercconf.html"],
-    ["Hercules: System Messages", "/books/hercules/hercmsg.html"],
-    ["Hercules: Creating DASD", "/books/hercules/hercload.html"],
-    ["Hercules: Compressed DASD", "/books/hercules/cckddasd.html"],
-    ["Hercules: Frequently Asked Questions", "/books/hercules/hercfaq.html"]);
+    ["Hercules: Installation and Operation", ROOT + "/books/hercules/hercinst.html"],
+    ["Hercules: Configuration File", ROOT + "/books/hercules/hercconf.html"],
+    ["Hercules: System Messages", ROOT + "/books/hercules/hercmsg.html"],
+    ["Hercules: Creating DASD", ROOT + "/books/hercules/hercload.html"],
+    ["Hercules: Compressed DASD", ROOT + "/books/hercules/cckddasd.html"],
+    ["Hercules: Frequently Asked Questions", ROOT + "/books/hercules/hercfaq.html"]);
   return b;
 }
 
@@ -870,7 +870,7 @@ const TASKS = {
   stop_cp: { label: "Stop", icon: ICONS.stop, target: "cp", action: "stop_cp", confirm: true, help: "Stop the selected CPs" },
   psw_restart: { label: "PSW Restart", icon: ICONS.restart, target: ["image", "cp"], action: "psw_restart", confirm: true, help: "Restart interruption on the image's target CP, or on the selected CP" },
   interrupt: { label: "Interrupt", icon: ICONS.interrupt, target: ["image", "cp"], action: "interrupt", help: "External (interrupt key) interruption" },
-  single_object: { label: "Single Object Operations", icon: ICONS.console, target: "cpc", help: "Open the selected CPC's Support Element console" },
+  single_object: { label: "Single Object Operations", icon: ICONS.console, target: "cpc", help: "Work on the selected CPC's Support Element workplace from this HMC, as your HMC user" },
   add_object: { label: "Add Object Definition", icon: ICONS.addobj, target: "none", help: "Define a CPC by the address of its Support Element" },
   remove_object: { label: "Remove Object Definition", icon: ICONS.removeobj, target: "none", help: "Show or remove the defined Support Elements" },
   grouping: { label: "Grouping", icon: ICONS.grouping, target: "both", help: "Create, change or delete user-defined groups of CPCs and images" },
@@ -942,12 +942,30 @@ function relock(id, sel) {
   setLock(sel.map((o) => (o.kind === "cp" ? { kind: "image", cpc: o.cpc, image: o.image } : o)), true);
 }
 
+// Single Object Operations (HMC): the selected CPC's Support Element workplace,
+// in a window on the HMC.  The HMC opens the session on the SE as this user.
+const sooWindows = new Map();   // SE id -> window
 function singleObject(sel) {
   for (const o of sel) {
-    if (!o.cpc.se?.url) { showError(`The Support Element address of ${o.cpc.name} is not known.`, "Single Object Operations"); continue; }
-    window.open(o.cpc.se.url + "/", "_blank", "noopener");
+    const se = o.cpc.se;
+    if (!se?.id) { showError(`The Support Element of ${o.cpc.name} is not known.`, "Single Object Operations"); continue; }
+    if (!se.reachable) { showError(`There is no communication with the Support Element of ${o.cpc.name}.`, "Single Object Operations"); continue; }
+    if (sooWindows.has(se.id)) { WM.restore(sooWindows.get(se.id)); continue; }
+    const frame = h("iframe", { class: "soo-frame", src: `${ROOT}/soo/${encodeURIComponent(se.id)}/`, title: `${o.cpc.name} Support Element` });
+    const win = WM.create({
+      title: `${o.cpc.name}: Single Object Operations`, width: 1180, height: 760, icon: ICONS.console,
+      onClose: () => { sooWindows.delete(se.id); },
+      content: (c) => { c.classList.add("soo"); c.append(frame); },
+    });
+    win.frame = frame;
+    sooWindows.set(se.id, win);
   }
 }
+// Logoff in a Single Object Operations window ends that session: close it.
+window.addEventListener("message", (e) => {
+  if (e.origin !== location.origin || e.data?.type !== "soo-logoff") return;
+  for (const w of sooWindows.values()) if (w.frame.contentWindow === e.source) w.close();
+});
 
 function confirmTask(label, objs) {
   return new Promise((resolve) => {
@@ -1509,7 +1527,7 @@ function consoleWindow(o, kind, key) {
   term = is3270 ? new Term3270(host, sendBytes) : new TermAscii(host, sendBytes);
   if (is3270) term.screen.focus(); else asciiInput.focus();
 
-  const url = (location.protocol === "https:" ? "wss://" : "ws://") + location.host + imgPath(o.cpc.id, o.image.name, "console/" + kind);
+  const url = (location.protocol === "https:" ? "wss://" : "ws://") + location.host + ROOT + imgPath(o.cpc.id, o.image.name, "console/" + kind);
   ws = new WebSocket(url);
   ws.binaryType = "arraybuffer";
   ws.onmessage = (m) => {
@@ -1900,6 +1918,13 @@ async function users() {
 
 // You cannot log off while tasks are active or windows are open.
 async function logoff() {
+  if (S.session.soo) {
+    // This SE workplace is shown on an HMC: logging off closes it there.
+    if (!(await messageBox("Logoff", "End this Single Object Operations session?", [["Yes", true], ["No", false]]))) return;
+    if (window.parent !== window) window.parent.postMessage({ type: "soo-logoff" }, location.origin);
+    else window.close();
+    return;
+  }
   const open = [...WM.windows].filter((w) => w !== S.workplace);
   if (open.length) return messageBox("Logoff",
     "You cannot log off while tasks are active or windows are open. Complete or cancel these tasks and close these windows first:\n\n" +

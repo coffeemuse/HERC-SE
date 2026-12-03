@@ -296,3 +296,6 @@ table.details tr.sev-W td:first-child { color: #9a6a00; font-weight: bold; }
 .help-item.sel { background: var(--select); color: var(--select-text); }
 .help-pane { flex: 1; overflow: auto; background: #fff; padding: 6px 10px; }
 .help-pane h3 { margin: 2px 0 8px; }
+/* Single Object Operations: an SE workplace inside an HMC window */
+.soo { padding: 0 !important; }
+.soo-frame { flex: 1; width: 100%; border: 0; background: #fff; }

@@ -168,6 +168,8 @@ class HMC:
         r.add_get("/api/cpcs", self.list_cpcs)
         r.add_get("/api/cpcs/{cpc}/images/{image}/console/{kind}", self.console_ws)
         r.add_route("*", "/api/cpcs/{cpc}/images/{image}/{rest:.*}", self.forward)
+        r.add_get("/soo/{se}", self.soo_redirect)
+        r.add_route("*", "/soo/{se}/{path:.*}", self.soo)
         r.add_get("/api/se-definitions", self.list_defs)
         r.add_post("/api/se-definitions", self.add_def)
         r.add_delete("/api/se-definitions/{id}", self.remove_def)
@@ -257,6 +259,68 @@ class HMC:
         finally:
             pump.cancel()
             await se_ws.close()
+        return ws
+
+    # ------------------------------------------------ single object operations
+
+    async def soo_redirect(self, request):
+        raise web.HTTPFound(f"/soo/{request.match_info['se']}/")
+
+    async def soo(self, request):
+        """Single Object Operations: the HMC relays a Support Element's own
+        workplace to its logged-on user.  The SE sees the HMC's API token and
+        treats the session as that HMC user, with the user's HMC role; the
+        browser talks only to the HMC, and no SE password is needed."""
+        user, role = self.console.identify(request)
+        if not user:
+            raise web.HTTPUnauthorized(text="Log on to the Hardware Management Console first.")
+        link = self.links.get(request.match_info["se"])
+        if not link:
+            raise web.HTTPNotFound(text="No such Support Element.")
+        if not link.reachable:
+            raise web.HTTPServiceUnavailable(text=f"No communication with the Support Element {link.d['name']}: {link.last_error}")
+        path = "/" + request.match_info["path"]
+        headers = link.headers(user)
+        headers["X-SOO-Role"] = role
+        if request.headers.get("Upgrade", "").lower() == "websocket":
+            return await self._soo_ws(request, link, path, headers)
+        if path == "/":
+            self.console.log_event(user, f"Single Object Operations started on {link.d.get('cpc_name') or link.d['name']}")
+        if request.content_type and request.can_read_body:
+            headers["Content-Type"] = request.content_type
+        body = await request.read() if request.can_read_body else None
+        # The HMC's own cookies are not passed on to the SE.
+        async with self.http.request(request.method, link.base + path, params=dict(request.query), headers=headers,
+                                     data=body, allow_redirects=False,
+                                     timeout=aiohttp.ClientTimeout(total=60)) as resp:
+            data = await resp.read()
+            out = web.Response(status=resp.status, body=data)
+            for h in ("Content-Type", "Cache-Control", "Last-Modified", "ETag"):
+                if h in resp.headers:
+                    out.headers[h] = resp.headers[h]
+            return out
+
+    async def _soo_ws(self, request, link, path, headers):
+        ws = web.WebSocketResponse(heartbeat=30)
+        await ws.prepare(request)
+        url = re.sub(r"^http", "ws", link.base) + path
+        try:
+            async with self.http.ws_connect(url, headers=headers, params=dict(request.query), heartbeat=30) as up:
+                async def relay(src, dst):
+                    async for m in src:
+                        if m.type == aiohttp.WSMsgType.TEXT:
+                            await dst.send_str(m.data)
+                        elif m.type == aiohttp.WSMsgType.BINARY:
+                            await dst.send_bytes(m.data)
+                        else:
+                            break
+                tasks = [asyncio.create_task(relay(ws, up)), asyncio.create_task(relay(up, ws))]
+                await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+                for t in tasks:
+                    t.cancel()
+        except aiohttp.ClientError:
+            pass
+        await ws.close()
         return ws
 
     async def list_defs(self, request):

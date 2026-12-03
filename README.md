@@ -106,6 +106,11 @@ Every task list also has Hardware Messages and Operating System Messages.
   hover help, console actions order, and the status colours or gray patterns.
   Settings and locks are kept for each user.
 * You cannot log off while task windows are open.
+* **Single Object Operations** (HMC, Recovery task list or a CPC's right-click
+  menu): opens the selected CPC's Support Element workplace in a window on the
+  HMC. The HMC opens the session on the SE with the SE's API token, as your HMC
+  user and with your HMC role, so no SE password is needed and the browser only
+  talks to the HMC. Logoff in that window ends the session.
 * Roles: `operator` (daily and recovery tasks), `sysprog` (also profiles,
   Alter/Display, Hercules commands), `admin` (also users, object definitions,
   SE token). Manage users with Console Actions → User Profiles.
