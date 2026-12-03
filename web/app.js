@@ -60,7 +60,7 @@ function handleEvent(ev) {
     if (cpc) {
       const i = cpc.images.findIndex((x) => x.name === ev.image);
       if (i >= 0) {
-        const keep = { description: cpc.images[i].description, numcpu: cpc.images[i].numcpu, maxcpu: cpc.images[i].maxcpu, mainsize: cpc.images[i].mainsize, archmode: cpc.images[i].archmode };
+        const keep = { description: cpc.images[i].description, numcpu: cpc.images[i].numcpu, maxcpu: cpc.images[i].maxcpu, mainsize: cpc.images[i].mainsize, archmode: cpc.images[i].archmode, processors: cpc.images[i].processors, mode: cpc.images[i].mode };
         cpc.images[i] = Object.assign({}, ev.summary, keep);
       }
       cpc.status = cpcStatus(cpc);
@@ -922,7 +922,7 @@ const TASKS = {
   console3270: { label: "Integrated 3270 Console", icon: ICONS.console3270, target: "image", hmcOnly: true, help: "The image's integrated 3270 console (the SCLP 3270 interface, Hercules' SYSG device), through the SE (one per image)" },
   consoleAscii: { label: "Integrated ASCII Console", icon: ICONS.consoleAscii, target: "image", hmcOnly: true, help: "The image's integrated ASCII console (the SCLP ASCII interface, SYSC), through the SE (one per image). Hercules has no SYSC device yet, so a 3215 or 1052 line-mode console stands in for it" },
   load_media: { label: "Load from Removable Media or Server", icon: ICONS.loadMedia, target: "image", help: "Load system software or a utility program from software in the media library: an ISO image of a CD/DVD, or an archive, with .ins files. Optionally assign the media for the operating system's use (SCLP disk I/O)." },
-  lp_add: { label: "Logical Processor Add", icon: ICONS.cpAdd, target: "image", help: "Add initial or reserved CPs to an image: on the running system without reactivating it, in its activation profile, or both" },
+  lp_add: { label: "Logical Processor Add", icon: ICONS.cpAdd, target: "image", help: "Add initial or reserved processors (CPs, zIIPs, IFLs, ICFs, and zAAPs where the machine has them) to an image: on the running system without reactivating it, in its activation profile, or both" },
   store_status: { label: "Store Status", icon: ICONS.store, target: ["image", "cp"], action: "store_status", help: "Store CP status at the save areas" },
   details: { label: "Details", icon: ICONS.details, target: ["cpc", "image", "cp", "chpid"], help: "Status and properties of the selected objects" },
   activity: { label: "System Activity", icon: ICONS.activity, target: "any", help: "Processor and channel activity of the selected CPCs (or all): a summary line per CPC, and for one CPC the activity of each partition, CP and channel path" },
@@ -1343,49 +1343,77 @@ function openLoadMedia(sel) {
 // Logical Processor Add (SE Operations Guide, CPC Operational Customization):
 // raise an image's initial or reserved CPs on the running system, in its
 // image profile, or both.  Values only go up.
+// Processor types (SE Operations Guide, appendix A): general purpose CPs and
+// the specialty engines, each with initial and reserved numbers.  The
+// partition's mode decides which it can have; zAAPs exist only up to the
+// zEC12/zBC12.  Hercules names a processor by its engine type: IP02 is a
+// zIIP at CPU address 2.
+const PTYPES = [["CP", "CP", "Central processors"], ["zAAP", "AP", "zSeries application assist processors"],
+  ["zIIP", "IP", "System z integrated information processors"], ["IFL", "IL", "Integrated facilities for Linux"],
+  ["ICF", "CF", "Internal coupling facility processors"]];
+const PMODES = { "ESA/390": ["CP", "zAAP", "zIIP"], "ESA/390 TPF": ["CP"], "Coupling facility": ["CP", "ICF"],
+  "LINUX Only": ["CP", "IFL"], "z/VM": ["CP", "zAAP", "zIIP", "IFL", "ICF"] };
+const ZAAP_MACHINES = new Set(["2094", "2096", "2097", "2098", "2817", "2818", "2827", "2828"]);
+const ptAllowed = (mode, machine) => (PMODES[mode] || PMODES["ESA/390"]).filter((t) => t !== "zAAP" || ZAAP_MACHINES.has(String(machine)));
+const ptOfCode = (code) => (PTYPES.find((x) => x[1] === code) || ["CP"])[0];
+const ptEmpty = () => Object.fromEntries(PTYPES.map(([t]) => [t, [0, 0]]));
+const ptProfile = (im) => im.processors || Object.assign(ptEmpty(), { CP: [im.numcpu || 1, Math.max((im.maxcpu || 0) - (im.numcpu || 1), 0)] });
+function ptRunning(im) {
+  const out = ptEmpty();
+  const online = new Set(Object.keys(im.cpus || {}).map((k) => parseInt(k.slice(2), 16)));
+  for (let a = 0; a < (im.run_maxcpu || 0); a++) out[ptOfCode((im.engines || [])[a] || "CP")][online.has(a) ? 0 : 1]++;
+  return out;
+}
+const ptDescribe = (procs, k = 0) => PTYPES.map(([t]) => (procs[t]?.[k] ? `${procs[t][k]} ${t}` : "")).filter(Boolean).join(", ") || "none";
+
 function openLpAdd(sel) {
   const objs = expandImages(sel);
   if (objs.length !== 1) return showError("Select one image.", "Logical Processor Add");
   const o = objs[0];
   const im = () => (S.cpcs.find((c) => c.id === o.cpc.id)?.images || []).find((x) => x.name === o.image.name) || o.image;
-  const N = (v) => h("input", { type: "number", min: 0, max: 64, value: v, style: { width: "5em" } });
-  const cur = h("tbody");
-  const ini = N(1), res = N(0);
+  const types = ptAllowed(im().mode || "ESA/390", o.cpc.type);
+  const N = () => h("input", { type: "number", min: 0, max: 64, style: { width: "4.5em" } });
+  const inputs = Object.fromEntries(types.map((t) => [t, [N(), N()]]));
+  const cells = Object.fromEntries(types.map((t) => [t, [0, 1, 2, 3].map(() => h("td", { class: "num" }))]));
   const err = h("div", { class: "hint", style: { color: "#a00000", minHeight: "1.2em" } });
   function fill() {
     const i = im();
-    const active = !!i.run_numcpu;
-    const pInit = i.numcpu || 1, pRes = Math.max((i.maxcpu || 0) - pInit, 0);
-    const rInit = i.run_numcpu, rRes = Math.max(i.run_maxcpu - i.run_numcpu, 0);
-    cur.replaceChildren(
-      h("tr", {}, h("td", {}, "Running system"), h("td", { class: "num" }, active ? rInit : "-"), h("td", { class: "num" }, active ? rRes : "-")),
-      h("tr", {}, h("td", {}, "Image profile"), h("td", { class: "num" }, pInit), h("td", { class: "num" }, pRes)));
+    const active = !!i.run_maxcpu;
+    const run = ptRunning(i), prof = ptProfile(i);
+    for (const t of types) {
+      const [ri, rr, pi, pr] = cells[t];
+      ri.textContent = active ? run[t][0] : "-"; rr.textContent = active ? run[t][1] : "-";
+      pi.textContent = prof[t][0]; pr.textContent = prof[t][1];
+    }
     chg.disabled = both.disabled = !active;
-    return { active, pInit, pRes, rInit, rRes };
+    return { active, run, prof };
   }
   const chg = h("button", { onclick: () => go("change") }, "Change Running System");
   const sav = h("button", { onclick: () => go("save") }, "Save to Profiles");
   const both = h("button", { onclick: () => go("both") }, "Save and Change");
   const win = WM.create({
-    title: `Logical Processor Add - ${objName(o)}`, width: 600, height: 380, icon: ICONS.cpAdd, onClose: () => S.listeners.delete(listener),
+    title: `Logical Processor Add - ${objName(o)}`, width: 720, height: 400, icon: ICONS.cpAdd, onClose: () => S.listeners.delete(listener),
     content: (c) => c.append(
-      h("p", {}, "Increase the initial or reserved central processors (CPs) of the partition. Initial CPs are online; reserved CPs can be configured online later by the operating system."),
-      h("div", { class: "listbox sunken" }, h("table", { class: "details" },
-        h("thead", {}, h("tr", {}, h("th", {}, "CPs"), h("th", {}, "Initial"), h("th", {}, "Reserved"))), cur)),
-      h("div", { class: "form", style: { marginTop: "8px" } }, ...field("New initial CPs", ini), ...field("New reserved CPs", res, "initial and reserved together at most 64")),
+      h("p", {}, `Increase the initial or reserved processors of the partition (mode ${im().mode || "ESA/390"}). Initial processors are online; reserved processors can be configured online later by the operating system.`),
+      h("div", { class: "listbox sunken", style: { flex: 1, minHeight: "150px" } }, h("table", { class: "details" },
+        h("thead", {}, h("tr", {}, h("th", {}, "Processor type"), h("th", {}, "Running initial"), h("th", {}, "Running reserved"),
+          h("th", {}, "Profile initial"), h("th", {}, "Profile reserved"), h("th", {}, "New initial"), h("th", {}, "New reserved"))),
+        h("tbody", {}, types.map((t) => h("tr", {}, h("td", { title: PTYPES.find((x) => x[0] === t)[2] }, t), ...cells[t],
+          h("td", {}, inputs[t][0]), h("td", {}, inputs[t][1])))))),
+      h("p", { class: "hint" }, "Initial and reserved processors together at most 64. Reserved processors can be added to the running system only while its CPs are stopped (Hercules MAXCPU)."),
       err,
-      h("div", { style: { flex: 1 } }),
       h("div", { class: "buttons right" }, chg, sav, both, h("button", { onclick: () => win.close() }, "Cancel"))),
   });
   const v = fill();
-  ini.value = v.active ? v.rInit : v.pInit;
-  res.value = v.active ? v.rRes : v.pRes;
+  for (const t of types) { const src = v.active ? v.run : v.prof; inputs[t][0].value = src[t][0]; inputs[t][1].value = src[t][1]; }
   const listener = (ev) => { if ((ev.type === "status" && evCpcId(ev) + "/" + ev.image === imgKey(o)) || ev.type === "inventory") fill(); };
   S.listeners.add(listener);
   async function go(mode) {
     err.textContent = "";
+    const processors = ptEmpty();
+    for (const t of types) processors[t] = [+inputs[t][0].value || 0, +inputs[t][1].value || 0];
     try {
-      await api("POST", imgPath(o.cpc.id, o.image.name, "actions/lp_add"), { initial: +ini.value, reserved: +res.value, mode });
+      await api("POST", imgPath(o.cpc.id, o.image.name, "actions/lp_add"), { processors, mode });
       win.close();
       messageBox("Logical Processor Add", { change: "The running system was changed.", save: "The image profile was saved; the change takes effect at the next activation.", both: "The running system was changed and the image profile saved." }[mode], [["OK", null]]);
     } catch (e) { err.textContent = e.message; }
@@ -1467,7 +1495,9 @@ function imageDetails(o) {
     inst.replaceChildren(kv([
       ["Image name", im.name], ["CPC", cpc.name], ["Description", im.description],
       ["Status", im.status], ["Acceptable status", acceptableFor(o).join(", ") || "(none)"], ["Activation profile", im.name],
-      ["Defined CPs", im.numcpu], ["Main storage", `${im.mainsize} MB`],
+      ["Mode", im.mode || "ESA/390"], ["Initial processors", ptDescribe(ptProfile(im), 0)], ["Reserved processors", ptDescribe(ptProfile(im), 1)],
+      ...(im.run_maxcpu ? [["Running processors", `${ptDescribe(ptRunning(im), 0)} online; ${ptDescribe(ptRunning(im), 1)} reserved`]] : []),
+      ["Main storage", `${im.mainsize} MB`],
       ["PSW (" + (im.target_cpu || "-") + ")", im.psw || "-"],
       ["Disabled wait PSW", im.disabled_wait || "-"],
       ["MIPS", im.mips?.toFixed?.(2)], ["SIO rate", im.sios],
@@ -1497,7 +1527,8 @@ function cpDetails(o) {
     const im = cpc && cpc.images.find((x) => x.name === o.image.name);
     const v = (im?.cpus || {})[o.cp];
     const cur = im ? { kind: "cp", cpc, image: im, cp: o.cp } : o;
-    inst.replaceChildren(kv([["CP", o.cp], ["Image", `${o.cpc.name}.${o.image.name}`], ["Status", objStatus(cur)],
+    const pt = PTYPES.find((x) => x[1] === o.cp.slice(0, 2));
+    inst.replaceChildren(kv([["CP", o.cp], ["Processor type", pt ? `${pt[0]} (${pt[2]})` : o.cp.slice(0, 2)], ["CPU address", o.cp.slice(2)], ["Image", `${o.cpc.name}.${o.image.name}`], ["Status", objStatus(cur)],
       ["Utilization", v ? v.util + "%" : "-"], ["Target CP for PSW display", im?.target_cpu === o.cp.slice(2) ? "Yes" : "No"]]));
   };
   const listener = (ev) => { if (ev.type === "status" && evCpcId(ev) + "/" + ev.image === imgKey(o)) fill(); };
@@ -2759,7 +2790,7 @@ async function systemInfo(sel) {
     const nb = notebook([
       { title: "System", tab: "System", el: kv([["CPC name", r.cpc.name], ["Machine type", r.cpc.type], ["Model", r.cpc.model],
         ["Serial number", r.cpc.serial], ["Support Element", r.se.name], ["Console version", r.se.version],
-        ["Images defined", String(r.images.length)], ["Active images: CPs", String(cps)], ["Active images: storage", stor + " MB"]]) },
+        ["Images defined", String(r.images.length)], ["Active images: processors", String(cps)], ["Active images: storage", stor + " MB"]]) },
       { title: "Processor Emulation", tab: "Hercules", el: h("pre", { class: "mono sunken", style: { background: "#fff", padding: "6px", margin: 0, userSelect: "text", whiteSpace: "pre-wrap" } }, r.hercules.join("\n")) },
       { title: "Host Hardware", tab: "Host", el: kv([["Operating system", r.host.system], ["Architecture", r.host.machine],
         ["Processor", r.host.processor || "-"], ["Processors (cores)", String(r.host.processors)],
@@ -2767,9 +2798,9 @@ async function systemInfo(sel) {
         ["Load average", r.host.load.map((x) => x.toFixed(2)).join("  ")], ["Up", r.host.uptime ? up(r.host.uptime) : "-"],
         ["Data disk", `${gb(r.disk.free)} free of ${gb(r.disk.total)}`]]) },
       { title: "Images", tab: "Images", el: h("div", { class: "listbox sunken" }, h("table", { class: "details" },
-        h("thead", {}, h("tr", {}, ...["Image", "Status", "Mode", "CPs", "Storage", "Devices", "CHPIDs"].map((t) => h("th", {}, t)))),
-        h("tbody", {}, ...r.images.map((i) => h("tr", {}, h("td", {}, i.name), h("td", {}, i.status), h("td", {}, i.archmode),
-          h("td", { class: "num" }, i.numcpu), h("td", { class: "num" }, i.mainsize + " MB"), h("td", { class: "num" }, i.devices),
+        h("thead", {}, h("tr", {}, ...["Image", "Status", "Mode", "Architecture", "Processors", "Storage", "Devices", "CHPIDs"].map((t) => h("th", {}, t)))),
+        h("tbody", {}, ...r.images.map((i) => h("tr", {}, h("td", {}, i.name), h("td", {}, i.status), h("td", {}, i.mode), h("td", {}, i.archmode),
+          h("td", {}, i.processors), h("td", { class: "num" }, i.mainsize + " MB"), h("td", { class: "num" }, i.devices),
           h("td", {}, i.chpids.map((c) => "0." + c).join(" "))))))) },
     ]);
     const win = WM.create({
@@ -2821,8 +2852,8 @@ function cpcDetails(o) {
     ["Activation profile", c.activation_profile || "DEFAULT"], ["Last power-on reset", c.last_reset_profile ? `with ${c.last_reset_profile}` : "-"],
     ["Support Element", c.se?.name], ...(c.se?.url ? [["SE address", c.se.url]] : []),
     ...(c.se?.error ? [["Communication error", c.se.error]] : [])]), lockoutField(o));
-  const imgs = h("table", { class: "details" }, h("tr", {}, h("th", {}, "Image"), h("th", {}, "Status"), h("th", {}, "CPs"), h("th", {}, "Storage")),
-    c.images.map((i) => h("tr", {}, h("td", {}, i.name), h("td", {}, i.status), h("td", {}, i.numcpu), h("td", {}, i.mainsize + " MB"))));
+  const imgs = h("table", { class: "details" }, h("tr", {}, h("th", {}, "Image"), h("th", {}, "Status"), h("th", {}, "Mode"), h("th", {}, "Processors"), h("th", {}, "Storage")),
+    c.images.map((i) => h("tr", {}, h("td", {}, i.name), h("td", {}, i.status), h("td", {}, i.mode || "ESA/390"), h("td", {}, ptDescribe(ptProfile(i))), h("td", {}, i.mainsize + " MB"))));
   const nb = notebook([{ title: "Instance Information", tab: "Instance", el: gen }, { title: "Images", tab: "Images", el: imgs },
     { title: "Acceptable Status", tab: "Acceptable Status", el: acceptablePage(o) }]);
   const win = WM.create({
@@ -2887,11 +2918,11 @@ function monitorsDashboard(sel) {
       const d = h("details", { class: "dash", open: open.has(c.id) },
         h("summary", {}, `${c.name} details`),
         h("table", { class: "details" },
-          h("tr", {}, h("th", {}, "Partition"), h("th", {}, "Status"), h("th", {}, "CPs"), h("th", {}, "Processor activity"), h("th", {}, "MIPS"), h("th", {}, "SIO/s")),
+          h("tr", {}, h("th", {}, "Partition"), h("th", {}, "Status"), h("th", {}, "Processors"), h("th", {}, "Processor activity"), h("th", {}, "MIPS"), h("th", {}, "SIO/s")),
           c.images.map((i) => {
             const on = i.state !== "not_activated";
             return h("tr", {}, h("td", {}, i.name), h("td", {}, i.status || ""),
-              h("td", { class: "num" }, on ? Object.keys(i.cpus || {}).length : "-"),
+              h("td", {}, on ? ptDescribe(ptRunning(i)) : "-"),
               h("td", { style: { width: "150px" } }, on ? actBar(cpUtil(i.cpus)) : actBar(null)),
               h("td", { class: "num" }, on ? (i.mips || 0).toFixed(1) : "-"), h("td", { class: "num" }, on ? i.sios || 0 : "-"));
           })));
@@ -3293,6 +3324,7 @@ async function profileWindow(cpc, name, isNew) {
     description: "", archmode: "z/Arch", mainsize: 1024, numcpu: 1, cpumodel: cpc.type || "3906", lparnum: "01", ostailor: "LINUX",
     devices: ["# devnum devtype arguments", "# 0120 3390 /path/to/disk.cckd", "# 0009 3215-C / noprompt"],
     statements: [], load: { address: "", loadparm: "", parm: "", clear: true, store_status: false, timeout: 60 }, auto_load: false,
+    mode: "ESA/390",
   };
   if (!isNew) {
     try { prof = await api("GET", imgPath(cpc.id, name, "profile")); }
@@ -3304,8 +3336,7 @@ async function profileWindow(cpc, name, isNew) {
     lparnum: T("p-lparnum", prof.lparnum, { maxlength: 2, style: { width: "4em" } }),
     ostailor: h("select", { id: "p-ost" }, ["LINUX", "OS/390", "Z/OS", "VSE", "VM", "Z/VM", "QUIET", "NULL"].map((v) => h("option", { selected: v === prof.ostailor }, v))),
     arch: h("select", { id: "p-arch" }, ["z/Arch", "ESA/390", "S/370"].map((v) => h("option", { selected: v === prof.archmode }, v))),
-    numcpu: T("p-cpu", prof.numcpu, { type: "number", min: 1, max: 64, style: { width: "6em" } }),
-    reserved: T("p-rcpu", Math.max((prof.maxcpu || 0) - (prof.numcpu || 1), 0), { type: "number", min: 0, max: 63, style: { width: "6em" } }),
+    pmode: h("select", { id: "p-mode" }, Object.keys(PMODES).map((v) => h("option", { selected: v === (prof.mode || "ESA/390") }, v))),
     model: T("p-model", prof.cpumodel, { maxlength: 4, style: { width: "6em" } }),
     mainsize: T("p-main", prof.mainsize, { type: "number", min: 16, max: 65536, style: { width: "8em" } }),
     ldaddr: T("p-ldaddr", prof.load?.address, { style: { width: "100%" } }),
@@ -3320,13 +3351,36 @@ async function profileWindow(cpc, name, isNew) {
     osc3215: T("p-osc3215", (prof.osc3215 || []).join(" "), { style: { width: "12em" } }),
     stmts: h("textarea", { rows: 6, style: { width: "100%" } }, (prof.statements || []).join("\n")),
   };
+  // processor table: the types the partition's mode allows
+  const procVals = Object.assign(ptEmpty(), prof.processors || { CP: [prof.numcpu || 1, Math.max((prof.maxcpu || 0) - (prof.numcpu || 1), 0)] });
+  const procBody = h("tbody"), procHint = h("p", { class: "hint" });
+  const procIn = {};
+  function procRows() {
+    for (const [t, [a, b]] of Object.entries(procIn)) procVals[t] = [+a.value || 0, +b.value || 0];
+    const types = ptAllowed(f.pmode.value, cpc.type);
+    for (const k of Object.keys(procIn)) delete procIn[k];
+    procBody.replaceChildren(...types.map((t) => {
+      const N = (v) => h("input", { type: "number", min: 0, max: 64, value: v, style: { width: "5em" } });
+      procIn[t] = [N(procVals[t][0]), N(procVals[t][1])];
+      return h("tr", {}, h("td", {}, `${t} - ${PTYPES.find((x) => x[0] === t)[2]}`), h("td", {}, procIn[t][0]), h("td", {}, procIn[t][1]));
+    }));
+    procHint.textContent = (f.pmode.value === "LINUX Only" ? "A LINUX Only partition has either CPs or IFLs, not both. " : "") +
+      (PMODES[f.pmode.value].includes("zAAP") && !types.includes("zAAP") ? `Machine type ${cpc.type} has no zAAPs. ` : "") +
+      "Initial and reserved processors together are at most 64.";
+  }
+  f.pmode.onchange = procRows;
+  procRows();
   const preview = h("pre", { class: "mono sunken", style: { background: "#fff", padding: "6px", margin: 0, maxHeight: "220px", overflow: "auto", userSelect: "text" } }, prof.generated_config || "(shown after the profile is saved)");
   const nb = notebook([
     { title: "General", el: h("div", { class: "form" }, ...field("Profile name", h("b", {}, name)), ...field("Description", f.desc),
-        ...field("Partition number", f.lparnum, "hex, 01-7F"), ...field("Operating system", f.ostailor, "tailors Hercules tracing")) },
-    { title: "Processor", el: h("div", { class: "form" }, ...field("Architecture mode", f.arch), ...field("Initial CPs", f.numcpu, "online at activation"),
-        ...field("Reserved CPs", f.reserved, "can be configured online later"),
-        ...field("CPU model", f.model, "machine type in the CPU ID")) },
+        ...field("Partition number", f.lparnum, "hex, 01-7F"), ...field("Mode", f.pmode, "decides the processor types"),
+        ...field("Operating system", f.ostailor, "tailors Hercules tracing")) },
+    { title: "Processor", el: h("div", {}, h("div", { class: "form" }, ...field("Architecture mode", f.arch),
+        ...field("CPU model", f.model, "machine type in the CPU ID")),
+        h("p", {}, "Logical processor assignment: initial processors are online at activation; reserved ones can be configured online later."),
+        h("div", { class: "listbox sunken" }, h("table", { class: "details" },
+          h("thead", {}, h("tr", {}, h("th", {}, "Processor type"), h("th", {}, "Initial"), h("th", {}, "Reserved"))), procBody)),
+        procHint) },
     { title: "Storage", el: h("div", { class: "form" }, ...field("Central storage (MB)", f.mainsize)) },
     { title: "Load", el: h("div", { class: "form" }, ...field("Load address", f.ldaddr), h("div", {}), h("div", { class: "hint" }, "Device number or path of a .ins file on the SE"),
         ...field("Load parameter", f.ldlp), ...field("OS parameter", f.ldparm),
@@ -3351,7 +3405,8 @@ async function profileWindow(cpc, name, isNew) {
   async function save() {
     const body = {
       description: f.desc.value, lparnum: f.lparnum.value, ostailor: f.ostailor.value, archmode: f.arch.value,
-      numcpu: +f.numcpu.value, maxcpu: +f.numcpu.value + +f.reserved.value, cpumodel: f.model.value, mainsize: +f.mainsize.value,
+      mode: f.pmode.value, processors: Object.assign(ptEmpty(), Object.fromEntries(Object.entries(procIn).map(([t, [a, b]]) => [t, [+a.value || 0, +b.value || 0]]))),
+      cpumodel: f.model.value, mainsize: +f.mainsize.value,
       load: { address: f.ldaddr.value, loadparm: f.ldlp.value, parm: f.ldparm.value, clear: f.ldclear.checked,
         store_status: f.ldstore.checked && !f.ldclear.checked, timeout: +f.ldtmo.value },
       auto_load: f.autoload.checked,

@@ -27,6 +27,7 @@ from .hercules import HERCULES_BIN, HerculesImage, build_config
 from .media import MediaLibrary, chpid_type, device_class, option, parse_devlist, profile_devices, OPTION_RE
 from .osa import OsaFacilities
 from .reset import ResetProfiles
+from . import processors as ptypes
 
 NAME_RE = re.compile(r"^[A-Z0-9][A-Z0-9_]{0,7}$")
 CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
@@ -35,6 +36,7 @@ DEFAULT_PROFILE = {
     "description": "",
     "archmode": "z/Arch",
     "mainsize": 1024,
+    "mode": ptypes.DEFAULT_MODE,
     "numcpu": 1,
     "maxcpu": 0,
     "cpumodel": "3906",
@@ -141,6 +143,8 @@ class SupportElement:
             s["description"] = prof.get("description", "")
             s["numcpu"] = prof.get("numcpu", 1)
             s["maxcpu"] = max(int(prof.get("maxcpu") or 0), s["numcpu"])
+            s["processors"] = ptypes.of_profile(prof)
+            s["mode"] = prof.get("mode", ptypes.DEFAULT_MODE)
             s["mainsize"] = prof.get("mainsize", 0)
             s["archmode"] = prof.get("archmode", "z/Arch")
             s["unread_hw"] = 0
@@ -458,46 +462,58 @@ class SupportElement:
 
     async def _lp_add(self, img, profile: dict, body: dict):
         """Logical Processor Add: raise the image's initial (online) and
-        reserved CPs on the running system (Hercules MAXCPU, then NUMCPU,
-        which starts the new CPs), in the image profile, or both.  Values
-        can only go up: this task adds processors."""
+        reserved processors of each type on the running system, in the image
+        profile, or both.  Values can only go up: this task adds processors.
+        On the running system a reserved address is configured online with
+        Hercules' cf command (Hercules gives it the type first, with
+        ENGINES); more reserved processors raise MAXCPU, which Hercules
+        allows only while the image's CPs are stopped."""
         def bad(text):
             return web.json_response({"error": text}, status=400)
         try:
-            initial, reserved = int(body.get("initial")), int(body.get("reserved"))
-        except (TypeError, ValueError):
-            return bad("Give the initial and reserved numbers of CPs")
-        mode = body.get("mode")
-        if mode not in ("change", "save", "both"):
+            new = {t: [int(v) for v in (body.get("processors", {}).get(t) or [0, 0])][:2] for t in ptypes.TYPE_NAMES}
+        except (TypeError, ValueError, AttributeError):
+            return bad("Give the initial and reserved number of each processor type")
+        how = body.get("mode")
+        if how not in ("change", "save", "both"):
             return bad("Choose Change Running System, Save to Profiles, or Save and Change")
-        if initial < 1 or reserved < 0 or initial + reserved > 64:
-            return bad("Initial and reserved CPs together are 1 to 64")
+        mode = profile.get("mode", ptypes.DEFAULT_MODE)
+        err = ptypes.check(mode, new, self.cpc.get("type", ""))
+        if err:
+            return bad(err)
         targets = []
-        if mode in ("change", "both"):
-            if not img.running or img.state != "active" or not img.run_numcpu:
+        online = {int(k[2:], 16) for k in img.cpus}
+        if how in ("change", "both"):
+            if not img.running or img.state != "active" or not img.run_maxcpu:
                 return bad("The image is not active: use Save to Profiles")
-            targets.append(("running system", img.run_numcpu, img.run_maxcpu - img.run_numcpu))
-        p_init = int(profile.get("numcpu", 1))
-        if mode in ("save", "both"):
-            targets.append(("profile", p_init, max(int(profile.get("maxcpu") or 0), p_init) - p_init))
-        for where, cur_i, cur_r in targets:
-            if initial < cur_i or reserved < cur_r:
-                return bad(f"Logical Processor Add only adds processors: the {where} has {cur_i} initial "
-                           f"and {cur_r} reserved CPs")
-        if all((initial, reserved) == (i, r) for _, i, r in targets):
-            return bad("No change: raise the initial or reserved CPs")
-        if mode in ("change", "both"):
-            if initial + reserved > img.run_maxcpu:
-                await img.command(f"maxcpu {initial + reserved}")
-            if initial > img.run_numcpu:
-                await img.command(f"numcpu {initial}")
+            targets.append(("running system", ptypes.running(img.engines, online, img.run_maxcpu)))
+        if how in ("save", "both"):
+            targets.append(("profile", ptypes.of_profile(profile)))
+        for where, cur in targets:
+            for t in ptypes.TYPE_NAMES:
+                if new[t][0] < cur[t][0] or new[t][1] < cur[t][1]:
+                    return bad(f"Logical Processor Add only adds processors: the {where} has {cur[t][0]} initial "
+                               f"and {cur[t][1]} reserved {t}s")
+        if all(new == cur for _, cur in targets):
+            return bad("No change: raise the initial or reserved processors")
+        if how in ("change", "both"):
+            total, codes, turn_on = ptypes.plan_add(img.engines, online, img.run_maxcpu, new)
+            if total > img.run_maxcpu:
+                await img._hw("SE0010I", f"Command: maxcpu {total}")
+                lines = await img.query(f"maxcpu {total}", quiet=0.3, limit=2.0)
+                if any("HHC02389E" in l for l in lines):
+                    return bad("Hercules adds reserved processors (MAXCPU) only while all the image's CPs are "
+                               "stopped. Stop All, then try again, or use Save to Profiles.")
+            await img.command("engines " + ptypes.engines_text(codes))
+            for a in turn_on:
+                await img.command(f"cpu {a:02X} cf on")
             await img.send("qproc")
-        if mode in ("save", "both"):
-            profile["numcpu"] = initial
-            profile["maxcpu"] = initial + reserved
+        if how in ("save", "both"):
+            profile["processors"] = new
+            profile["numcpu"], profile["maxcpu"] = ptypes.totals(new)
             self.config.save()
             await self._emit({"type": "inventory"})
-        return {"initial": initial, "reserved": reserved}
+        return {"processors": new}
 
     async def _start_load(self, img, ld: dict, user, after=(), label="") -> int:
         """Start a load and watch it: store status first for a Normal load
@@ -680,6 +696,7 @@ class SupportElement:
             prof = self.config.data["images"].get(name, {})
             images.append({"name": name, "status": img.status_text(), "archmode": prof.get("archmode", ""),
                            "numcpu": prof.get("numcpu", 1), "mainsize": prof.get("mainsize", 0),
+                           "processors": ptypes.describe(ptypes.of_profile(prof)), "mode": prof.get("mode", ptypes.DEFAULT_MODE),
                            "cpu_id": f"{prof.get('lparnum', '01')}{self.cpc.get('serial', '')[-4:]} {prof.get('cpumodel') or self.cpc.get('type', '')}",
                            "devices": len(profile_devices(prof.get("devices", []))),
                            "chpids": [c["id"] for c in self.chpids(name)]})
@@ -696,6 +713,9 @@ class SupportElement:
         if prof is None:
             raise web.HTTPNotFound(text='{"error":"No such profile"}', content_type="application/json")
         out = dict(prof, name=name)
+        out["mode"] = prof.get("mode", ptypes.DEFAULT_MODE)
+        out["processors"] = ptypes.of_profile(prof)
+        out["processor_types"] = {m: ptypes.allowed(m, self.cpc.get("type", "")) for m in ptypes.MODES}
         out["generated_config"] = build_config(dict(prof, cpuserial=self.cpc.get("serial"), lparname=name))
         return web.json_response(out)
 
@@ -716,12 +736,27 @@ class SupportElement:
             return web.json_response({"error": "Architecture mode must be z/Arch, ESA/390 or S/370"}, status=400)
         prof["archmode"] = body.get("archmode", prof["archmode"])
         prof["mainsize"] = int(body.get("mainsize", prof["mainsize"]))
-        prof["numcpu"] = int(body.get("numcpu", prof["numcpu"]))
-        prof["maxcpu"] = int(body.get("maxcpu", prof.get("maxcpu") or 0) or 0)
-        if not (16 <= prof["mainsize"] <= 65536 and 1 <= prof["numcpu"] <= 64):
-            return web.json_response({"error": "Storage must be 16-65536 MB and CPs 1-64"}, status=400)
-        if prof["maxcpu"] and not prof["numcpu"] <= prof["maxcpu"] <= 64:
-            return web.json_response({"error": "Initial and reserved CPs together are at most 64"}, status=400)
+        if not 16 <= prof["mainsize"] <= 65536:
+            return web.json_response({"error": "Storage must be 16-65536 MB"}, status=400)
+        mode = str(body.get("mode", prof.get("mode") or ptypes.DEFAULT_MODE))
+        if "processors" in body:
+            try:
+                procs = {t: [int(v) for v in (body["processors"].get(t) or [0, 0])][:2] for t in ptypes.TYPE_NAMES}
+            except (TypeError, ValueError, AttributeError):
+                return web.json_response({"error": "Give the initial and reserved number of each processor type"}, status=400)
+            if any(len(v) != 2 for v in procs.values()):
+                return web.json_response({"error": "Give the initial and reserved number of each processor type"}, status=400)
+        elif "numcpu" in body or "maxcpu" in body:
+            n = int(body.get("numcpu", prof["numcpu"]))
+            procs = ptypes.of_profile({"numcpu": n, "maxcpu": int(body.get("maxcpu", 0) or 0)})
+        else:
+            procs = ptypes.of_profile(prof)
+        err = ptypes.check(mode, procs, self.cpc.get("type", ""))
+        if err:
+            return web.json_response({"error": err}, status=400)
+        prof["mode"] = mode
+        prof["processors"] = procs
+        prof["numcpu"], prof["maxcpu"] = ptypes.totals(procs)
         prof["cpumodel"] = clean(body.get("cpumodel", prof["cpumodel"]), "CPU model", 4)
         prof["lparnum"] = clean(body.get("lparnum", prof["lparnum"]), "Partition number", 2)
         prof["ostailor"] = clean(body.get("ostailor", prof["ostailor"]), "OS tailor", 8)

@@ -15,6 +15,8 @@ import signal
 import time
 from collections import deque
 
+from . import processors
+
 HERCULES_BIN = os.environ.get("HERCULES_BIN", "/opt/hercules/bin/hercules")
 
 # Responses to the commands we send ourselves for polling are kept out of the
@@ -22,6 +24,7 @@ HERCULES_BIN = os.environ.get("HERCULES_BIN", "/opt/hercules/bin/hercules")
 _QPROC_LINE = re.compile(r"^HHC17009I PROC (\w\w)(\w\w) (.) +(\d+)%")
 _QPROC_HDR = re.compile(r"^HHC17007I NumCPU = (\d+).*MaxCPU = (\d+)")
 _MSGID = re.compile(r"^(HHC\d{5}[A-Z])\s?(.*)$")
+_ENGINE_SET = re.compile(r"^HHC00827I Processor \w\w([0-9A-F]{2}): engine [0-9A-F]+ type \d+ set: (\w\w)")
 _DISABLED_WAIT = re.compile(r"HHC00809I Processor (\w+): disabled wait state (\S+ \S+)")
 
 
@@ -33,6 +36,8 @@ def build_config(profile: dict) -> str:
         f"MAINSIZE  {int(profile.get('mainsize', 1024))}",
         f"NUMCPU    {int(profile.get('numcpu', 1))}",
         f"MAXCPU    {max(int(profile.get('maxcpu', 0) or 0), int(profile.get('numcpu', 1)))}",
+        ("ENGINES   " + processors.engines_text(processors.engines(processors.of_profile(profile))))
+        if profile.get("processors") else "",
         f"CPUMODEL  {profile.get('cpumodel', '3906')}",
         f"CPUSERIAL {profile.get('cpuserial', '000001')}",
         f"LPARNAME  {profile.get('lparname', profile.get('name', 'IMAGE1'))[:8]}",
@@ -74,6 +79,7 @@ class HerculesImage:
         self.instcount = 0
         self.run_numcpu = 0           # Hercules NUMCPU and MAXCPU now (qproc)
         self.run_maxcpu = 0
+        self.engines = []             # Hercules engine type (CP, AP, IP, IL, CF) by CPU address
         self.ipl_at = None           # monotonic time Hercules echoed an ipl command
         self.ipl_error = None        # why the last ipl failed ("ipl failed: ...")
         self.ipl_ran = False         # a CP ran past the IPL PSW since the last ipl
@@ -108,6 +114,7 @@ class HerculesImage:
             "target_cpu": self.target_cpu,
             "run_numcpu": self.run_numcpu,
             "run_maxcpu": self.run_maxcpu,
+            "engines": self.engines,
             "mips": self.mips,
             "sios": self.sios,
             "disabled_wait": self.disabled_wait,
@@ -150,6 +157,7 @@ class HerculesImage:
         with open(cfg_path, "w") as f:
             f.write(build_config(profile))
         self.state = "activating"
+        self.engines = processors.engines(processors.of_profile(profile))
         self.cpus = {}
         self.disabled_wait = None
         self.checkstop = False
@@ -276,6 +284,11 @@ class HerculesImage:
             self.ipl_ran = False
             self.checkstop = False
             self.disabled_wait = None
+        m = _ENGINE_SET.match(line)
+        if m:
+            a = int(m.group(1), 16)
+            self.engines += ["CP"] * (a + 1 - len(self.engines))
+            self.engines[a] = m.group(2)
         if "ipl failed" in line:
             self.ipl_error = line.split("ipl failed:", 1)[-1].strip()
         if self._capture is not None:
@@ -331,14 +344,17 @@ class HerculesImage:
                     self.sios = int(line[5:])
                 except ValueError:
                     pass
-            elif line.startswith("CPUPCT") and line[6:8].isdigit():
-                cpu = "CP" + line[6:8]
+            elif line.startswith("CPUPCT") and "=" in line:
+                # CPUPCTnn: nn is the CPU address in decimal (dyngui's
+                # "CPUPCT%02d"), whatever the engine type
                 try:
+                    addr = "%02X" % int(line[6:line.index("=")])
                     pct = int(line.split("=", 1)[1])
                 except ValueError:
                     continue
-                if cpu in self.cpus:
-                    self.cpus[cpu]["util"] = pct
+                for cpu in self.cpus:
+                    if cpu[2:] == addr:
+                        self.cpus[cpu]["util"] = pct
             await self._emit_status()
 
     async def _poll(self):

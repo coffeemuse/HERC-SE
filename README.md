@@ -67,7 +67,7 @@ area (right), with resizable borders.
 |---|---|---|
 | Daily | Activate, Reset Normal, Deactivate, Start All, Stop All, Details (HMC: also Grouping) | starts/ends Hercules (for a CPC, per its reset profile), `sysreset`, `startall`, `stopall` |
 | CPC Recovery (HMC: Recovery) | Start All, Stop All, Reset Normal, Reset Clear, Load, Load from Removable Media or Server, Power-on Reset, PSW Restart, Interrupt (HMC: also the integrated consoles, Single Object Operations) | `sysclear`, `iplc`/`ipl`, `store`, `sclproot`, `restart`, `ext` |
-| CPC Operational Customization | Customize Activation Profiles, New Image Profile, Logical Processor Add | generates `hercules.cnf`; `maxcpu`, `numcpu` |
+| CPC Operational Customization | Customize Activation Profiles, New Image Profile, Logical Processor Add | generates `hercules.cnf`; `maxcpu`, `engines`, `cf` |
 | CPC Configuration (HMC: Configuration) | Details (SE), System I/O Configuration Analyzer | `devlist` |
 | CP Toolbox (SE) | Start, Stop (single CPs), Alter/Display, Store Status, PSW Restart, Interrupt, Hercules Command | `cpu`, `start`, `stop`, `psw`, `gpr`, `cr`, `r`, `v`, `store` |
 | Object Definition (HMC) | Add Object Definition, Remove Object Definition | |
@@ -105,12 +105,35 @@ Every task list also has Hardware Messages and Operating System Messages.
   wait state. It fails if Hercules reports an error, the processor enters a
   disabled wait or a check-stop, or the time-out passes; the window shows the
   result and Hardware Messages records it (SE0030I / SE0031E).
+* **Processor types.** As in the SE guide (appendix A), an image profile gives the
+  partition a *Mode* (General page) and, on the Processor page, an initial and a
+  reserved number of each processor type the mode allows:
+
+  | Mode | Processor types |
+  |---|---|
+  | ESA/390 | CP, zAAP, zIIP (zAAPs and zIIPs need an initial CP) |
+  | ESA/390 TPF | CP |
+  | Coupling facility | CP, ICF |
+  | LINUX Only | CP or IFL (not both) |
+  | z/VM | CP, zAAP, zIIP, IFL, ICF |
+
+  zAAPs are offered only on machine types that had them (up to the zEC12 and
+  zBC12, types 2094-2828); a 3906 has none. Up to 64 processors in all. The
+  profile becomes Hercules' `ENGINES` statement (CP, AP, IP, IL, CF), with the
+  initial processors at the first CPU addresses. A processor is named by its
+  type and address, as Hercules names it: IP02 is a zIIP at address 2, and its
+  Details show the type. Image details, CPC details, System Information and the
+  Monitors Dashboard show the processors by type. Older profiles are read as
+  general CPs in ESA/390 mode.
 * **Logical Processor Add** (System Programmer; Operational Customization) shows an
-  active image's running and profile values of initial and reserved CPs, and takes
-  new ones, which may only go up. *Change Running System* raises Hercules'
-  `maxcpu` and starts the new CPs with `numcpu`, without reactivating; *Save to
-  Profiles* writes them to the image profile (the Processor page now has
-  *Initial* and *Reserved* CPs); *Save and Change* does both.
+  image's running and profile numbers of initial and reserved processors of each
+  type, and takes new ones, which may only go up. *Change Running System* raises
+  Hercules' `maxcpu`, gives the reserved CPU addresses their types (`engines`)
+  and configures the new initial ones online (`cpu nn cf on`), without
+  reactivating; processors already online keep their address and type. Hercules
+  changes `maxcpu` only while all the image's CPs are stopped, so on a running
+  system use Stop All first (the task says so). *Save to Profiles* writes the
+  numbers to the image profile; *Save and Change* does both.
 * **Monitors Dashboard** (everyone; Monitor) shows each active image's processor
   use and channel activity as bars, with **System Activity** under it. System
   Activity has a summary view (processors, channels, or both, by CPC or by image)
@@ -121,6 +144,7 @@ Every task list also has Hardware Messages and Operating System Messages.
 | | |
 |---|---|
 | ![Load with store status and time-out](screenshots/37-load.png) | ![Logical Processor Add](screenshots/38-lp-add.png) |
+| ![Processor types in the image profile](screenshots/45-processor-types.png) | |
 | ![Monitors Dashboard](screenshots/40-monitors-dashboard.png) | ![System Activity](screenshots/41-system-activity.png) |
 
 * **Integrated 3270 Console** and **Integrated ASCII Console** (HMC only, in the

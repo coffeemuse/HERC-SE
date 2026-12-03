@@ -110,7 +110,7 @@ class SELink:
             if cpc["name"] == event.get("cpc"):
                 for i, img in enumerate(cpc["images"]):
                     if img["name"] == event["image"]:
-                        keep = {k: img.get(k) for k in ("description", "numcpu", "maxcpu", "mainsize", "archmode")}
+                        keep = {k: img.get(k) for k in ("description", "numcpu", "maxcpu", "mainsize", "archmode", "processors", "mode")}
                         cpc["images"][i] = dict(event["summary"], **keep)
 
 
