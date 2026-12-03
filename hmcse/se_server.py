@@ -10,12 +10,14 @@ import asyncio
 import os
 import re
 import secrets
+import socket
 import time
 
 from aiohttp import web
 
 from . import common
 from .common import ACTION_ROLE, Console, ConfigFile
+from .console import TelnetConsole, console_devices
 from .hercules import HerculesImage, build_config
 
 NAME_RE = re.compile(r"^[A-Z0-9][A-Z0-9_]{0,7}$")
@@ -34,6 +36,8 @@ DEFAULT_PROFILE = {
     "statements": [],
     "load": {"address": "", "loadparm": "", "parm": "", "clear": True},
     "auto_load": False,
+    "console3270": "",
+    "console_ascii": "",
 }
 
 
@@ -118,6 +122,7 @@ class SupportElement:
         r.add_get("/api/cpcs/{cpc}/images/{image}/profile", self.get_profile)
         r.add_put("/api/cpcs/{cpc}/images/{image}/profile", self.put_profile)
         r.add_delete("/api/cpcs/{cpc}/images/{image}/profile", self.delete_profile)
+        r.add_get("/api/cpcs/{cpc}/images/{image}/console/{kind}", self.console_ws)
         r.add_get("/api/se/token", self.get_token)
         r.add_post("/api/se/token", self.new_token)
         app.on_shutdown.append(self.shutdown)
@@ -175,6 +180,7 @@ class SupportElement:
             prof["cpuserial"] = self.cpc.get("serial", "000001")
             prof["cpumodel"] = profile.get("cpumodel") or self.cpc.get("type", "3906")
             prof["lparname"] = img.name
+            prof["cnslport"] = free_port()
             await img.activate(prof)
             ld = profile.get("load", {})
             if profile.get("auto_load") and ld.get("address"):
@@ -290,6 +296,12 @@ class SupportElement:
                             "parm": clean(ld.get("parm", ""), "Parameter", 64),
                             "clear": bool(ld.get("clear", True))}
         prof["auto_load"] = bool(body.get("auto_load", prof["auto_load"]))
+        for key in ("console3270", "console_ascii"):
+            if key in body:
+                v = clean(body[key], "Console device", 4).upper()
+                if v and not re.match(r"^[0-9A-F]{1,4}$", v):
+                    return web.json_response({"error": "A console device must be a hexadecimal device number"}, status=400)
+                prof[key] = v.zfill(4) if v else ""
         new = name not in self.config.data["images"]
         self.config.data["images"][name] = prof
         self.config.save()
@@ -311,6 +323,65 @@ class SupportElement:
         await self._emit({"type": "inventory"})
         return web.json_response({"ok": True})
 
+    async def console_ws(self, request):
+        """Relay an integrated console between the HMC and Hercules' console
+        port.  Only an HMC (with this SE's API token) may open one, and only
+        one session per console of each image."""
+        user, role = self.console.require(request, "operator")
+        if role != "machine":
+            raise web.HTTPForbidden(text='{"error":"Integrated consoles are opened from the Hardware Management Console"}',
+                                    content_type="application/json")
+        img = self.image(request)
+        kind = request.match_info["kind"]
+        if kind not in ("3270", "ascii"):
+            raise web.HTTPNotFound()
+        ws = web.WebSocketResponse(heartbeat=30, max_msg_size=1 << 20)
+        await ws.prepare(request)
+
+        async def fail(text):
+            await ws.send_json({"type": "error", "text": text})
+            await ws.close()
+            return ws
+
+        if not img.running or not img.cnslport:
+            return await fail("The image is not activated. Activate it, then Load the operating system.")
+        prof = self.config.data["images"].get(img.name, {})
+        devs = console_devices(prof.get("devices", []))
+        devnum = prof.get("console3270" if kind == "3270" else "console_ascii") or (devs[kind][0] if devs[kind] else "")
+        if not devnum:
+            need = "a SYSG or 3270 device" if kind == "3270" else "a 3215 or 1052 device (not -C)"
+            return await fail(f"The image profile defines no console device for this task. Add {need} on the I/O page of the activation profile.")
+        holder = img.console_sessions.get(kind)
+        if holder:
+            return await fail(f"The console is in use by {holder}. One console session is allowed for each image.")
+        tel = TelnetConsole(img.cnslport, kind, devnum)
+        try:
+            await tel.connect()
+        except Exception as e:
+            return await fail(f"Could not reach the image's console port: {e}")
+        img.console_sessions[kind] = user
+        self.console.log_event(user, f"Opened integrated {kind.upper()} console on {self.cpc['name']}.{img.name} ({devnum})")
+        await ws.send_json({"type": "connected", "device": devnum, "kind": kind})
+
+        async def from_host():
+            async for data in tel.read():
+                await ws.send_bytes(data)
+            if not ws.closed:
+                await ws.send_json({"type": "closed", "text": "The image ended the console session."})
+                await ws.close()
+
+        pump = asyncio.create_task(from_host())
+        try:
+            async for msg in ws:
+                if msg.type == web.WSMsgType.BINARY:
+                    await tel.send(msg.data)
+        finally:
+            pump.cancel()
+            tel.close()
+            img.console_sessions.pop(kind, None)
+            self.console.log_event(user, f"Closed integrated {kind.upper()} console on {self.cpc['name']}.{img.name}")
+        return ws
+
     async def get_token(self, request):
         self.console.require(request, "admin")
         return web.json_response({"api_token": self.config.data.get("api_token")})
@@ -329,6 +400,13 @@ class SupportElement:
                     await img.deactivate()
                 except Exception:
                     pass
+
+
+def free_port() -> int:
+    """A free TCP port on the loopback interface for an image's console port."""
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
 
 
 def main():

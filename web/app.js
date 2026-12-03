@@ -368,7 +368,7 @@ function renderTasks(unread) {
   const tl = TASK_LISTS[S.taskList];
   areas.taskTitle.textContent = `${tl.name} Tasks`;
   const sel = selected();
-  areas.tasks.replaceChildren(...tl.tasks.map((id) => {
+  areas.tasks.replaceChildren(...tl.tasks.filter((id) => !TASKS[id].hmcOnly || S.session.mode === "hmc").map((id) => {
     const t = TASKS[id];
     const ok = taskApplies(t, sel);
     const el = iconEl({
@@ -394,7 +394,7 @@ function taskApplies(t, sel) {
 
 const TASK_LISTS = {
   daily: { name: "Daily", tasks: ["hwmsg", "osmsg", "activate", "reset_normal", "deactivate", "start_all", "stop_all", "details", "activity"] },
-  recovery: { name: "Recovery", tasks: ["hwmsg", "osmsg", "load", "reset_normal", "reset_clear", "psw_restart", "interrupt", "start_all", "stop_all", "store_status"] },
+  recovery: { name: "Recovery", tasks: ["hwmsg", "osmsg", "console3270", "consoleAscii", "load", "reset_normal", "reset_clear", "psw_restart", "interrupt", "start_all", "stop_all", "store_status"] },
   custom: { name: "Operational Customization", tasks: ["profiles", "new_profile", "details"] },
   toolbox: { name: "CP Toolbox", tasks: ["display", "hercules", "activity", "hwmsg"] },
 };
@@ -411,6 +411,8 @@ const TASKS = {
   stop_all: { label: "Stop All", icon: ICONS.stop, target: "both", action: "stop_all", confirm: true, help: "Stop all CPs" },
   psw_restart: { label: "PSW Restart", icon: ICONS.restart, target: "image", action: "psw_restart", confirm: true, help: "Restart interruption" },
   interrupt: { label: "Interrupt", icon: ICONS.interrupt, target: "image", action: "interrupt", help: "External (interrupt key) interruption" },
+  console3270: { label: "Integrated 3270 Console", icon: ICONS.console3270, target: "image", hmcOnly: true, help: "A 3270 console for the image's operating system, through the SE (one per image)" },
+  consoleAscii: { label: "Integrated ASCII Console", icon: ICONS.consoleAscii, target: "image", hmcOnly: true, help: "A line-mode ASCII console (3215/1052) for the image, through the SE (one per image)" },
   store_status: { label: "Store Status", icon: ICONS.store, target: "image", action: "store_status", help: "Store CP status at the save areas" },
   details: { label: "Details", icon: ICONS.details, target: "both", help: "Status and properties of the selected objects" },
   activity: { label: "System Activity", icon: ICONS.activity, target: "any", help: "CP utilization and MIPS of active images" },
@@ -447,7 +449,8 @@ async function runTask(id) {
     }
     return progress(t.label, objs, (o) => api("POST", imgPath(o.cpc.id, o.image.name, "actions/" + t.action), {}));
   }
-  ({ hwmsg: openHwMessages, osmsg: openOsMessages, load: openLoad, details: openDetails, activity: openActivity,
+  ({ hwmsg: openHwMessages, osmsg: openOsMessages, console3270: (s) => openConsoles(s, "3270"), consoleAscii: (s) => openConsoles(s, "ascii"),
+     load: openLoad, details: openDetails, activity: openActivity,
      profiles: openProfiles, new_profile: newProfile, display: openDisplay, hercules: openHercules })[id](sel);
 }
 
@@ -771,7 +774,9 @@ async function profileWindow(cpc, name, isNew) {
     ldparm: T("p-ldparm", prof.load?.parm, { style: { width: "100%" } }),
     ldclear: h("input", { type: "checkbox", checked: prof.load?.clear !== false }),
     autoload: h("input", { type: "checkbox", checked: !!prof.auto_load }),
-    devices: h("textarea", { rows: 14, style: { width: "100%" } }, (prof.devices || []).join("\n")),
+    devices: h("textarea", { rows: 11, style: { width: "100%" } }, (prof.devices || []).join("\n")),
+    con3270: T("p-c3270", prof.console3270, { maxlength: 4, style: { width: "6em" } }),
+    conAscii: T("p-cascii", prof.console_ascii, { maxlength: 4, style: { width: "6em" } }),
     stmts: h("textarea", { rows: 6, style: { width: "100%" } }, (prof.statements || []).join("\n")),
   };
   const preview = h("pre", { class: "mono sunken", style: { background: "#fff", padding: "6px", margin: 0, maxHeight: "220px", overflow: "auto", userSelect: "text" } }, prof.generated_config || "(shown after the profile is saved)");
@@ -785,7 +790,10 @@ async function profileWindow(cpc, name, isNew) {
         ...field("Load parameter", f.ldlp), ...field("OS parameter", f.ldparm),
         h("div", {}), h("label", {}, f.ldclear, "Clear storage on load"),
         h("div", {}), h("label", {}, f.autoload, "Load during activation")) },
-    { title: "I/O Configuration", tab: "I/O", el: h("div", {}, h("p", { class: "hint" }, "Hercules device statements, one per line: device number, device type, arguments."), f.devices) },
+    { title: "I/O Configuration", tab: "I/O", el: h("div", {}, h("p", { class: "hint" }, "Hercules device statements, one per line: device number, device type, arguments."), f.devices,
+        h("div", { class: "form", style: { marginTop: "8px" } },
+          ...field("Integrated 3270 console device", f.con3270, "blank: the SYSG device, else the first 3270"),
+          ...field("Integrated ASCII console device", f.conAscii, "blank: the first 3215 or 1052 (not -C)"))) },
     { title: "Advanced", el: h("div", {}, h("p", { class: "hint" }, "Extra Hercules configuration statements."), f.stmts, h("p", {}, "Generated configuration:"), preview) },
   ]);
   const win = WM.create({
@@ -801,6 +809,7 @@ async function profileWindow(cpc, name, isNew) {
       numcpu: +f.numcpu.value, cpumodel: f.model.value, mainsize: +f.mainsize.value,
       load: { address: f.ldaddr.value, loadparm: f.ldlp.value, parm: f.ldparm.value, clear: f.ldclear.checked },
       auto_load: f.autoload.checked,
+      console3270: f.con3270.value, console_ascii: f.conAscii.value,
       devices: f.devices.value.split("\n").filter((l) => l.trim() && !l.trim().startsWith("#")),
       statements: f.stmts.value.split("\n").filter((l) => l.trim()),
     };
@@ -817,6 +826,81 @@ async function profileWindow(cpc, name, isNew) {
     try { await api("DELETE", imgPath(cpc.id, name, "profile")); win.close(); refreshCpcs(); }
     catch (e) { showError(e.message, "Delete Profile"); }
   }
+}
+
+// ------------------------------------------------------- integrated consoles
+// HMC only.  The browser talks to the HMC, the HMC to the image's SE, and the
+// SE to the Hercules console port.  One console of each kind per image.
+
+const openConsoleWindows = new Map();
+
+function openConsoles(sel, kind) {
+  for (const o of expandImages(sel)) {
+    const key = `${kind}|${imgKey(o)}`;
+    if (openConsoleWindows.has(key)) { WM.focus(openConsoleWindows.get(key)); continue; }
+    consoleWindow(o, kind, key);
+  }
+}
+
+function consoleWindow(o, kind, key) {
+  const is3270 = kind === "3270";
+  const label = is3270 ? "Integrated 3270 Console" : "Integrated ASCII Console";
+  const host = h("div", { class: is3270 ? "t3270" : "tascii" });
+  const status = h("span", {}, "Connecting...");
+  let ws = null, term = null;
+  const sendBytes = (bytes) => { if (ws && ws.readyState === 1) ws.send(bytes); };
+
+  const keypad = is3270 ? (() => {
+    let shift = false;
+    const pfRow = h("div", { class: "keypad" });
+    const drawPf = () => pfRow.replaceChildren(...Array.from({ length: 12 }, (_, i) =>
+      h("button", { class: "pf", onclick: () => { term.aid(AID.PF[i + (shift ? 12 : 0)]); term.screen.focus(); } }, `PF${i + 1 + (shift ? 12 : 0)}`)),
+      h("button", { class: "pf", onclick: () => { shift = !shift; drawPf(); } }, shift ? "PF1-12" : "PF13-24"));
+    drawPf();
+    const k = (lbl, fn) => h("button", { class: "pf", onclick: () => { fn(); term.screen.focus(); } }, lbl);
+    return h("div", {},
+      h("div", { class: "keypad" },
+        k("Enter", () => term.aid(AID.ENTER)), k("Clear", () => term.aid(AID.CLEAR)),
+        k("PA1", () => term.aid(AID.PA1)), k("PA2", () => term.aid(AID.PA2)), k("PA3", () => term.aid(AID.PA3)),
+        k("Reset", () => { term.locked = false; term.insert = false; term.message = ""; term.render(); }),
+        k("Erase EOF", () => term.eraseEOF())),
+      pfRow,
+      h("div", { class: "hint" }, "Keys: Enter; F1-F12 = PF1-12, Shift+F1-F12 = PF13-24; Page Up/Down = PA1/PA2; Shift+Esc or Pause = Clear; Esc = Reset; End = Erase EOF; Insert toggles insert mode."));
+  })() : null;
+
+  const asciiInput = !is3270 ? h("input", { type: "text", style: { flex: 1 }, placeholder: "Input line (Enter sends it)" }) : null;
+  if (asciiInput) asciiInput.addEventListener("keydown", (e) => { if (e.key === "Enter") { term.input(asciiInput.value); asciiInput.value = ""; } });
+
+  const win = WM.create({
+    title: `${label} - ${objName(o)}`, width: is3270 ? 760 : 720, height: is3270 ? 620 : 480,
+    icon: is3270 ? ICONS.console3270 : ICONS.consoleAscii, status: true,
+    onClose: () => { openConsoleWindows.delete(key); if (ws) ws.close(); },
+    content: (c) => {
+      c.append(host);
+      if (keypad) c.append(keypad);
+      if (asciiInput) c.append(h("div", { style: { display: "flex", gap: "6px", paddingTop: "6px" } }, h("label", {}, "Input:"), asciiInput,
+        h("button", { class: "default", onclick: () => { term.input(asciiInput.value); asciiInput.value = ""; asciiInput.focus(); } }, "Send")));
+    },
+  });
+  openConsoleWindows.set(key, win);
+  win.setStatus(status);
+  term = is3270 ? new Term3270(host, sendBytes) : new TermAscii(host, sendBytes);
+  if (is3270) term.screen.focus(); else asciiInput.focus();
+
+  const url = (location.protocol === "https:" ? "wss://" : "ws://") + location.host + imgPath(o.cpc.id, o.image.name, "console/" + kind);
+  ws = new WebSocket(url);
+  ws.binaryType = "arraybuffer";
+  ws.onmessage = (m) => {
+    if (typeof m.data === "string") {
+      const ev = JSON.parse(m.data);
+      if (ev.type === "connected") status.textContent = `Connected to device ${ev.device}`;
+      else { status.textContent = ev.text; if (ev.type === "error") showError(ev.text, label); }
+      return;
+    }
+    const bytes = new Uint8Array(m.data);
+    if (is3270) term.process(bytes); else term.write(bytes);
+  };
+  ws.onclose = () => { if (!/^(The |Could|One|A )/.test(status.textContent)) status.textContent = "Disconnected"; if (is3270) { term.locked = true; term.render(); } };
 }
 
 // ------------------------------------------------------------ alter/display

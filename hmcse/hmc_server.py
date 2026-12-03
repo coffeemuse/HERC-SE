@@ -156,6 +156,7 @@ class HMC:
         r = app.router
         r.add_post("/api/setup", self.setup)
         r.add_get("/api/cpcs", self.list_cpcs)
+        r.add_get("/api/cpcs/{cpc}/images/{image}/console/{kind}", self.console_ws)
         r.add_route("*", "/api/cpcs/{cpc}/images/{image}/{rest:.*}", self.forward)
         r.add_get("/api/se-definitions", self.list_defs)
         r.add_post("/api/se-definitions", self.add_def)
@@ -209,6 +210,44 @@ class HMC:
         if request.method != "GET" and status < 300:
             self.console.log_event(user, f"{request.method} {rest} on {cpc_name}.{request.match_info['image']}")
         return web.json_response(data, status=status)
+
+    async def console_ws(self, request):
+        """Integrated 3270 / ASCII console: the browser talks to this HMC, which
+        relays to the SE that owns the image, which relays to Hercules."""
+        user, _ = self.console.require(request, "operator")
+        kind = request.match_info["kind"]
+        if kind not in ("3270", "ascii"):
+            raise web.HTTPNotFound()
+        link, cpc_name = self.link_for(request.match_info["cpc"])
+        image = request.match_info["image"]
+        ws = web.WebSocketResponse(heartbeat=30, max_msg_size=1 << 20)
+        await ws.prepare(request)
+        url = re.sub(r"^http", "ws", link.base) + f"/api/cpcs/{cpc_name}/images/{image}/console/{kind}"
+        try:
+            se_ws = await self.http.ws_connect(url, headers=link.headers(user), heartbeat=30, max_msg_size=1 << 20)
+        except Exception as e:
+            await ws.send_json({"type": "error", "text": f"Could not reach the Support Element: {e}"})
+            await ws.close()
+            return ws
+
+        async def from_se():
+            async for msg in se_ws:
+                if msg.type == aiohttp.WSMsgType.BINARY:
+                    await ws.send_bytes(msg.data)
+                elif msg.type == aiohttp.WSMsgType.TEXT:
+                    await ws.send_str(msg.data)
+            if not ws.closed:
+                await ws.close()
+
+        pump = asyncio.create_task(from_se())
+        try:
+            async for msg in ws:
+                if msg.type == web.WSMsgType.BINARY:
+                    await se_ws.send_bytes(msg.data)
+        finally:
+            pump.cancel()
+            await se_ws.close()
+        return ws
 
     async def list_defs(self, request):
         self.console.require(request, "operator")

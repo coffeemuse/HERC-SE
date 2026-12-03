@@ -47,6 +47,15 @@ const ICONS = (() => {
     addobj: s(`<rect x="12" y="3" width="20" height="38" fill="#3c3c46" stroke="#000"/><circle cx="35" cy="35" r="10" fill="#18a018" stroke="#000"/><rect x="33" y="28" width="4" height="14" fill="#fff"/><rect x="28" y="33" width="14" height="4" fill="#fff"/>`),
     removeobj: s(`<rect x="12" y="3" width="20" height="38" fill="#3c3c46" stroke="#000"/><circle cx="35" cy="35" r="10" fill="#c02020" stroke="#000"/><rect x="28" y="33" width="14" height="4" fill="#fff"/>`),
     key: s(`<circle cx="15" cy="24" r="9" fill="#e8c45a" stroke="#000"/><rect x="22" y="22" width="22" height="5" fill="#e8c45a" stroke="#000"/><rect x="36" y="27" width="4" height="7" fill="#e8c45a" stroke="#000"/>`),
+    // integrated consoles (original drawings)
+    console3270: s(`<rect x="3" y="5" width="42" height="30" fill="#c6c6c6" stroke="#000"/><rect x="6" y="8" width="36" height="23" fill="#000"/>
+      <rect x="9" y="11" width="16" height="2" fill="#2ee04a"/><rect x="9" y="15" width="24" height="2" fill="#40a0ff"/><rect x="9" y="19" width="12" height="2" fill="#ff4040"/>
+      <text x="24" y="29" font-size="7" font-family="Courier New" font-weight="bold" fill="#2ee04a" text-anchor="middle">3270</text>
+      <rect x="16" y="35" width="16" height="3" fill="#8a8a8a"/><rect x="6" y="38" width="36" height="6" fill="#c6c6c6" stroke="#000"/>`),
+    consoleAscii: s(`<rect x="3" y="5" width="42" height="30" fill="#c6c6c6" stroke="#000"/><rect x="6" y="8" width="36" height="23" fill="#000"/>
+      <text x="10" y="20" font-size="9" font-family="Courier New" font-weight="bold" fill="#e0e0e0">$ _</text>
+      <text x="24" y="29" font-size="7" font-family="Courier New" font-weight="bold" fill="#e0e0e0" text-anchor="middle">ASCII</text>
+      <rect x="16" y="35" width="16" height="3" fill="#8a8a8a"/><rect x="6" y="38" width="36" height="6" fill="#c6c6c6" stroke="#000"/>`),
     logoff: s(`<rect x="6" y="6" width="22" height="36" fill="#9aa0b8" stroke="#000"/><path d="M22 24 H44 M36 16 l8 8 -8 8" stroke="#c02020" stroke-width="4" fill="none"/>`),
     hmc: s(`<rect x="4" y="6" width="40" height="28" fill="#3c3c46" stroke="#000"/><rect x="7" y="9" width="34" height="22" fill="#2a3f8f"/><rect x="10" y="13" width="6" height="14" fill="#c6c6c6"/><rect x="18" y="13" width="6" height="14" fill="#c6c6c6"/><rect x="26" y="13" width="6" height="14" fill="#c6c6c6"/><rect x="16" y="34" width="16" height="4" fill="#9a9a9a"/><rect x="8" y="38" width="32" height="5" fill="#c6c6c6" stroke="#000"/>`),
   };

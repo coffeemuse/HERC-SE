@@ -55,6 +55,19 @@ onto it. Choose task lists in the **Task List** view:
 | Operational Customization | Customize Activation Profiles, New Image Profile | generates `hercules.cnf` |
 | CP Toolbox | Alter/Display (PSW, registers, storage), Hercules Command, System Activity | `psw`, `gpr`, `cr`, `r`, `v` |
 
+* **Integrated 3270 Console** and **Integrated ASCII Console** (HMC only, in the
+  Recovery task list): one console of each kind per image. The browser connects to
+  the HMC, the HMC to the image's SE, and the SE to the image's Hercules console
+  port, which listens only on 127.0.0.1. The SE accepts these sessions only from an
+  HMC holding its API token.
+  * 3270: a 3278 model 2 (24 x 80) display. It uses the image's SYSG device if the
+    profile defines one, otherwise its first 3270 device, or the device named on
+    the profile's I/O page. Keys: F1-F12 = PF1-12, Shift+F1-F12 = PF13-24, Page
+    Up/Down = PA1/PA2, Shift+Esc or Pause = Clear, Esc = Reset, End = Erase EOF,
+    or use the on-screen keypad.
+  * ASCII: Hercules has no VT220 (SCLP ASCII) console, so this task attaches to a
+    3215 or 1052 device as a line-mode terminal. Devices defined as `3215-C` or
+    `1052-C` belong to the Hercules panel and can't be used here.
 * **Operating System Messages** is the SCLP console (Linux `ttysclp0`). Commands
   are sent as SCP commands; tick *Priority* for priority messages.
 * A **red** object has an unacceptable status (disabled wait, check stop, no

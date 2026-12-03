@@ -37,8 +37,12 @@ def build_config(profile: dict) -> str:
         f"LPARNAME  {profile.get('lparname', profile.get('name', 'IMAGE1'))[:8]}",
         f"LPARNUM   {profile.get('lparnum', '01')}",
         "PANOPT    RATE=500",
+        # Console port for the HMC's integrated consoles; only the SE on this
+        # machine connects to it.
+        f"CNSLPORT  127.0.0.1:{int(profile['cnslport'])}" if profile.get("cnslport") else "",
         "OSTAILOR  " + profile.get("ostailor", "LINUX"),
     ]
+    lines = [l for l in lines if l]
     for extra in profile.get("statements", []):
         if extra.strip():
             lines.append(extra)
@@ -75,6 +79,8 @@ class HerculesImage:
         self._last_status_emit = 0.0
         self._os_partial = ""
         self.activated_at = None
+        self.cnslport = None
+        self.console_sessions = {}   # kind -> user holding the console
         self._capture = None
         self._capture_last = 0.0
         self._capture_lock = asyncio.Lock()
@@ -125,6 +131,7 @@ class HerculesImage:
         if self.running:
             raise RuntimeError(f"Image {self.name} is already activated")
         os.makedirs(self.workdir, exist_ok=True)
+        self.cnslport = profile.get("cnslport")
         cfg_path = os.path.join(self.workdir, "hercules.cnf")
         with open(cfg_path, "w") as f:
             f.write(build_config(profile))

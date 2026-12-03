@@ -239,3 +239,23 @@ table.details tr.sev-W td:first-child { color: #9a6a00; font-weight: bold; }
 /* Watermark behind the work and task areas (S/370, S/390 or zSeries) */
 :root { --watermark: none; }
 .area-body.watermarked { background-image: var(--watermark); background-repeat: repeat; }
+
+/* Integrated consoles */
+.t3270, .tascii { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+.t3270-screen, .tascii-screen {
+  margin: 0; background: #000; color: #2ee04a;
+  font: 14px/1.2 "Courier New", Courier, monospace;
+  padding: 6px 8px; outline: none; user-select: text;
+}
+.t3270-screen { flex: none; white-space: pre; overflow: hidden; align-self: flex-start; }
+.t3270-screen:focus { box-shadow: 0 0 0 2px #4060ff; }
+.t3270-screen .u { color: #2ee04a; }          /* unprotected, normal */
+.t3270-screen .ui { color: #ff4040; }         /* unprotected, intensified */
+.t3270-screen .p { color: #40a0ff; }          /* protected, normal */
+.t3270-screen .pi { color: #ffffff; }         /* protected, intensified */
+.t3270-screen .cur { background: #2ee04a; color: #000; }
+.t3270-screen.alarm, .tascii-screen.alarm { background: #303030; }
+.t3270-oia { font: 12px "Courier New", Courier, monospace; background: #000; color: #40a0ff; border-top: 1px solid #40a0ff; padding: 1px 8px; white-space: pre; align-self: flex-start; min-width: 0; }
+.tascii-screen { flex: 1; color: #e0e0e0; white-space: pre-wrap; word-break: break-all; overflow: auto; }
+.keypad { display: flex; flex-wrap: wrap; gap: 2px; padding-top: 4px; }
+.keypad button.pf { min-width: 52px; padding: 1px 4px; margin: 1px; }
