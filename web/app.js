@@ -423,7 +423,14 @@ function startWorkplace(product) {
     },
   });
   S.workplace.el.classList.add("maximized");
-  WM.onchange = () => { if (S.view === "active") scheduleRender(); };
+  // Users and Tasks: tell the console which task windows are open.
+  let tasksTimer = null;
+  const reportTasks = () => api("POST", "/api/users-tasks/mine",
+    { tasks: [...WM.windows].filter((w) => w !== S.workplace && !w.isWindowList).map((w) => String(w.title || "")) }).catch(() => {});
+  WM.onchange = () => {
+    if (S.view === "active") scheduleRender();
+    clearTimeout(tasksTimer); tasksTimer = setTimeout(reportTasks, 500);
+  };
   setInterval(updateStatusLine, 1000);
   api("GET", "/api/acceptable-status").then((a) => { S.acceptable = a || {}; scheduleRender(); }).catch(() => {});
   api("GET", "/api/user-settings").then((s) => { S.settings = s || {}; scheduleRender(); }).catch(() => {});
@@ -4472,6 +4479,53 @@ async function configureEmulators() {
   async function ok() { try { await save(); win.close(); } catch (e) { err.textContent = e.message; } }
 }
 
+// Users and Tasks: the users logged on to this console, since when and from
+// where, and the task windows each has open.  A user can log off their own
+// sessions; the access administrator can log off any.
+async function usersAndTasks() {
+  const T = "Users and Tasks";
+  let data, chosen = null;
+  const rows = h("tbody"), tasks = h("tbody"), err = h("div", { class: "error" });
+  const fill = () => {
+    if (chosen && !data.sessions.some((s) => s.id === chosen)) chosen = null;
+    chosen = chosen || data.sessions.find((s) => s.current)?.id || data.sessions[0]?.id || null;
+    rows.replaceChildren(...data.sessions.map((s) => h("tr", { class: s.id === chosen ? "sel" : "", onclick: () => { chosen = s.id; fill(); } },
+      h("td", {}, s.user + (s.current ? " (this session)" : "")), h("td", {}, s.role), h("td", {}, fmtTime(s.since)),
+      h("td", {}, fmtTime(s.last)), h("td", {}, s.address || "-"))));
+    const s = data.sessions.find((x) => x.id === chosen);
+    tasks.replaceChildren(...(s && s.tasks.length ? s.tasks.map((t) => h("tr", {}, h("td", {}, t)))
+      : [h("tr", {}, h("td", {}, s ? "No tasks are running." : ""))]));
+  };
+  const load = async () => { try { data = await api("GET", "/api/users-tasks"); fill(); err.textContent = ""; } catch (e) { err.textContent = e.message; } };
+  await load();
+  if (!data) return showError(err.textContent, T);
+  const win = WM.create({
+    title: T, width: 720, height: 480, icon: ICONS.usersTasks,
+    content: (c) => c.append(
+      h("p", {}, "Users logged on to this console. Select a user to see the tasks it is running."),
+      h("div", { class: "listbox sunken", style: { height: "150px" } }, h("table", { class: "details" },
+        h("thead", {}, h("tr", {}, ...["User", "Roles", "Logged on", "Last activity", "Address"].map((x) => h("th", {}, x)))), rows)),
+      h("p", {}, "Running tasks:"),
+      h("div", { class: "listbox sunken", style: { height: "120px" } }, h("table", { class: "details" }, tasks)),
+      err, h("div", { style: { flex: 1 } }),
+      h("div", { class: "buttons right" },
+        h("button", { onclick: logoffSession }, "Log Off"),
+        h("button", { onclick: load }, "Refresh"),
+        h("button", { onclick: () => win.close() }, "Close"))),
+  });
+  async function logoffSession() {
+    const s = data.sessions.find((x) => x.id === chosen);
+    if (!s) return;
+    if (!(await messageBox(T, s.current ? "Log off this session?" : `Log off the session of ${s.user} logged on at ${fmtTime(s.since)}?`,
+      [["Yes", true], ["No", false]]))) return;
+    try {
+      const r = await api("DELETE", "/api/users-tasks/" + s.id);
+      if (r.self) return location.reload();
+      await load();
+    } catch (e) { err.textContent = e.message; }
+  }
+}
+
 // ------------------------------------------------------------ console actions
 
 function consoleActions() {
@@ -4480,6 +4534,7 @@ function consoleActions() {
     ["View Console Events", ICONS.events, viewEvents],
     ["User Settings", ICONS.usersettings, userSettings],
   ];
+  if (can("users_tasks")) a.push(["Users and Tasks", ICONS.usersTasks, usersAndTasks]);
   if (!S.session.soo) a.push(["Change Password", ICONS.key, changePassword]);
   if (can("user_profiles")) a.push(["User Profiles", ICONS.users, users]);
   if (settingsActions().length) a.push([settingsFolderName(), ICONS.settings, () => { S.consoleFolder = "settings"; render(); }]);

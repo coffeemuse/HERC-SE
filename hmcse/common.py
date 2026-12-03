@@ -71,6 +71,7 @@ TASK_ROLES = {
     "osa_facilities": _SYS,                 # OSA Advanced Facilities
     "media_library": _SYS,                  # Access Removable Media: upload, create, delete
     "mount_media": _OPS,                    # mount and unload media on an image's devices
+    "users_tasks": _ALL,                    # Users and Tasks (console action)
     "add_object": {_AC, _SV}, "change_object": {_AC, _SV}, "remove_object": {_AC},
     # Console tasks
     "console_events": _ALL, "user_settings": _ALL, "change_password": _ALL,
@@ -243,6 +244,7 @@ class Console:
         s = self.sessions.get(sid or "")
         if s and s["expires"] > time.time():
             s["expires"] = time.time() + 8 * 3600
+            s["last"] = time.time()
             return s["user"], s["roles"]
         return None, None
 
@@ -304,7 +306,10 @@ class Console:
             if not roles:
                 self.log_event(name, "Logon failed: the user ID has no roles")
                 return web.json_response({"error": "This user ID has no user roles. Ask the access administrator."}, status=403)
-            self.sessions[sid] = {"user": name, "roles": roles, "expires": time.time() + 8 * 3600}
+            now = time.time()
+            self.sessions[sid] = {"user": name, "roles": roles, "expires": now + 8 * 3600,
+                                  "id": secrets.token_hex(4), "since": now, "last": now,
+                                  "address": request.remote or "", "tasks": []}
             self.log_event(name, "Logged on")
             resp = web.json_response({"user": name, "roles": roles})
             resp.set_cookie("session", sid, httponly=True, samesite="Strict")
@@ -385,6 +390,41 @@ class Console:
                 del self.sessions[sid]
             self.log_event(admin, f"User {name} removed")
             return web.json_response({"ok": True})
+
+        async def users_tasks(request):
+            """Users and Tasks: who is logged on to this console, since when,
+            from where, and the task windows each has open."""
+            self.require(request, "users_tasks")
+            mine = request.cookies.get("session")
+            now = time.time()
+            rows = [{"id": s.get("id", ""), "user": s["user"], "role": ", ".join(ROLE_NAMES.get(r, r) for r in s["roles"]),
+                     "since": s.get("since", 0), "last": s.get("last", 0), "address": s.get("address", ""),
+                     "tasks": s.get("tasks", []), "current": sid == mine}
+                    for sid, s in self.sessions.items() if s["expires"] > now]
+            return web.json_response({"sessions": sorted(rows, key=lambda r: r["since"])})
+
+        async def session_tasks(request):
+            """The browser's open task windows, for Users and Tasks."""
+            self.require(request)
+            s = self.sessions.get(request.cookies.get("session") or "")
+            if s:
+                body = await request.json()
+                s["tasks"] = [str(t)[:80] for t in (body.get("tasks") or [])[:30] if str(t).strip()]
+            return web.json_response({"ok": True})
+
+        async def end_session(request):
+            """Log off a session from Users and Tasks: the user's own, or any
+            for the access administrator."""
+            user, roles = self.require(request, "users_tasks")
+            sid = next((k for k, v in self.sessions.items() if v.get("id") == request.match_info["id"]), None)
+            if not sid:
+                return web.json_response({"error": "That session has ended"}, status=404)
+            target = self.sessions[sid]["user"]
+            if target != user and "acsadmin" not in roles:
+                return web.json_response({"error": "You can log off only your own sessions"}, status=403)
+            del self.sessions[sid]
+            self.log_event(user, f"Logged off a session of {target} (Users and Tasks)")
+            return web.json_response({"ok": True, "self": sid == request.cookies.get("session")})
 
         async def get_acceptable(request):
             self.require(request)
@@ -480,6 +520,9 @@ class Console:
         app.router.add_delete("/api/users/{user}", delete_user)
         app.router.add_post("/api/password", change_password)
         app.router.add_get("/api/console-events", console_events)
+        app.router.add_get("/api/users-tasks", users_tasks)
+        app.router.add_post("/api/users-tasks/mine", session_tasks)
+        app.router.add_delete("/api/users-tasks/{id}", end_session)
         app.router.add_get("/api/acceptable-status", get_acceptable)
         app.router.add_put("/api/acceptable-status", put_acceptable)
         app.router.add_get("/api/user-settings", get_user_settings)

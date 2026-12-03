@@ -279,6 +279,10 @@ Every task list also has Hardware Messages and Operating System Messages.
 * **User Settings** (Console Actions): single object selection (on by default),
   hover help, console actions order, and the status colours or gray patterns.
   Settings and locks are kept for each user.
+* **Users and Tasks** (Console Actions, all users) lists the users logged on
+  to the console: roles, logon time, last activity, address, and the task
+  windows each has open. *Log Off* ends a session: your own, or anyone's for
+  the Access Administrator.
 * You cannot log off while task windows are open. Closing the workplace window
   logs off too, back to the logon window.
 * **Window List** (Ctrl+Esc, or Window List on any window's system menu), as on
