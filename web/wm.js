@@ -113,17 +113,50 @@ const WM = (() => {
     ]);
   }
 
+  // Pop-up menu.  An item is [label, action] or [label, [sub-items]] for a
+  // cascaded menu (shown with an arrow), with an optional third element
+  // {disabled, checked}.  null is a separator.
   function popup(anchor, items) {
     closeMenus();
-    const m = h("div", { class: "menu raised" });
-    for (const it of items) {
-      if (!it) { m.append(h("hr")); continue; }
-      m.append(h("div", { onclick: (e) => { e.stopPropagation(); closeMenus(); it[1](); } }, it[0]));
-    }
     const r = anchor.getBoundingClientRect();
+    const m = buildMenu(items, 0);
     Object.assign(m.style, { position: "fixed", left: r.left + "px", top: r.bottom + "px" });
     document.body.append(m);
+    fit(m);
     setTimeout(() => document.addEventListener("click", closeMenus, { once: true }), 0);
+  }
+  function fit(m) {
+    const b = m.getBoundingClientRect();
+    if (b.bottom > innerHeight) m.style.top = Math.max(0, innerHeight - b.height - 2) + "px";
+    if (b.right > innerWidth) m.style.left = Math.max(0, innerWidth - b.width - 2) + "px";
+  }
+  function buildMenu(items, level) {
+    const m = h("div", { class: "menu raised", "data-level": level });
+    for (const it of items) {
+      if (!it) { m.append(h("hr")); continue; }
+      const [label, act, o = {}] = it;
+      const cascade = Array.isArray(act);
+      const el = h("div", { class: [o.disabled ? "disabled" : "", cascade ? "cascade" : ""].join(" ") },
+        h("span", { class: "check" }, o.checked ? "\u2713" : ""), h("span", {}, label), h("span", { class: "arrow-r" }, cascade ? "\u25BA" : ""));
+      el.addEventListener("mouseenter", () => {
+        document.querySelectorAll("body > .menu").forEach((x) => { if (+x.dataset.level > level) x.remove(); });
+        m.querySelectorAll(".open").forEach((x) => x.classList.remove("open"));
+        if (cascade && !o.disabled && act.length) {
+          el.classList.add("open");
+          const sub = buildMenu(act, level + 1), rb = el.getBoundingClientRect();
+          Object.assign(sub.style, { position: "fixed", left: rb.right - 2 + "px", top: rb.top - 3 + "px" });
+          document.body.append(sub);
+          fit(sub);
+        }
+      });
+      el.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (cascade || o.disabled) return;
+        closeMenus(); act();
+      });
+      m.append(el);
+    }
+    return m;
   }
   function closeMenus() {
     document.querySelectorAll("body > .menu").forEach((m) => m.remove());
@@ -139,7 +172,13 @@ const WM = (() => {
     return bar;
   }
 
-  return { create, close, focus, popup, windows, onchange: null };
+  function restore(win) {
+    if (win.icon) { win.icon.remove(); win.icon = null; win.el.style.display = ""; }
+    focus(win);
+  }
+  const isMinimized = (win) => !!win.icon;
+
+  return { create, close, focus, popup, restore, minimize, isMinimized, windows, onchange: null };
 })();
 
 // ---------------------------------------------------------------- dialogs

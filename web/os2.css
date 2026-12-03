@@ -81,8 +81,13 @@ body {
 .menubar > div { padding: 1px 8px; position: relative; }
 .menubar > div:hover, .menubar > div.open { background: var(--select); color: #fff; }
 .menu { position: absolute; top: 100%; left: 0; z-index: 9999; min-width: 180px; padding: 2px; color: #000; }
-.menu > div { padding: 2px 18px; white-space: nowrap; }
-.menu > div:hover { background: var(--select); color: #fff; }
+.menu > div { padding: 2px 6px 2px 2px; white-space: nowrap; display: flex; align-items: center; }
+.menu > div > .check { width: 16px; text-align: center; flex: none; }
+.menu > div > span:nth-child(2) { flex: 1; padding-right: 10px; }
+.menu > div > .arrow-r { width: 12px; font-size: 8px; flex: none; }
+.menu > div:hover, .menu > div.open { background: var(--select); color: #fff; }
+.menu > div.disabled { color: var(--shadow); }
+.menu > div.disabled:hover { background: none; color: var(--shadow); }
 .menu > hr { border: 0; border-top: 1px solid var(--shadow); border-bottom: 1px solid var(--light); margin: 3px 2px; }
 .client { flex: 1; overflow: auto; padding: 8px; position: relative; display: flex; flex-direction: column; min-height: 0; }
 .statusline { flex: none; border-top: 1px solid var(--shadow); padding: 2px 6px; display: flex; gap: 12px; font-size: 11px; }
@@ -241,7 +246,6 @@ table.details tr.sev-W td:first-child { color: #9a6a00; font-weight: bold; }
 .views .area-body.status-good { background: var(--status-good); }
 .views .area-body.status-bad { background: var(--status-bad); }
 .views .area-body.status-bad .icon:not(.selected) .label { color: #fff; }
-.views .area-body .icon.exception .pic { background: transparent; }
 
 /* Watermark behind the work and task areas (S/370, S/390 or zSeries) */
 :root { --watermark: none; }
@@ -268,10 +272,27 @@ table.details tr.sev-W td:first-child { color: #9a6a00; font-weight: bold; }
 .keypad button.pf { min-width: 52px; padding: 1px 4px; margin: 1px; }
 
 /* Message marks (classic workplace): hardware messages blue, OS messages cyan */
-.icon.hwmark .pic { background: #0000ff; }
-.icon.osmark .pic { background: #00ffff; }
 .icon.flash-os .pic { animation: flash-os 1s steps(1) infinite; }
 @keyframes flash-os { 50% { background: #00ffff; } }
 .task-ring { position: absolute; right: 4px; bottom: 4px; display: flex; gap: 2px; }
 .task-ring .arrow { min-width: 26px; width: 26px; height: 20px; padding: 0; margin: 0; }
 .statusline > span:first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Object locked for disruptive tasks: a small lock in the icon's lower left corner. */
+.icon .pic .lockmark { position: absolute; left: -3px; bottom: -3px; width: 16px; height: 16px; }
+.icon .pic .lockmark svg { width: 16px; height: 16px; }
+.icon.current .label { font-weight: bold; }
+/* Hover help */
+.hoverhelp { position: fixed; z-index: 10000; max-width: 320px; padding: 4px 6px; background: #ffffe0; color: #000;
+  white-space: pre-wrap; font-size: 12px; pointer-events: none; }
+/* Acceptable Status page */
+.status-row label { display: inline-flex; align-items: center; gap: 4px; }
+.swatch { display: inline-block; width: 14px; height: 14px; border: 1px solid #000; }
+/* Help window */
+.help-body { display: flex; gap: 6px; flex: 1; min-height: 0; }
+.help-list { width: 230px; flex: none; overflow: auto; }
+.help-head { font-weight: bold; padding: 4px 4px 1px; }
+.help-item { padding: 1px 4px 1px 14px; cursor: default; }
+.help-item.sel { background: var(--select); color: var(--select-text); }
+.help-pane { flex: 1; overflow: auto; background: #fff; padding: 6px 10px; }
+.help-pane h3 { margin: 2px 0 8px; }

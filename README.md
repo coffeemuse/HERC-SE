@@ -36,8 +36,9 @@ Set `HERCULES_BIN` if Hercules is installed somewhere else.
    last page shows the SE's **API token**.
 2. **On the HMC machine**, run `./hmc.sh`, open `http://hmc:9960/`, and enter the
    setup key it printed and an administrator.
-3. On the HMC: **Console Actions → Add Object Definition**. Give the SE address
-   (`http://server:9950`) and its API token. Repeat for each SE.
+3. On the HMC: Task List → **Object Definition → Add Object Definition** (or drag
+   the *CPC Manual Definition* template from the Undefined CPCs group onto it).
+   Give the SE address (`http://server:9950`) and its API token. Repeat for each SE.
 4. Define images on the SE or the HMC: Task List → **Operational
    Customization**, select the CPC, then **New Image Profile**. The notebook has
    pages for Processor (CPs, architecture), Storage, Load (address, load
@@ -45,15 +46,34 @@ Set `HERCULES_BIN` if Hercules is installed somewhere else.
 
 ## Using it
 
-Select objects in the work area, then double-click a task, or drag the objects
-onto it. Choose task lists in the **Task List** view:
+The workplace follows the classic style user interface of the Support Element and
+HMC operations guides: Views (upper left), the work area (lower left) and the tasks
+area (right), with resizable borders.
+
+* **Starting tasks:** select objects (or a whole group), then double-click a task,
+  select it and press Enter, drag the objects onto the task, or drag the task onto
+  an object. Right-click an object for Details, Toggle lock and every task list as
+  a cascaded menu; right-click an empty spot for Select all, Lock all, shortcuts to
+  the views, and Style Settings.
+* **Groups:** on the SE, *CPC* and *Images*; right-click an image and choose
+  **CPs** to see its processors. On the HMC, *Defined CPCs*, *CPC Images*,
+  *Undefined CPCs* and your own groups (Daily → Grouping). An icon for the HMC
+  itself appears while it has hardware messages, for example a lost SE link.
+* **Views:** Groups, Exceptions, Active Tasks, Console Actions, Task List, Books
+  (this guide and the Hercules manuals, when they are installed on the server)
+  and Help (double-click it, or drag it onto any icon).
 
 | Task list | Tasks | Hercules command used |
 |---|---|---|
-| Daily | Hardware Messages, Operating System Messages, Activate, Deactivate, Reset Normal, Start All, Stop All, Details, System Activity | starts/ends Hercules, `sysreset`, `startall`, `stopall` |
-| Recovery | Load (clear or normal), Reset Clear, PSW Restart, Interrupt, Store Status | `iplc`/`ipl`, `sysclear`, `restart`, `ext`, `store` |
-| Operational Customization | Customize Activation Profiles, New Image Profile | generates `hercules.cnf` |
-| CP Toolbox | Alter/Display (PSW, registers, storage), Hercules Command, System Activity | `psw`, `gpr`, `cr`, `r`, `v` |
+| Daily | Activate, Reset Normal, Deactivate, Start All, Stop All, Details (HMC: also Grouping) | starts/ends Hercules, `sysreset`, `startall`, `stopall` |
+| CPC Recovery (HMC: Recovery) | Start All, Stop All, Reset Normal, Reset Clear, Load, PSW Restart, Interrupt (HMC: also the integrated consoles, Single Object Operations) | `sysclear`, `iplc`/`ipl`, `restart`, `ext` |
+| CPC Operational Customization | Customize Activation Profiles, New Image Profile | generates `hercules.cnf` |
+| CPC Configuration (SE) | Details | |
+| CP Toolbox (SE) | Start, Stop (single CPs), Alter/Display, Store Status, PSW Restart, Interrupt, Hercules Command | `cpu`, `start`, `stop`, `psw`, `gpr`, `cr`, `r`, `v`, `store` |
+| Object Definition (HMC) | Add Object Definition, Remove Object Definition | |
+| Monitor | System Activity | |
+
+Every task list also has Hardware Messages and Operating System Messages.
 
 * **Integrated 3270 Console** and **Integrated ASCII Console** (HMC only, in the
   Recovery task list): one console of each kind per image. The browser connects to
@@ -70,9 +90,22 @@ onto it. Choose task lists in the **Task List** view:
     `1052-C` belong to the Hercules panel and can't be used here.
 * **Operating System Messages** is the SCLP console (Linux `ttysclp0`). Commands
   are sent as SCP commands; tick *Priority* for priority messages.
-* A **red** object has an unacceptable status (disabled wait, check stop, no
-  communication). The **Hardware Messages** task flashes when there are unread
-  messages.
+* **Status:** each object's acceptable statuses are set on the Acceptable Status
+  page of its Details (default: Operating; *Save as default* applies to every
+  object of that type). The Views area turns red when an object goes to an
+  unacceptable status, and green again once you open the Exceptions view; the
+  Exceptions icon stays red until the exceptions clear. An object's icon shows
+  its status colour, blue for hardware messages and cyan for operating system
+  messages (top and bottom halves when both). The message tasks flash.
+* **Object locking:** lock an object (Toggle lock, Lock all, or Lock out
+  disruptive tasks in its Details) to stop Activate, Deactivate, Load, the
+  resets, PSW Restart and Stop being performed on it. Console Actions → Support
+  Element (or Hardware Management Console) Settings → Object Locking Settings can
+  lock everything automatically and relock after each task.
+* **User Settings** (Console Actions): single object selection (on by default),
+  hover help, console actions order, and the status colours or gray patterns.
+  Settings and locks are kept for each user.
+* You cannot log off while task windows are open.
 * Roles: `operator` (daily and recovery tasks), `sysprog` (also profiles,
   Alter/Display, Hercules commands), `admin` (also users, object definitions,
   SE token). Manage users with Console Actions → User Profiles.
@@ -93,7 +126,7 @@ boots under Hercules and runs interactively in Operating System Messages.
   watermark. The HMC has none, because it manages several machines. Start the SE with `--background zseries|s390|s370|none|auto`. The
   default, `auto`, follows the images' architecture mode: any z/Arch image gives
   zSeries, then ESA/390 gives S/390, then S/370. Each browser can override it on
-  the SE with Console Actions → Workplace Background.
+  the SE with Console Actions → Support Element Settings → Workplace Background.
 * **Icons:** the built-in icons are original drawings. To use your own images, put
   them in `web/icons/custom/` and list them in `manifest.json` there, for example
   `{"cpc": "cpc.png", "hwmsg": "hwmsg.png"}`. The icon names are listed in that

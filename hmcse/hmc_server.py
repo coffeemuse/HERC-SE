@@ -27,6 +27,7 @@ class SELink:
         self.last_error = ""
         self.cpcs: list[dict] = []
         self.task = None
+        self.lost = False       # a hardware message was logged for the lost link
 
     @property
     def base(self) -> str:
@@ -68,6 +69,10 @@ class SELink:
                 async with self.hmc.http.ws_connect(ws_url, headers=self.headers(), heartbeat=30) as ws:
                     await self.refresh()
                     await self.hmc.publish_inventory()
+                    if self.lost:
+                        self.lost = False
+                        await self.hmc.console.console_message(
+                            "HMC0002I", f"Communication with the Support Element {self.d['name']} ({self.base}) is restored")
                     delay = 2
                     async for msg in ws:
                         if msg.type != aiohttp.WSMsgType.TEXT:
@@ -87,6 +92,11 @@ class SELink:
             self.reachable = False
             if was:
                 await self.hmc.publish_inventory()
+            if not self.lost:
+                self.lost = True
+                await self.hmc.console.console_message(
+                    "HMC0001E", f"Communication with the Support Element {self.d['name']} ({self.base}) is not active"
+                    + (f": {self.last_error}" if self.last_error else ""))
             await asyncio.sleep(delay)
             delay = min(delay * 2, 30)
 

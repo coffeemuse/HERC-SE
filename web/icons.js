@@ -58,6 +58,23 @@ const ICONS = (() => {
       <rect x="16" y="35" width="16" height="3" fill="#8a8a8a"/><rect x="6" y="38" width="36" height="6" fill="#c6c6c6" stroke="#000"/>`),
     logoff: s(`<rect x="6" y="6" width="22" height="36" fill="#9aa0b8" stroke="#000"/><path d="M22 24 H44 M36 16 l8 8 -8 8" stroke="#c02020" stroke-width="4" fill="none"/>`),
     hmc: s(`<rect x="4" y="6" width="40" height="28" fill="#3c3c46" stroke="#000"/><rect x="7" y="9" width="34" height="22" fill="#2a3f8f"/><rect x="10" y="13" width="6" height="14" fill="#c6c6c6"/><rect x="18" y="13" width="6" height="14" fill="#c6c6c6"/><rect x="26" y="13" width="6" height="14" fill="#c6c6c6"/><rect x="16" y="34" width="16" height="4" fill="#9a9a9a"/><rect x="8" y="38" width="32" height="5" fill="#c6c6c6" stroke="#000"/>`),
+    cp: s(`<rect x="12" y="12" width="24" height="24" fill="#4a4a58" stroke="#000"/><rect x="17" y="17" width="14" height="14" fill="#b8b8c8" stroke="#000"/>
+      <path d="M16 6v6M22 6v6M28 6v6M34 6v6M16 36v6M22 36v6M28 36v6M34 36v6M6 16h6M6 22h6M6 28h6M36 16h6M36 22h6M36 28h6" stroke="#000" stroke-width="2"/>`),
+    books: s(`<rect x="6" y="10" width="9" height="32" fill="#2a3f8f" stroke="#000"/><rect x="15" y="6" width="9" height="36" fill="#8f2a2a" stroke="#000"/>
+      <rect x="24" y="12" width="9" height="30" fill="#2a8f4a" stroke="#000"/><rect x="33" y="8" width="9" height="34" fill="#c8a020" stroke="#000" transform="rotate(8 37 42)"/>
+      <rect x="4" y="42" width="40" height="3" fill="#000"/>`),
+    book: s(`<path d="M24 12 C18 8 10 8 5 10 V40 C10 38 18 38 24 42 C30 38 38 38 43 40 V10 C38 8 30 8 24 12Z" fill="#f4f4f4" stroke="#000"/>
+      <path d="M24 12 V42" stroke="#000"/><path d="M9 16h11M9 21h11M9 26h11M28 16h11M28 21h11M28 26h11" stroke="#2a3f8f"/>`),
+    template: s(`<rect x="12" y="3" width="24" height="42" fill="#e8e8e8" stroke="#000" stroke-dasharray="3 2"/>
+      <path d="M16 9h16M16 15h16M16 21h16" stroke="#9a9a9a" stroke-width="3"/><text x="24" y="38" font-size="12" font-weight="bold" text-anchor="middle" fill="#2a3f8f">?</text>`),
+    grouping: s(`<rect x="4" y="8" width="18" height="14" fill="#c6c6c6" stroke="#000"/><rect x="26" y="8" width="18" height="14" fill="#c6c6c6" stroke="#000"/>
+      <rect x="14" y="28" width="20" height="14" fill="#f0d070" stroke="#000"/><path d="M13 22 L22 28 M35 22 L26 28" stroke="#000" stroke-width="2"/>`),
+    settings: s(`<path d="M4 12 h14 l4 4 h22 v26 h-40z" fill="#f0d070" stroke="#000"/><circle cx="26" cy="30" r="7" fill="#9aa0b8" stroke="#000"/>
+      <circle cx="26" cy="30" r="2.5" fill="#f0d070" stroke="#000"/><path d="M26 19v4M26 37v4M15 30h4M33 30h4M18 22l3 3M31 35l3 3M18 38l3-3M31 25l3-3" stroke="#000" stroke-width="2"/>`),
+    usersettings: s(`<circle cx="18" cy="14" r="8" fill="#e8c8a0" stroke="#000"/><path d="M4 42 C4 28 32 28 32 42Z" fill="#2a3f8f" stroke="#000"/>
+      <rect x="30" y="22" width="14" height="20" fill="#c6c6c6" stroke="#000"/><path d="M33 27h8M33 32h8M33 37h8" stroke="#000"/>`),
+    locking: s(`<rect x="10" y="22" width="28" height="22" fill="#e0b020" stroke="#000"/><path d="M15 22 V14 a9 9 0 0 1 18 0 V22" fill="none" stroke="#000" stroke-width="4"/>
+      <rect x="22" y="29" width="4" height="8" fill="#000"/>`),
   };
 })();
 

@@ -118,6 +118,7 @@ class SupportElement:
         r.add_post("/api/setup", self.setup)
         r.add_get("/api/cpcs", self.list_cpcs)
         r.add_get("/api/cpcs/{cpc}/images/{image}/messages", self.messages)
+        r.add_post("/api/cpcs/{cpc}/images/{image}/messages/delete", self.delete_messages)
         r.add_post("/api/cpcs/{cpc}/images/{image}/actions/{action}", self.action)
         r.add_get("/api/cpcs/{cpc}/images/{image}/profile", self.get_profile)
         r.add_put("/api/cpcs/{cpc}/images/{image}/profile", self.put_profile)
@@ -164,6 +165,16 @@ class SupportElement:
         src = img.hw_messages if kind == "hw" else img.os_messages
         return web.json_response([m for m in src if m["seq"] > after][-1000:])
 
+    async def delete_messages(self, request):
+        """Delete hardware messages from an image's message log."""
+        user, _ = self.console.require(request)
+        img = self.image(request)
+        seqs = set((await request.json()).get("seq", []))
+        keep = [m for m in img.hw_messages if m["seq"] not in seqs]
+        img.hw_messages.clear()
+        img.hw_messages.extend(keep)
+        return web.json_response({"ok": True})
+
     async def action(self, request):
         action = request.match_info["action"]
         needed = ACTION_ROLE.get(action)
@@ -202,10 +213,18 @@ class SupportElement:
                 self.config.save()
             await img.command(self._load_cmd(ld))
         elif action in ("start_all", "stop_all", "reset_normal", "reset_clear",
-                        "psw_restart", "interrupt", "store_status"):
+                        "psw_restart", "interrupt", "store_status", "start_cp", "stop_cp"):
             cmd = {"start_all": "startall", "stop_all": "stopall", "reset_normal": "sysreset",
                    "reset_clear": "sysclear", "psw_restart": "restart", "interrupt": "ext",
-                   "store_status": "store"}[action]
+                   "store_status": "store", "start_cp": "start", "stop_cp": "stop"}[action]
+            # CP Toolbox tasks can name one CP: make it the target CPU first.
+            cpu = clean(body.get("cpu", ""), "CPU", 4)
+            if action in ("start_cp", "stop_cp") and not cpu:
+                return web.json_response({"error": "Select a CP"}, status=400)
+            if cpu and action in ("psw_restart", "store_status", "start_cp", "stop_cp"):
+                if not re.match(r"^[0-9A-Fa-f]{1,2}$", cpu):
+                    return web.json_response({"error": "CPU must be a hexadecimal CPU address"}, status=400)
+                await img.command(f"cpu {cpu}")
             await img.command(cmd)
         elif action == "os_command":
             text = clean(body.get("text", ""), "Command", 200)
@@ -239,7 +258,8 @@ class SupportElement:
             result["lines"] = lines
             return web.json_response(result)
 
-        self.console.log_event(user, f"{action.replace('_', ' ').title()} {self.cpc['name']}.{img.name}")
+        cp = f" CP {body.get('cpu')}" if body.get("cpu") else ""
+        self.console.log_event(user, f"{action.replace('_', ' ').title()} {self.cpc['name']}.{img.name}{cp}")
         return web.json_response(result)
 
     @staticmethod

@@ -72,7 +72,7 @@ class HerculesImage:
         self.disabled_wait = None
         self.mips = 0.0
         self.sios = 0
-        self.hw_messages = deque(maxlen=2000)
+        self.hw_messages = deque(maxlen=500)     # the message log keeps 500
         self.os_messages = deque(maxlen=5000)
         self._seq = 0
         self._tasks = []

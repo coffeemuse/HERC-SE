@@ -26,6 +26,7 @@ ACTION_ROLE = {
     "psw_restart": "operator", "interrupt": "operator", "store_status": "sysprog",
     "os_command": "operator", "hercules_command": "sysprog",
     "display": "sysprog",
+    "start_cp": "operator", "stop_cp": "operator",
 }
 
 
@@ -95,6 +96,10 @@ class Console:
         self.sessions: dict[str, dict] = {}
         self.events = deque(maxlen=1000)
         self.hub = Hub()
+        # Hardware messages about the console itself (for example a lost link
+        # to a Support Element).  Like the real message log, it keeps 500.
+        self.hw_messages = deque(maxlen=500)
+        self._msg_seq = 0
 
     @property
     def configured(self) -> bool:
@@ -102,6 +107,14 @@ class Console:
 
     def log_event(self, user: str, text: str):
         self.events.append({"time": time.time(), "user": user, "text": text})
+
+    async def console_message(self, msgid: str, text: str):
+        """Log a hardware message for this console and tell the browsers."""
+        self._msg_seq += 1
+        msg = {"seq": self._msg_seq, "time": time.time(), "id": msgid, "text": text,
+               "severity": msgid[-1] if msgid else "I"}
+        self.hw_messages.append(msg)
+        await self.hub.publish({"type": "conmsg", "msg": msg})
 
     # -------------------------------------------------------------- requests
 
@@ -142,6 +155,7 @@ class Console:
                 "user": user, "role": role,
                 "background": self.background,
                 "version": __version__,
+                "books": bool(hercules_docs()),
             }
             if extra_session_info:
                 info.update(extra_session_info())
@@ -228,6 +242,56 @@ class Console:
             self.log_event(user, f"Acceptable status of {body.get('name', key)} set to {', '.join(statuses) or 'none'}")
             return web.json_response({"ok": True})
 
+        async def get_user_settings(request):
+            """Each user's own workplace settings (selection, hover help, colours,
+            object locks), as the classic workplace keeps them per user."""
+            user, _ = self.require(request, "operator")
+            u = self.config.data.get("users", {}).get(user)
+            return web.json_response((u or {}).get("settings", {}))
+
+        async def put_user_settings(request):
+            user, _ = self.require(request, "operator")
+            body = await request.json()
+            if not isinstance(body, dict) or len(json.dumps(body)) > 64000:
+                return web.json_response({"error": "Settings are not valid"}, status=400)
+            u = self.config.data.get("users", {}).get(user)
+            if u is None:
+                return web.json_response({"error": "This user cannot keep settings"}, status=400)
+            u["settings"] = body
+            self.config.save()
+            return web.json_response({"ok": True})
+
+        async def get_groups(request):
+            self.require(request, "operator")
+            return web.json_response(self.config.data.get("groups", {}))
+
+        async def put_groups(request):
+            """User-defined groups (Grouping task): name -> object keys."""
+            user, _ = self.require(request, "operator")
+            body = await request.json()
+            groups = {}
+            for name, keys in (body or {}).items():
+                name = str(name).strip()[:32]
+                if name and isinstance(keys, list):
+                    groups[name] = [str(k)[:200] for k in keys][:500]
+            self.config.data["groups"] = groups
+            self.config.save()
+            self.log_event(user, "Groups changed: " + (", ".join(sorted(groups)) or "none"))
+            await self.hub.publish({"type": "groups"})
+            return web.json_response({"ok": True})
+
+        async def get_console_messages(request):
+            self.require(request, "operator")
+            return web.json_response(list(self.hw_messages))
+
+        async def delete_console_messages(request):
+            user, _ = self.require(request, "operator")
+            seqs = set((await request.json()).get("seq", []))
+            keep = [m for m in self.hw_messages if m["seq"] not in seqs]
+            self.hw_messages.clear()
+            self.hw_messages.extend(keep)
+            return web.json_response({"ok": True})
+
         async def console_events(request):
             self.require(request, "operator")
             return web.json_response(list(self.events))
@@ -256,9 +320,32 @@ class Console:
         app.router.add_get("/api/console-events", console_events)
         app.router.add_get("/api/acceptable-status", get_acceptable)
         app.router.add_put("/api/acceptable-status", put_acceptable)
+        app.router.add_get("/api/user-settings", get_user_settings)
+        app.router.add_put("/api/user-settings", put_user_settings)
+        app.router.add_get("/api/groups", get_groups)
+        app.router.add_put("/api/groups", put_groups)
+        app.router.add_get("/api/console/messages", get_console_messages)
+        app.router.add_post("/api/console/messages/delete", delete_console_messages)
         app.router.add_get("/api/events", events_ws)
         app.router.add_get("/", index)
+        async def console_guide(request):
+            readme = os.path.join(os.path.dirname(WEB_DIR), "README.md")
+            return web.FileResponse(readme, headers={"Content-Type": "text/plain; charset=utf-8"})
+
+        app.router.add_get("/books/console-guide", console_guide)
+        docs = hercules_docs()
+        if docs:
+            app.router.add_static("/books/hercules/", docs)
         app.router.add_static("/static/", WEB_DIR)
+
+
+def hercules_docs() -> str:
+    """The Hercules HTML manuals installed with Hercules, shown in the Books view."""
+    for d in (os.environ.get("HERCULES_DOCS", ""), "/opt/hercules/share/hercules",
+              "/usr/local/share/hercules", "/usr/share/hercules"):
+        if d and os.path.isfile(os.path.join(d, "hercconf.html")):
+            return d
+    return ""
 
 
 SETUP_KEY = secrets.token_hex(4).upper()
