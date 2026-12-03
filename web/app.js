@@ -243,7 +243,7 @@ function markStyle(objs, group = false) {
 }
 
 // Object locking for disruptive tasks.  Each user has their own locks.
-const DISRUPTIVE = new Set(["activate", "deactivate", "load", "load_media", "reset_normal", "reset_clear", "psw_restart", "stop_all", "stop_cp", "configure_chpid"]);
+const DISRUPTIVE = new Set(["activate", "deactivate", "power_on_reset", "load", "load_media", "reset_normal", "reset_clear", "psw_restart", "stop_all", "stop_cp", "configure_chpid"]);
 function isLocked(o) {
   if (o.kind === "cp" || o.kind === "chpid") return isLocked({ kind: "image", cpc: o.cpc, image: o.image });
   if (!LOCKABLE(o)) return false;
@@ -874,7 +874,7 @@ const MSG = ["hwmsg", "osmsg"];
 const TASK_LISTS = {
   se: {
     daily: { name: "Daily", tasks: [...MSG, "activate", "reset_normal", "deactivate", "start_all", "stop_all", "details"] },
-    recovery: { name: "CPC Recovery", tasks: [...MSG, "start_all", "stop_all", "reset_normal", "reset_clear", "load", "load_media", "mount", "psw_restart", "interrupt"] },
+    recovery: { name: "CPC Recovery", tasks: [...MSG, "start_all", "stop_all", "reset_normal", "reset_clear", "load", "load_media", "mount", "power_on_reset", "psw_restart", "interrupt"] },
     custom: { name: "CPC Operational Customization", tasks: [...MSG, "profiles", "new_profile", "lp_add", "osa_facilities"] },
     config: { name: "CPC Configuration", tasks: [...MSG, "details", "media_library", "sioc"] },
     chpid: { name: "CHPID Operations", tasks: [...MSG, "configure_chpid", "chpid_pd", "osa_facilities", "details"] },
@@ -884,7 +884,7 @@ const TASK_LISTS = {
   },
   hmc: {
     daily: { name: "Daily", tasks: [...MSG, "activate", "reset_normal", "deactivate", "start_all", "stop_all", "grouping", "details"] },
-    recovery: { name: "Recovery", tasks: [...MSG, "console3270", "consoleAscii", "load", "load_media", "mount", "psw_restart", "reset_clear", "reset_normal", "single_object", "start_all", "stop_all", "interrupt"] },
+    recovery: { name: "Recovery", tasks: [...MSG, "console3270", "consoleAscii", "load", "load_media", "mount", "power_on_reset", "psw_restart", "reset_clear", "reset_normal", "single_object", "start_all", "stop_all", "interrupt"] },
     custom: { name: "Operational Customization", tasks: [...MSG, "profiles", "new_profile", "lp_add", "media_library", "osa_facilities"] },
     chpid: { name: "CHPID Operations", tasks: [...MSG, "configure_chpid", "chpid_pd", "osa_facilities", "details"] },
     change: { name: "Change Management", tasks: [...MSG, "system_info"] },
@@ -897,8 +897,9 @@ const TASK_LISTS = {
 const TASKS = {
   hwmsg: { label: "Hardware Messages", icon: ICONS.hwmsg, target: "any", help: "Messages from the hardware (Hercules) about the selected objects, or all objects" },
   osmsg: { label: "Operating System Messages", icon: ICONS.osmsg, target: ["image", "cpc"], help: "The operating system's console (SCLP), with a command line" },
-  activate: { label: "Activate", icon: ICONS.power, target: "both", action: "activate", help: "Start the image from its activation profile" },
-  deactivate: { label: "Deactivate", icon: ICONS.powerOff, target: "both", action: "deactivate", confirm: true, help: "End the image" },
+  activate: { label: "Activate", icon: ICONS.power, target: "both", action: "activate", help: "Activate the selected images from their image profiles, or a CPC from its activation (reset) profile: a power-on reset if one is needed, then the profile's partitions in order, loaded as their image profiles say" },
+  deactivate: { label: "Deactivate", icon: ICONS.powerOff, target: "both", action: "deactivate", confirm: true, help: "End the selected images, or every image of a CPC" },
+  power_on_reset: { label: "Power-on Reset", icon: ICONS.por, target: "cpc", help: "Initialize the CPC with a reset profile: every image is ended. Activate the CPC afterwards to activate its partitions." },
   reset_normal: { label: "Reset Normal", icon: ICONS.reset, target: "both", action: "reset_normal", confirm: true, help: "System reset" },
   reset_clear: { label: "Reset Clear", icon: ICONS.resetClear, target: "both", action: "reset_clear", confirm: true, help: "System reset with storage cleared" },
   load: { label: "Load", icon: ICONS.load, target: "image", help: "IPL from a device number or a .ins file" },
@@ -927,7 +928,7 @@ const TASKS = {
   activity: { label: "System Activity", icon: ICONS.activity, target: "any", help: "Processor and channel activity of the selected CPCs (or all): a summary line per CPC, and for one CPC the activity of each partition, CP and channel path" },
   sioc: { label: "System Input/Output Configuration Analyzer", icon: ICONS.sioc, target: "cpc", help: "The CPC's I/O configuration (channel paths, partitions, control units and devices) in several views, filtered and sorted; File, Save Data writes it as a CSV file" },
   monitors_dashboard: { label: "Monitors Dashboard", icon: ICONS.dashboard, target: "any", help: "An overview of the selected CPCs (or all): processor usage, channel activity and MIPS, with the details of each partition; Open Activity shows their system activity" },
-  profiles: { label: "Customize Activation Profiles", icon: ICONS.profile, target: "both", help: "Image profile: processors, storage, load, I/O" },
+  profiles: { label: "Customize Activation Profiles", icon: ICONS.profile, target: "both", help: "For a CPC, its reset and image profiles, and which reset profile is assigned as its activation profile; for an image, its image profile: processors, storage, load, I/O" },
   new_profile: { label: "New Image Profile", icon: ICONS.addobj, target: "cpc", help: "Define a new image on the selected CPC" },
   display: { label: "Alter/Display", icon: ICONS.display, target: ["image", "cp"], help: "Display PSW, registers and storage" },
   hercules: { label: "Hercules Command", icon: ICONS.command, target: "image", help: "Enter a Hercules panel command (system programmer)" },
@@ -963,27 +964,31 @@ async function runTask(id, sel = selected()) {
       [["OK"]], { error: true, width: 520, height: 280 });
   }
   if (t.action) {
+    // Activate and Deactivate of a CPC: the whole CPC, with its activation
+    // (reset) profile, on its Support Element.
+    const cpcs = (t.action === "activate" || t.action === "deactivate") ? sel.filter((o) => o.kind === "cpc") : [];
+    const cpcIds = new Set(cpcs.map((o) => o.cpc.id));
     let objs;
     if (sel.every((o) => o.kind === "cp")) objs = sel;
     else {
-      objs = expandImages(sel);
+      objs = expandImages(sel.filter((o) => !cpcs.includes(o))).filter((o) => !cpcIds.has(o.cpc.id));
       if (t.action === "activate") objs = objs.filter((o) => o.image.state === "not_activated");
       else objs = objs.filter((o) => o.image.state !== "not_activated");
     }
-    if (!objs.length) return showError(t.action === "activate" ? "The selected images are already active." : "None of the selected images are active.", t.label);
-    if (t.confirm) {
-      const ok = await confirmTask(t.label, objs);
+    if (!objs.length && !cpcs.length) return showError(t.action === "activate" ? "The selected images are already active." : "None of the selected images are active.", t.label);
+    if (t.confirm || cpcs.length) {
+      const ok = await confirmTask(t.label, [...cpcs, ...objs]);
       if (!ok) return;
     }
     relock(id, sel);
-    return progress(t.label, objs, (o) => api("POST", imgPath(o.cpc.id, o.image.name, "actions/" + t.action),
-      o.kind === "cp" ? { cpu: o.cp.slice(2) } : {}));
+    return progress(t.label, [...cpcs, ...objs], (o, step) => o.kind === "cpc" ? runCpcTask(o.cpc, t.action, {}, step)
+      : api("POST", imgPath(o.cpc.id, o.image.name, "actions/" + t.action), o.kind === "cp" ? { cpu: o.cp.slice(2) } : {}));
   }
   ({ single_object: singleObject, add_object: addObject, remove_object: objectDefs, hwmsg: openHwMessages, osmsg: openOsMessages,
      console3270: (s) => openConsoles(s, "3270"), consoleAscii: (s) => openConsoles(s, "ascii"), grouping: groupingTask,
      load: openLoad, load_media: openLoadMedia, lp_add: openLpAdd, details: openDetails, mount: mountMedia, media_library: mediaLibrary,
      configure_chpid: configureChpids, osa_facilities: (s) => osaFacilities(s), chpid_pd: (s) => s.forEach((o) => chpidDetails(o, true)), system_info: systemInfo, activity: openActivity, monitors_dashboard: monitorsDashboard, sioc: (sel) => sel.forEach((o) => siocAnalyzer(o.cpc)),
-     profiles: openProfiles, new_profile: newProfile, display: openDisplay, hercules: openHercules })[id](sel);
+     power_on_reset: porWindow, profiles: openProfiles, new_profile: newProfile, display: openDisplay, hercules: openHercules })[id](sel);
 }
 
 // Object Locking Settings > Relock after a task has been run.
@@ -1026,8 +1031,9 @@ function confirmTask(label, objs) {
           h("div", {}, h("p", {}, `Do you want to perform ${label} on the following objects?`),
             h("p", { class: "hint" }, "This may disrupt work in progress on these images."))),
         h("div", { class: "listbox sunken" }, h("table", { class: "details" },
-          h("tr", {}, h("th", {}, "Object"), h("th", {}, "Status")),
-          objs.map((o) => h("tr", {}, h("td", {}, objName(o)), h("td", {}, objStatus(o)))))),
+          h("tr", {}, h("th", {}, "Object"), h("th", {}, "Status"), objs.some((o) => o.kind === "cpc") ? h("th", {}, "Profile") : null),
+          objs.map((o) => h("tr", {}, h("td", {}, objName(o)), h("td", {}, objStatus(o)),
+            objs.some((x) => x.kind === "cpc") ? h("td", {}, o.kind === "cpc" ? (o.profile || o.cpc.activation_profile || "DEFAULT") : "") : null)))),
         h("div", { class: "buttons right" },
           h("button", { class: "default", onclick: () => { win.opts.onClose = null; win.close(); resolve(true); } }, "Yes"),
           h("button", { onclick: () => win.close() }, "No"))),
@@ -1048,7 +1054,7 @@ function progress(label, objs, fn) {
   Promise.all(objs.map(async (o) => {
     const [st, tm] = rows.get(objKey(o));
     const t0 = Date.now();
-    try { await fn(o); st.textContent = "Success"; }
+    try { const r = await fn(o, (text) => { st.textContent = text; }); st.textContent = typeof r === "string" ? r : "Success"; }
     catch (e) { st.textContent = "Failed: " + e.message; st.style.color = "#a00000"; }
     tm.textContent = ((Date.now() - t0) / 1000).toFixed(1) + " s";
   })).then(() => {
@@ -1405,6 +1411,27 @@ function runLoad(o, action, body, timeout) {
       else reject(new Error(ev.text));
     }
     wake = () => { const ev = seen.find((e) => e.id === r.load); if (ev) finish(ev); };
+    wake();
+  }), (e) => { S.listeners.delete(listener); throw e; });
+}
+
+// A CPC task (Activate, Deactivate, Power-on reset) runs on the SE, which
+// reports its steps and outcome as cpctask events.
+function runCpcTask(cpc, action, body, step = () => {}) {
+  const seen = [];
+  let wake = null;
+  const listener = (ev) => { if (ev.type === "cpctask" && evCpcId(ev) === cpc.id) { seen.push(ev); if (wake) wake(); } };
+  S.listeners.add(listener);
+  return api("POST", `/api/cpcs/${encodeURIComponent(cpc.id)}/actions/${action}`, body).then((r) => new Promise((resolve, reject) => {
+    let n = 0;
+    wake = () => {
+      for (; n < seen.length; n++) {
+        const ev = seen[n];
+        if (ev.id !== r.task) continue;
+        if (ev.step) step(ev.step + "...");
+        if (ev.done) { S.listeners.delete(listener); return ev.ok ? resolve(ev.text) : reject(new Error(ev.text)); }
+      }
+    };
     wake();
   }), (e) => { S.listeners.delete(listener); throw e; });
 }
@@ -2791,6 +2818,7 @@ function cpcDetails(o) {
   const c = o.cpc;
   const gen = h("div", {}, kv([["CPC name", c.name], ["Machine type", c.type], ["Model", c.model], ["Serial number", c.serial],
     ["Status", c.status], ["Acceptable status", acceptableFor(o).join(", ") || "(none)"],
+    ["Activation profile", c.activation_profile || "DEFAULT"], ["Last power-on reset", c.last_reset_profile ? `with ${c.last_reset_profile}` : "-"],
     ["Support Element", c.se?.name], ...(c.se?.url ? [["SE address", c.se.url]] : []),
     ...(c.se?.error ? [["Communication error", c.se.error]] : [])]), lockoutField(o));
   const imgs = h("table", { class: "details" }, h("tr", {}, h("th", {}, "Image"), h("th", {}, "Status"), h("th", {}, "CPs"), h("th", {}, "Storage")),
@@ -3079,12 +3107,168 @@ function siocAnalyzer(cpc) {
 // ----------------------------------------------------- activation profiles
 
 function openProfiles(sel) {
-  const imgs = expandImages(sel);
-  if (!imgs.length) {
-    if (!can("new_profile")) return showError("The selected CPCs have no image profiles.", "Customize Activation Profiles");
-    return sel.filter((o) => o.kind === "cpc").forEach((o) => newProfile([o]));
+  for (const o of sel.filter((x) => x.kind === "cpc")) profileList(o.cpc);
+  for (const o of expandImages(sel.filter((x) => x.kind !== "cpc"))) profileWindow(o.cpc, o.image.name, false);
+}
+
+// ------------------------------------------------------------ reset profiles
+// SE Operations Guide, appendix A: a reset profile activates the CPC and
+// its images.  Its Partitions page gives each partition an order number;
+// a partition without one is not activated.  The CPC is activated with the
+// reset profile assigned to it as its activation profile.
+
+const profPath = (cpc, rest = "") => `/api/cpcs/${encodeURIComponent(cpc.id)}/profiles${rest}`;
+
+async function profileList(cpc) {
+  const T = "Customize Activation Profiles";
+  let data;
+  const list = h("div", { class: "listbox sunken", style: { flex: 1 } });
+  let chosen = null;
+  async function fill() {
+    try { data = await api("GET", profPath(cpc)); } catch (e) { showError(e.message, T); return false; }
+    const rows = [...data.reset.map((p) => ({ name: p.name, type: "Reset", desc: p.description })),
+      ...data.images.map((p) => ({ name: p.name, type: "Image", desc: p.description }))];
+    if (!chosen || !rows.some((r) => r.name === chosen)) chosen = data.assigned;
+    list.replaceChildren(h("table", { class: "details" },
+      h("thead", {}, h("tr", {}, h("th", {}, "Profile name"), h("th", {}, "Type"), h("th", {}, "Description"))),
+      h("tbody", {}, rows.map((r) => {
+        const tr = h("tr", { class: r.name === chosen ? "sel" : "", style: { fontWeight: r.name === data.assigned ? "bold" : "" },
+          onclick: () => { chosen = r.name; list.querySelectorAll("tr.sel").forEach((x) => x.classList.remove("sel")); tr.classList.add("sel"); },
+          ondblclick: customize },
+          h("td", {}, r.name + (r.name === data.assigned ? " (assigned)" : "")), h("td", {}, r.type), h("td", {}, r.desc));
+        return tr;
+      }))));
+    return true;
   }
-  for (const o of imgs) profileWindow(o.cpc, o.image.name, false);
+  if (!(await fill())) return;
+  const edit = can("new_profile");
+  const win = WM.create({
+    title: `${T} List - ${cpc.name}`, width: 600, height: 400, icon: ICONS.profile,
+    content: (c) => c.append(
+      h("p", {}, "Select a profile, then Customize (or View). The assigned profile, in bold, is the CPC's activation profile."),
+      list,
+      h("div", { class: "buttons right" },
+        h("button", { class: "default", onclick: customize }, edit ? "Customize profile" : "View profile"),
+        edit ? h("button", { onclick: assign }, "Assign profile") : null,
+        edit ? h("button", { onclick: del }, "Delete") : null,
+        h("button", { onclick: () => win.close() }, "Cancel"))),
+  });
+  const kind = () => (data.reset.some((p) => p.name === chosen) ? "reset" : "image");
+  function customize() {
+    if (!chosen) return;
+    if (kind() === "image") profileWindow(cpc, chosen, false);
+    else resetProfileWindow(cpc, data, chosen, fill);
+  }
+  async function assign() {
+    if (kind() !== "reset") return showError("Only a reset profile can be assigned to the CPC as its activation profile.", T);
+    try { await api("POST", profPath(cpc, "/assign"), { name: chosen }); await fill(); refreshCpcs(); }
+    catch (e) { showError(e.message, T); }
+  }
+  async function del() {
+    if (kind() !== "reset") return showError("Delete an image profile from its own window (Customize profile, then Delete).", T);
+    if (!(await messageBox(T, `Delete the reset profile ${chosen}?`, [["Yes", true], ["No", false]]))) return;
+    try { await api("DELETE", profPath(cpc, "/reset/" + encodeURIComponent(chosen))); chosen = null; await fill(); }
+    catch (e) { showError(e.message, T); }
+  }
+}
+
+function resetProfileWindow(cpc, data, name, onSaved) {
+  const T = "Customize Reset Profile";
+  const edit = can("new_profile");
+  const nameIn = h("input", { type: "text", value: name, maxlength: 8, style: { width: "9em" }, disabled: !edit });
+  const tmpl = h("select", { disabled: !edit }, data.reset.map((p) => h("option", { selected: p.name === name }, p.name)));
+  const desc = h("input", { type: "text", maxlength: 64, style: { width: "100%" }, disabled: !edit });
+  const delay = h("input", { type: "number", min: 0, max: 100, style: { width: "5em" }, disabled: !edit });
+  const unit = h("select", { disabled: !edit }, h("option", { value: "s" }, "seconds"), h("option", { value: "m" }, "minutes"));
+  const orders = new Map(data.images.map((i) => [i.name, h("input", { type: "number", min: 1, max: 99, style: { width: "4em" }, disabled: !edit })]));
+  function load(pname) {
+    const p = data.reset.find((x) => x.name === pname);
+    desc.value = p.description;
+    const d = p.load_delay || 0;
+    if (d >= 60 && d % 60 === 0) { delay.value = d / 60; unit.value = "m"; } else { delay.value = d; unit.value = "s"; }
+    for (const [n, inp] of orders) { const i = p.partitions.indexOf(n); inp.value = i >= 0 ? i + 1 : ""; }
+  }
+  load(name);
+  tmpl.onchange = () => { load(tmpl.value); nameIn.value = tmpl.value; };
+  const nb = notebook([
+    { title: "General", el: h("div", { class: "form" },
+        ...field("Profile name", h("span", {}, nameIn, " ", tmpl), "enter a new name to save a copy; the list opens another profile as a template"),
+        ...field("Description", desc),
+        ...field("Mode", h("span", {}, "Logically partitioned")),
+        ...field("Input/output configuration", h("span", {}, "The image profiles (each image's I/O page)")),
+        ...field("Load delay for power sequencing", h("span", {}, delay, " ", unit), "0 to 59 seconds or 1 to 100 minutes, before the partitions are loaded")) },
+    { title: "Partitions", el: h("div", {},
+        h("p", { class: "hint" }, "Partitions are activated in the order of their numbers. Delete a partition's number not to activate it with the CPC."),
+        h("div", { class: "listbox sunken" }, h("table", { class: "details" },
+          h("thead", {}, h("tr", {}, h("th", {}, "Partition"), h("th", {}, "Order"), h("th", {}, "Partition number"), h("th", {}, "Description"))),
+          h("tbody", {}, data.images.map((i) => h("tr", {}, h("td", {}, i.name), h("td", {}, orders.get(i.name)), h("td", {}, i.lparnum), h("td", {}, i.description))))))) },
+  ]);
+  const win = WM.create({
+    title: `${T} - ${cpc.name}.${name}`, width: 640, height: 460, icon: ICONS.profile,
+    content: (c) => c.append(nb.el, h("div", { class: "buttons right" },
+      edit ? h("button", { class: "default", onclick: () => save(false) }, "Save") : null,
+      edit ? h("button", { onclick: () => save(true) }, "Assign profile") : null,
+      h("button", { onclick: () => win.close() }, "Cancel"))),
+  });
+  async function save(andAssign) {
+    const pname = nameIn.value.trim().toUpperCase();
+    if (!/^[A-Z0-9][A-Z0-9_]{0,7}$/.test(pname)) return showError("A profile name is 1-8 letters or digits.", T);
+    const nums = [];
+    for (const [n, inp] of orders) {
+      const v = inp.value.trim();
+      if (!v) continue;
+      if (!/^\d+$/.test(v) || +v < 1) return showError(`The order of partition ${n} must be a number from 1.`, T);
+      nums.push([+v, n]);
+    }
+    nums.sort((a, b) => a[0] - b[0] || a[1].localeCompare(b[1]));
+    let d = +delay.value || 0;
+    if (unit.value === "m") { if (d > 100) return showError("The load delay is at most 100 minutes.", T); d *= 60; }
+    else if (d > 59) return showError("Enter 0 to 59 seconds, or select minutes.", T);
+    const exists = data.reset.some((p) => p.name === pname);
+    if (exists && pname !== name && !(await messageBox(T, `Replace the reset profile ${pname}?`, [["Yes", true], ["No", false]]))) return;
+    try {
+      await api("PUT", profPath(cpc, "/reset/" + encodeURIComponent(pname)), { description: desc.value, partitions: nums.map((x) => x[1]), load_delay: d });
+      if (andAssign) await api("POST", profPath(cpc, "/assign"), { name: pname });
+      win.close();
+      messageBox(T, `Reset profile ${pname} was saved${andAssign ? " and assigned to the CPC as its activation profile" : ""}.`);
+      onSaved?.();
+      refreshCpcs();
+    } catch (e) { showError(e.message, T); }
+  }
+}
+
+// Power-on reset (SE Operations Guide, CPC Recovery): initializes the CPC.
+// Here every image (Hercules process) is ended; Activate then activates the
+// reset profile's partitions.
+async function porWindow(sel) {
+  const T = "Power-on Reset";
+  for (const o of sel.filter((x) => x.kind === "cpc")) {
+    let data;
+    try { data = await api("GET", profPath(o.cpc)); } catch (e) { showError(e.message, T); continue; }
+    const pick = h("select", {}, data.reset.map((p) => h("option", { selected: p.name === (data.last_reset || data.assigned) }, p.name)));
+    const info = h("div", { class: "hint" });
+    const show = () => { const p = data.reset.find((x) => x.name === pick.value); info.textContent = `${p.description || ""}${p.description ? ". " : ""}Partitions: ${p.partitions.join(", ") || "none"}.`; };
+    pick.onchange = show; show();
+    const perform = h("input", { type: "checkbox" });
+    const btn = h("button", { class: "default", disabled: true, onclick: go }, "Power-on reset");
+    perform.onchange = () => { btn.disabled = !perform.checked; };
+    const active = o.cpc.images.filter((i) => i.state !== "not_activated").map((i) => i.name);
+    const win = WM.create({
+      title: `${T} - ${o.cpc.name}`, width: 560, height: 360, icon: ICONS.por,
+      content: (c) => c.append(notebook([{ title: "General", el: h("div", { class: "form" },
+          ...field("Reset profile", pick), h("div", {}), info,
+          ...field("Mode", h("span", {}, "Logically partitioned")),
+          ...field("Active images", h("span", {}, active.join(", ") || "none"), active.length ? "(ended by the power-on reset)" : "")) }]).el,
+        h("label", { style: { margin: "8px 0" } }, perform, " Perform power-on reset"),
+        h("div", { class: "buttons right" }, btn, h("button", { onclick: () => win.close() }, "Cancel"))),
+    });
+    async function go() {
+      if (!(await confirmTask(T, [Object.assign({}, o, { profile: pick.value })]))) return;
+      win.close();
+      relock("power_on_reset", [o]);
+      progress(T, [o], (x, step) => runCpcTask(o.cpc, "power_on_reset", { profile: pick.value }, step));
+    }
+  }
 }
 
 function newProfile(sel) {

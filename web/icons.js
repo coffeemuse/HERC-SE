@@ -26,6 +26,7 @@ const ICONS = (() => {
     help: s(`<circle cx="24" cy="24" r="19" fill="#2a3f8f" stroke="#000"/><text x="24" y="33" font-size="26" font-weight="bold" text-anchor="middle" fill="#fff" font-family="Arial">?</text>`),
     // task glyphs
     power: s(`<circle cx="24" cy="26" r="15" fill="none" stroke="#18a018" stroke-width="5"/><rect x="21" y="4" width="6" height="22" fill="#18a018" stroke="#000"/>`),
+    por: s(`<path d="M24 7 A17 17 0 1 1 9.3 15.5" fill="none" stroke="#1d5fa8" stroke-width="5"/><path d="M3 9 L15 9 L9 21 Z" fill="#1d5fa8" stroke="#000"/><path d="M27 13 L18 27 H24 L21 37 L31 22 H25 Z" fill="#f0c020" stroke="#000"/>`),
     powerOff: s(`<circle cx="24" cy="26" r="15" fill="none" stroke="#c02020" stroke-width="5"/><rect x="21" y="4" width="6" height="22" fill="#c02020" stroke="#000"/>`),
     chpid: s(`<rect x="4" y="16" width="14" height="16" fill="#9aa0b8" stroke="#000"/><rect x="30" y="16" width="14" height="16" fill="#9aa0b8" stroke="#000"/><path d="M18 21 h12 M18 27 h12" stroke="#1d5fa8" stroke-width="3"/><rect x="7" y="20" width="8" height="3" fill="#3c3c46"/><rect x="33" y="20" width="8" height="3" fill="#3c3c46"/>`),
     chpidOnOff: s(`<rect x="4" y="18" width="12" height="14" fill="#9aa0b8" stroke="#000"/><rect x="32" y="18" width="12" height="14" fill="#9aa0b8" stroke="#000"/><path d="M16 25 h6 M26 25 h6" stroke="#1d5fa8" stroke-width="3"/><circle cx="24" cy="10" r="6" fill="#fff" stroke="#000"/><path d="M24 5 v5" stroke="#1d8a2a" stroke-width="2.5"/><path d="M20 25 l4 -4 l4 4 l-4 4z" fill="#e8c45a" stroke="#000"/>`),

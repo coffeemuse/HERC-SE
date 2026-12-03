@@ -26,6 +26,7 @@ from .osc import is_hercules_logo
 from .hercules import HERCULES_BIN, HerculesImage, build_config
 from .media import MediaLibrary, chpid_type, device_class, option, parse_devlist, profile_devices, OPTION_RE
 from .osa import OsaFacilities
+from .reset import ResetProfiles
 
 NAME_RE = re.compile(r"^[A-Z0-9][A-Z0-9_]{0,7}$")
 CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
@@ -106,6 +107,8 @@ class SupportElement:
             self._make_image(name)
         self.media = MediaLibrary(self)
         self.osa = OsaFacilities(self)
+        self.reset = ResetProfiles(self)
+        self._load_watch: dict = {}
 
     @property
     def cpc(self) -> dict:
@@ -150,6 +153,8 @@ class SupportElement:
             "model": self.cpc.get("model", ""),
             "serial": self.cpc.get("serial", ""),
             "status": self.cpc_status(),
+            "activation_profile": self.reset.assigned,
+            "last_reset_profile": self.cpc.get("last_reset_profile", ""),
             "se": {"name": self.config.data.get("console_name", ""), "reachable": True},
             "images": images,
         }
@@ -206,6 +211,7 @@ class SupportElement:
         r.add_get("/api/cpcs/{cpc}/sysinfo", self.sysinfo)
         r.add_get("/api/cpcs/{cpc}/sioc", self.sioc)
         self.osa.routes(r)
+        self.reset.routes(r)
         r.add_get("/api/cpcs/{cpc}/images/{image}/profile", self.get_profile)
         r.add_put("/api/cpcs/{cpc}/images/{image}/profile", self.put_profile)
         r.add_delete("/api/cpcs/{cpc}/images/{image}/profile", self.delete_profile)
@@ -273,27 +279,11 @@ class SupportElement:
         result = {"ok": True}
 
         if action == "activate":
-            if img.running:
-                raise RuntimeError(f"Image {img.name} is already activated")
-            prof = dict(profile)
-            prof["cpuserial"] = self.cpc.get("serial", "000001")
-            prof["cpumodel"] = profile.get("cpumodel") or self.cpc.get("type", "3906")
-            prof["lparname"] = img.name
-            prof["cnslport"] = free_port()
-            img.mounted = {}
-            img.offline_chpids = set()
-            img.osa_debug = set()
-            img.osa_disabled = set()
-            await self.osa.osc.stop(img)      # cards left from an image that ended on its own
-            await img.activate(prof)
-            await self.osa.osc.start(img)
-            ld = profile.get("load", {})
-            if profile.get("auto_load") and ld.get("address"):
-                await asyncio.sleep(1.5)
-                result["load"] = await self._start_load(img, ld, user)
+            lid = await self.activate_image(img, user)
+            if lid:
+                result["load"] = lid
         elif action == "deactivate":
-            await self.osa.osc.stop(img)
-            await img.deactivate()
+            await self.deactivate_image(img)
         elif action == "mount":
             # Mount Media: put a media library file on a device, or unload it.
             devnum = str(body.get("devnum", "")).upper().strip()
@@ -431,6 +421,41 @@ class SupportElement:
         self.console.log_event(user, f"{action.replace('_', ' ').title()} {self.cpc['name']}.{img.name}{cp}")
         return web.json_response(result)
 
+    async def activate_image(self, img, user, load=True):
+        """Activate an image from its image profile; with load, also start
+        the load the profile asks for during activation (its id)."""
+        if img.running:
+            raise RuntimeError(f"Image {img.name} is already activated")
+        profile = self.config.data["images"][img.name]
+        prof = dict(profile)
+        prof["cpuserial"] = self.cpc.get("serial", "000001")
+        prof["cpumodel"] = profile.get("cpumodel") or self.cpc.get("type", "3906")
+        prof["lparname"] = img.name
+        prof["cnslport"] = free_port()
+        img.mounted = {}
+        img.offline_chpids = set()
+        img.osa_debug = set()
+        img.osa_disabled = set()
+        await self.osa.osc.stop(img)      # cards left from an image that ended on its own
+        await img.activate(prof)
+        await self.osa.osc.start(img)
+        ld = profile.get("load", {})
+        if load and profile.get("auto_load") and ld.get("address"):
+            await asyncio.sleep(1.5)
+            return await self._start_load(img, ld, user)
+        return None
+
+    async def deactivate_image(self, img):
+        await self.osa.osc.stop(img)
+        await img.deactivate()
+
+    async def load_result(self, lid) -> tuple:
+        """Wait for a load started by _start_load: (ok, text)."""
+        task = self._load_watch.get(lid)
+        if not task:
+            return False, "The load is not known"
+        return await asyncio.shield(task)
+
     async def _lp_add(self, img, profile: dict, body: dict):
         """Logical Processor Add: raise the image's initial (online) and
         reserved CPs on the running system (Hercules MAXCPU, then NUMCPU,
@@ -515,11 +540,11 @@ class SupportElement:
             if img.running:
                 await img._hw("SE0030I" if ok else "SE0031E", text)
             await self._emit({"type": "load", "image": img.name, "id": lid, "ok": ok, "text": text})
+            return ok, text
 
         task = asyncio.create_task(watch())
-        self._load_tasks = getattr(self, "_load_tasks", set())
-        self._load_tasks.add(task)
-        task.add_done_callback(self._load_tasks.discard)
+        self._load_watch[lid] = task
+        task.add_done_callback(lambda t: asyncio.get_running_loop().call_later(3600, self._load_watch.pop, lid, None))
         return lid
 
     @staticmethod
@@ -681,6 +706,8 @@ class SupportElement:
         name = request.match_info["image"].upper()
         if not NAME_RE.match(name):
             return web.json_response({"error": "Image name must be 1-8 letters or digits"}, status=400)
+        if name in self.reset.profiles():
+            return web.json_response({"error": f"{name} is the name of a reset profile. Activation profiles must have unique names."}, status=409)
         body = await request.json()
         prof = dict(DEFAULT_PROFILE)
         prof.update(self.config.data["images"].get(name, {}))
@@ -740,6 +767,7 @@ class SupportElement:
             return web.json_response({"error": "Deactivate the image before deleting its profile"}, status=409)
         del self.config.data["images"][img.name]
         del self.images[img.name]
+        self.reset.image_deleted(img.name)
         self.config.save()
         self.console.log_event(user, f"Deleted image profile {img.name}")
         await self._emit({"type": "inventory"})

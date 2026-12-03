@@ -173,6 +173,8 @@ class HMC:
         r.add_route("*", "/api/cpcs/{cpc}/images/{image}/{rest:.*}", self.forward)
         r.add_get("/api/cpcs/{cpc}/sysinfo", self.sysinfo)
         r.add_get("/api/cpcs/{cpc}/sioc", self.sioc)
+        r.add_route("*", "/api/cpcs/{cpc}/profiles{rest:(/.*)?}", self.cpc_forward)
+        r.add_post("/api/cpcs/{cpc}/actions/{action}", self.cpc_forward)
         r.add_route("*", "/api/cpcs/{cpc}/media", self.media)
         r.add_route("*", "/api/cpcs/{cpc}/media/{name}", self.media)
         r.add_get("/api/cpcs/{cpc}/media/{name}/ins", self.media_ins)
@@ -414,6 +416,29 @@ class HMC:
         user, _ = self.console.require(request, "system_info")
         link, cpc_name = self.link_for(request.match_info["cpc"])
         return await self._relay(request, link.base + f"/api/cpcs/{cpc_name}/sysinfo", link.headers(user))
+
+    async def cpc_forward(self, request):
+        """CPC tasks on the SE that owns the CPC: reset profiles, the CPC's
+        activation profile, and Activate, Deactivate and Power-on reset of
+        the CPC."""
+        if "action" in request.match_info:
+            action = request.match_info["action"]
+            task = {"activate": "activate", "deactivate": "deactivate", "power_on_reset": "power_on_reset"}.get(action)
+            if not task:
+                return web.json_response({"error": f"Unknown task {action}"}, status=404)
+            rest = "actions/" + action
+        else:
+            task = "profiles" if request.method == "GET" else "customize_profiles"
+            rest = "profiles" + request.match_info.get("rest", "")
+        user, _ = self.console.require(request, task)
+        link, cpc_name = self.link_for(request.match_info["cpc"])
+        kw = {}
+        if request.can_read_body:
+            kw["json"] = await request.json()
+        status, data = await link.request(request.method, f"/api/cpcs/{cpc_name}/{rest}", user=user, **kw)
+        if request.method != "GET" and status < 300:
+            self.console.log_event(user, f"{request.method} {rest} on {cpc_name}")
+        return web.json_response(data, status=status)
 
     async def sioc(self, request):
         """System Input/Output Configuration Analyzer data for a CPC, from its SE."""

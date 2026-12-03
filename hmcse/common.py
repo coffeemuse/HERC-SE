@@ -54,6 +54,7 @@ TASK_ROLES = {
     "lp_add": _SYS,                         # Logical Processor Add
     "load_media": _SYS,                     # Load from Removable Media or Server
     "sioc": _SYS,                           # System Input/Output Configuration Analyzer
+    "power_on_reset": _SYS,                 # Power-on reset (CPC Recovery)
     "profiles": _OPS,                       # View Activation Profiles
     "customize_profiles": {_S},             # Customize/Delete Activation Profiles
     "grouping": {_S, _AC},
