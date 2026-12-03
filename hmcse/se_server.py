@@ -22,6 +22,7 @@ from . import common
 from . import __version__
 from .common import ACTION_TASK, Console, ConfigFile
 from .console import TelnetConsole, console_devices
+from .osc import is_hercules_logo
 from .hercules import HERCULES_BIN, HerculesImage, build_config
 from .media import MediaLibrary, chpid_type, device_class, option, parse_devlist, profile_devices, OPTION_RE
 from .osa import OsaFacilities
@@ -610,8 +611,21 @@ class SupportElement:
         await ws.send_json({"type": "connected", "device": devnum, "kind": kind,
                             "interface": "SYSG" if kind == "3270" else ("3215/1052 (substitute for SYSC)" if substitute else "SYSC")})
 
+        started = time.monotonic()
+
         async def from_host():
             async for data in tel.read():
+                # "If the host system is not running or does not support the
+                # Integrated 3270 Console, then the Integrated 3270 Console
+                # window will remain blank": Hercules' own logo screen, sent
+                # when the device connects, is not the host's.
+                if kind == "3270" and time.monotonic() - started < 3 and is_hercules_logo(data):
+                    continue
+                if kind == "ascii" and time.monotonic() - started < 3:
+                    # likewise Hercules' greeting lines (HHC...) on a line-mode console
+                    data = b"".join(ln for ln in data.splitlines(keepends=True) if not ln.lstrip().startswith(b"HHC"))
+                    if not data:
+                        continue
                 await ws.send_bytes(data)
             if not ws.closed:
                 await ws.send_json({"type": "closed", "text": "The image ended the console session."})

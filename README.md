@@ -79,7 +79,9 @@ Every task list also has Hardware Messages and Operating System Messages.
   Recovery task list): one console of each kind per image. The browser connects to
   the HMC, the HMC to the image's SE, and the SE to the image's Hercules console
   port, which listens only on 127.0.0.1. The SE accepts these sessions only from an
-  HMC holding its API token.
+  HMC holding its API token. As the Operations Guide says, the window stays blank
+  (the 3270 status line shows X SYSTEM) until the operating system writes to it:
+  Hercules' own logo screen and greeting lines are not shown.
   * 3270: the integrated 3270 console interface (SCLP 3270), Hercules' SYSG
     device: a 3278 model 2 (24 x 80) display. The image needs a SYSG device
     (`0FFF SYSG`; one per image); channel-attached 3270s are not used, as on the
