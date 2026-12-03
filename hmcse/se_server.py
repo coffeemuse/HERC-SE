@@ -118,6 +118,7 @@ class SupportElement:
             s = img.summary()
             s["description"] = prof.get("description", "")
             s["numcpu"] = prof.get("numcpu", 1)
+            s["maxcpu"] = max(int(prof.get("maxcpu") or 0), s["numcpu"])
             s["mainsize"] = prof.get("mainsize", 0)
             s["archmode"] = prof.get("archmode", "z/Arch")
             s["unread_hw"] = 0
@@ -327,6 +328,11 @@ class SupportElement:
             if isinstance(r, web.Response):
                 return r
             result.update(r)
+        elif action == "lp_add":
+            r = await self._lp_add(img, profile, body)
+            if isinstance(r, web.Response):
+                return r
+            result.update(r)
         elif action == "load":
             ld = load_values(body)
             if not ld["address"]:
@@ -387,6 +393,49 @@ class SupportElement:
         cp = f" CP {body.get('cpu')}" if body.get("cpu") else ""
         self.console.log_event(user, f"{action.replace('_', ' ').title()} {self.cpc['name']}.{img.name}{cp}")
         return web.json_response(result)
+
+    async def _lp_add(self, img, profile: dict, body: dict):
+        """Logical Processor Add: raise the image's initial (online) and
+        reserved CPs on the running system (Hercules MAXCPU, then NUMCPU,
+        which starts the new CPs), in the image profile, or both.  Values
+        can only go up: this task adds processors."""
+        def bad(text):
+            return web.json_response({"error": text}, status=400)
+        try:
+            initial, reserved = int(body.get("initial")), int(body.get("reserved"))
+        except (TypeError, ValueError):
+            return bad("Give the initial and reserved numbers of CPs")
+        mode = body.get("mode")
+        if mode not in ("change", "save", "both"):
+            return bad("Choose Change Running System, Save to Profiles, or Save and Change")
+        if initial < 1 or reserved < 0 or initial + reserved > 64:
+            return bad("Initial and reserved CPs together are 1 to 64")
+        targets = []
+        if mode in ("change", "both"):
+            if not img.running or img.state != "active" or not img.run_numcpu:
+                return bad("The image is not active: use Save to Profiles")
+            targets.append(("running system", img.run_numcpu, img.run_maxcpu - img.run_numcpu))
+        p_init = int(profile.get("numcpu", 1))
+        if mode in ("save", "both"):
+            targets.append(("profile", p_init, max(int(profile.get("maxcpu") or 0), p_init) - p_init))
+        for where, cur_i, cur_r in targets:
+            if initial < cur_i or reserved < cur_r:
+                return bad(f"Logical Processor Add only adds processors: the {where} has {cur_i} initial "
+                           f"and {cur_r} reserved CPs")
+        if all((initial, reserved) == (i, r) for _, i, r in targets):
+            return bad("No change: raise the initial or reserved CPs")
+        if mode in ("change", "both"):
+            if initial + reserved > img.run_maxcpu:
+                await img.command(f"maxcpu {initial + reserved}")
+            if initial > img.run_numcpu:
+                await img.command(f"numcpu {initial}")
+            await img.send("qproc")
+        if mode in ("save", "both"):
+            profile["numcpu"] = initial
+            profile["maxcpu"] = initial + reserved
+            self.config.save()
+            await self._emit({"type": "inventory"})
+        return {"initial": initial, "reserved": reserved}
 
     async def _start_load(self, img, ld: dict, user) -> int:
         """Start a load and watch it: store status first for a Normal load
@@ -561,8 +610,11 @@ class SupportElement:
         prof["archmode"] = body.get("archmode", prof["archmode"])
         prof["mainsize"] = int(body.get("mainsize", prof["mainsize"]))
         prof["numcpu"] = int(body.get("numcpu", prof["numcpu"]))
+        prof["maxcpu"] = int(body.get("maxcpu", prof.get("maxcpu") or 0) or 0)
         if not (16 <= prof["mainsize"] <= 65536 and 1 <= prof["numcpu"] <= 64):
             return web.json_response({"error": "Storage must be 16-65536 MB and CPs 1-64"}, status=400)
+        if prof["maxcpu"] and not prof["numcpu"] <= prof["maxcpu"] <= 64:
+            return web.json_response({"error": "Initial and reserved CPs together are at most 64"}, status=400)
         prof["cpumodel"] = clean(body.get("cpumodel", prof["cpumodel"]), "CPU model", 4)
         prof["lparnum"] = clean(body.get("lparnum", prof["lparnum"]), "Partition number", 2)
         prof["ostailor"] = clean(body.get("ostailor", prof["ostailor"]), "OS tailor", 8)

@@ -51,6 +51,7 @@ TASK_ROLES = {
     "start_all": _ADV, "stop_all": _ADV, "psw_restart": _ADV, "interrupt": _ADV,
     "start_cp": _ADV, "stop_cp": _ADV,
     "store_status": _SYS, "display": _SYS, "hercules": _SYS,
+    "lp_add": _SYS,                         # Logical Processor Add
     "profiles": _OPS,                       # View Activation Profiles
     "customize_profiles": {_S},             # Customize/Delete Activation Profiles
     "grouping": {_S, _AC},
@@ -78,6 +79,7 @@ ACTION_TASK = {
     "os_command": "osmsg", "hercules_command": "hercules", "display": "display",
     "start_cp": "start_cp", "stop_cp": "stop_cp",
     "mount": "mount_media",
+    "lp_add": "lp_add",
     "configure_chpid": "configure_chpid",
     "osa_trace": "osa_facilities", "osa_mac": "osa_facilities",
     "osa_read_trace": "osa_facilities", "osa_port": "osa_facilities", "osa_diag": "osa_facilities",

@@ -60,7 +60,7 @@ function handleEvent(ev) {
     if (cpc) {
       const i = cpc.images.findIndex((x) => x.name === ev.image);
       if (i >= 0) {
-        const keep = { description: cpc.images[i].description, numcpu: cpc.images[i].numcpu, mainsize: cpc.images[i].mainsize, archmode: cpc.images[i].archmode };
+        const keep = { description: cpc.images[i].description, numcpu: cpc.images[i].numcpu, maxcpu: cpc.images[i].maxcpu, mainsize: cpc.images[i].mainsize, archmode: cpc.images[i].archmode };
         cpc.images[i] = Object.assign({}, ev.summary, keep);
       }
       cpc.status = cpcStatus(cpc);
@@ -875,7 +875,7 @@ const TASK_LISTS = {
   se: {
     daily: { name: "Daily", tasks: [...MSG, "activate", "reset_normal", "deactivate", "start_all", "stop_all", "details"] },
     recovery: { name: "CPC Recovery", tasks: [...MSG, "start_all", "stop_all", "reset_normal", "reset_clear", "load", "mount", "psw_restart", "interrupt"] },
-    custom: { name: "CPC Operational Customization", tasks: [...MSG, "profiles", "new_profile", "osa_facilities"] },
+    custom: { name: "CPC Operational Customization", tasks: [...MSG, "profiles", "new_profile", "lp_add", "osa_facilities"] },
     config: { name: "CPC Configuration", tasks: [...MSG, "details", "media_library"] },
     chpid: { name: "CHPID Operations", tasks: [...MSG, "configure_chpid", "chpid_pd", "osa_facilities", "details"] },
     change: { name: "Change Management", tasks: [...MSG, "system_info"] },
@@ -885,7 +885,7 @@ const TASK_LISTS = {
   hmc: {
     daily: { name: "Daily", tasks: [...MSG, "activate", "reset_normal", "deactivate", "start_all", "stop_all", "grouping", "details"] },
     recovery: { name: "Recovery", tasks: [...MSG, "console3270", "consoleAscii", "load", "mount", "psw_restart", "reset_clear", "reset_normal", "single_object", "start_all", "stop_all", "interrupt"] },
-    custom: { name: "Operational Customization", tasks: [...MSG, "profiles", "new_profile", "media_library", "osa_facilities"] },
+    custom: { name: "Operational Customization", tasks: [...MSG, "profiles", "new_profile", "lp_add", "media_library", "osa_facilities"] },
     chpid: { name: "CHPID Operations", tasks: [...MSG, "configure_chpid", "chpid_pd", "osa_facilities", "details"] },
     change: { name: "Change Management", tasks: [...MSG, "system_info"] },
     objdef: { name: "Object Definition", tasks: [...MSG, "add_object", "remove_object"] },
@@ -919,6 +919,7 @@ const TASKS = {
   grouping: { label: "Grouping", icon: ICONS.grouping, target: "both", help: "Create, change or delete user-defined groups of CPCs and images" },
   console3270: { label: "Integrated 3270 Console", icon: ICONS.console3270, target: "image", hmcOnly: true, help: "The image's integrated 3270 console (the SCLP 3270 interface, Hercules' SYSG device), through the SE (one per image)" },
   consoleAscii: { label: "Integrated ASCII Console", icon: ICONS.consoleAscii, target: "image", hmcOnly: true, help: "The image's integrated ASCII console (the SCLP ASCII interface, SYSC), through the SE (one per image). Hercules has no SYSC device yet, so a 3215 or 1052 line-mode console stands in for it" },
+  lp_add: { label: "Logical Processor Add", icon: ICONS.cpAdd, target: "image", help: "Add initial or reserved CPs to an image: on the running system without reactivating it, in its activation profile, or both" },
   store_status: { label: "Store Status", icon: ICONS.store, target: ["image", "cp"], action: "store_status", help: "Store CP status at the save areas" },
   details: { label: "Details", icon: ICONS.details, target: ["cpc", "image", "cp", "chpid"], help: "Status and properties of the selected objects" },
   activity: { label: "System Activity", icon: ICONS.activity, target: "any", help: "CP utilization and MIPS of active images" },
@@ -976,7 +977,7 @@ async function runTask(id, sel = selected()) {
   }
   ({ single_object: singleObject, add_object: addObject, remove_object: objectDefs, hwmsg: openHwMessages, osmsg: openOsMessages,
      console3270: (s) => openConsoles(s, "3270"), consoleAscii: (s) => openConsoles(s, "ascii"), grouping: groupingTask,
-     load: openLoad, details: openDetails, mount: mountMedia, media_library: mediaLibrary,
+     load: openLoad, lp_add: openLpAdd, details: openDetails, mount: mountMedia, media_library: mediaLibrary,
      configure_chpid: configureChpids, osa_facilities: (s) => osaFacilities(s), chpid_pd: (s) => s.forEach((o) => chpidDetails(o, true)), system_info: systemInfo, activity: openActivity,
      profiles: openProfiles, new_profile: newProfile, display: openDisplay, hercules: openHercules })[id](sel);
 }
@@ -1268,6 +1269,58 @@ function openLoad(sel) {
       progress("Load", [o], () => runLoad(o, body, t));
     }
   }).catch((e) => showError(e.message, "Load"));
+}
+
+// Logical Processor Add (SE Operations Guide, CPC Operational Customization):
+// raise an image's initial or reserved CPs on the running system, in its
+// image profile, or both.  Values only go up.
+function openLpAdd(sel) {
+  const objs = expandImages(sel);
+  if (objs.length !== 1) return showError("Select one image.", "Logical Processor Add");
+  const o = objs[0];
+  const im = () => (S.cpcs.find((c) => c.id === o.cpc.id)?.images || []).find((x) => x.name === o.image.name) || o.image;
+  const N = (v) => h("input", { type: "number", min: 0, max: 64, value: v, style: { width: "5em" } });
+  const cur = h("tbody");
+  const ini = N(1), res = N(0);
+  const err = h("div", { class: "hint", style: { color: "#a00000", minHeight: "1.2em" } });
+  function fill() {
+    const i = im();
+    const active = !!i.run_numcpu;
+    const pInit = i.numcpu || 1, pRes = Math.max((i.maxcpu || 0) - pInit, 0);
+    const rInit = i.run_numcpu, rRes = Math.max(i.run_maxcpu - i.run_numcpu, 0);
+    cur.replaceChildren(
+      h("tr", {}, h("td", {}, "Running system"), h("td", { class: "num" }, active ? rInit : "-"), h("td", { class: "num" }, active ? rRes : "-")),
+      h("tr", {}, h("td", {}, "Image profile"), h("td", { class: "num" }, pInit), h("td", { class: "num" }, pRes)));
+    chg.disabled = both.disabled = !active;
+    return { active, pInit, pRes, rInit, rRes };
+  }
+  const chg = h("button", { onclick: () => go("change") }, "Change Running System");
+  const sav = h("button", { onclick: () => go("save") }, "Save to Profiles");
+  const both = h("button", { onclick: () => go("both") }, "Save and Change");
+  const win = WM.create({
+    title: `Logical Processor Add - ${objName(o)}`, width: 600, height: 380, icon: ICONS.cpAdd, onClose: () => S.listeners.delete(listener),
+    content: (c) => c.append(
+      h("p", {}, "Increase the initial or reserved central processors (CPs) of the partition. Initial CPs are online; reserved CPs can be configured online later by the operating system."),
+      h("div", { class: "listbox sunken" }, h("table", { class: "details" },
+        h("thead", {}, h("tr", {}, h("th", {}, "CPs"), h("th", {}, "Initial"), h("th", {}, "Reserved"))), cur)),
+      h("div", { class: "form", style: { marginTop: "8px" } }, ...field("New initial CPs", ini), ...field("New reserved CPs", res, "initial and reserved together at most 64")),
+      err,
+      h("div", { style: { flex: 1 } }),
+      h("div", { class: "buttons right" }, chg, sav, both, h("button", { onclick: () => win.close() }, "Cancel"))),
+  });
+  const v = fill();
+  ini.value = v.active ? v.rInit : v.pInit;
+  res.value = v.active ? v.rRes : v.pRes;
+  const listener = (ev) => { if ((ev.type === "status" && evCpcId(ev) + "/" + ev.image === imgKey(o)) || ev.type === "inventory") fill(); };
+  S.listeners.add(listener);
+  async function go(mode) {
+    err.textContent = "";
+    try {
+      await api("POST", imgPath(o.cpc.id, o.image.name, "actions/lp_add"), { initial: +ini.value, reserved: +res.value, mode });
+      win.close();
+      messageBox("Logical Processor Add", { change: "The running system was changed.", save: "The image profile was saved; the change takes effect at the next activation.", both: "The running system was changed and the image profile saved." }[mode], [["OK", null]]);
+    } catch (e) { err.textContent = e.message; }
+  }
 }
 
 // A load runs on in the SE after the request returns: its outcome comes as
@@ -2758,6 +2811,7 @@ async function profileWindow(cpc, name, isNew) {
     ostailor: h("select", { id: "p-ost" }, ["LINUX", "OS/390", "Z/OS", "VSE", "VM", "Z/VM", "QUIET", "NULL"].map((v) => h("option", { selected: v === prof.ostailor }, v))),
     arch: h("select", { id: "p-arch" }, ["z/Arch", "ESA/390", "S/370"].map((v) => h("option", { selected: v === prof.archmode }, v))),
     numcpu: T("p-cpu", prof.numcpu, { type: "number", min: 1, max: 64, style: { width: "6em" } }),
+    reserved: T("p-rcpu", Math.max((prof.maxcpu || 0) - (prof.numcpu || 1), 0), { type: "number", min: 0, max: 63, style: { width: "6em" } }),
     model: T("p-model", prof.cpumodel, { maxlength: 4, style: { width: "6em" } }),
     mainsize: T("p-main", prof.mainsize, { type: "number", min: 16, max: 65536, style: { width: "8em" } }),
     ldaddr: T("p-ldaddr", prof.load?.address, { style: { width: "100%" } }),
@@ -2776,7 +2830,8 @@ async function profileWindow(cpc, name, isNew) {
   const nb = notebook([
     { title: "General", el: h("div", { class: "form" }, ...field("Profile name", h("b", {}, name)), ...field("Description", f.desc),
         ...field("Partition number", f.lparnum, "hex, 01-7F"), ...field("Operating system", f.ostailor, "tailors Hercules tracing")) },
-    { title: "Processor", el: h("div", { class: "form" }, ...field("Architecture mode", f.arch), ...field("Number of CPs", f.numcpu),
+    { title: "Processor", el: h("div", { class: "form" }, ...field("Architecture mode", f.arch), ...field("Initial CPs", f.numcpu, "online at activation"),
+        ...field("Reserved CPs", f.reserved, "can be configured online later"),
         ...field("CPU model", f.model, "machine type in the CPU ID")) },
     { title: "Storage", el: h("div", { class: "form" }, ...field("Central storage (MB)", f.mainsize)) },
     { title: "Load", el: h("div", { class: "form" }, ...field("Load address", f.ldaddr), h("div", {}), h("div", { class: "hint" }, "Device number or path of a .ins file on the SE"),
@@ -2802,7 +2857,7 @@ async function profileWindow(cpc, name, isNew) {
   async function save() {
     const body = {
       description: f.desc.value, lparnum: f.lparnum.value, ostailor: f.ostailor.value, archmode: f.arch.value,
-      numcpu: +f.numcpu.value, cpumodel: f.model.value, mainsize: +f.mainsize.value,
+      numcpu: +f.numcpu.value, maxcpu: +f.numcpu.value + +f.reserved.value, cpumodel: f.model.value, mainsize: +f.mainsize.value,
       load: { address: f.ldaddr.value, loadparm: f.ldlp.value, parm: f.ldparm.value, clear: f.ldclear.checked,
         store_status: f.ldstore.checked && !f.ldclear.checked, timeout: +f.ldtmo.value },
       auto_load: f.autoload.checked,

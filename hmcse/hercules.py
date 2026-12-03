@@ -19,7 +19,7 @@ HERCULES_BIN = os.environ.get("HERCULES_BIN", "/opt/hercules/bin/hercules")
 # Responses to the commands we send ourselves for polling are kept out of the
 # hardware message log.
 _QPROC_LINE = re.compile(r"^HHC17009I PROC (\w\w)(\w\w) (.) +(\d+)%")
-_QPROC_HDR = re.compile(r"^HHC17007I NumCPU = (\d+)")
+_QPROC_HDR = re.compile(r"^HHC17007I NumCPU = (\d+).*MaxCPU = (\d+)")
 _MSGID = re.compile(r"^(HHC\d{5}[A-Z])\s?(.*)$")
 _DISABLED_WAIT = re.compile(r"HHC00809I Processor (\w+): disabled wait state (\S+ \S+)")
 
@@ -71,6 +71,8 @@ class HerculesImage:
         self.loading = False
         self.disabled_wait = None
         self.instcount = 0
+        self.run_numcpu = 0           # Hercules NUMCPU and MAXCPU now (qproc)
+        self.run_maxcpu = 0
         self.ipl_at = None           # monotonic time Hercules echoed an ipl command
         self.ipl_error = None        # why the last ipl failed ("ipl failed: ...")
         self.ipl_ran = False         # a CP ran past the IPL PSW since the last ipl
@@ -103,6 +105,8 @@ class HerculesImage:
             "cpus": self.cpus,
             "psw": self.psw,
             "target_cpu": self.target_cpu,
+            "run_numcpu": self.run_numcpu,
+            "run_maxcpu": self.run_maxcpu,
             "mips": self.mips,
             "sios": self.sios,
             "disabled_wait": self.disabled_wait,
@@ -232,6 +236,7 @@ class HerculesImage:
     async def _handle_hhc(self, line: str):
         m = _QPROC_HDR.match(line)
         if m:
+            self.run_numcpu, self.run_maxcpu = int(m.group(1)), int(m.group(2))
             self._qproc_seen = set()
             return
         if line.startswith("HHC17008I"):
@@ -344,6 +349,7 @@ class HerculesImage:
                 t.cancel()
         self.state = "not_activated"
         self.cpus = {}
+        self.run_numcpu = self.run_maxcpu = 0
         self.psw = ""
         self.mips = 0.0
         self.sios = 0
