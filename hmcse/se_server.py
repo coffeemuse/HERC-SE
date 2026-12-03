@@ -8,17 +8,20 @@ API that a Hardware Management Console reaches with the SE's API token.
 import argparse
 import asyncio
 import os
+import platform
 import re
 import secrets
+import shutil
 import socket
 import time
 
 from aiohttp import web
 
 from . import common
+from . import __version__
 from .common import ACTION_TASK, Console, ConfigFile
 from .console import TelnetConsole, console_devices
-from .hercules import HerculesImage, build_config
+from .hercules import HERCULES_BIN, HerculesImage, build_config
 from .media import MediaLibrary, device_class, parse_devlist, profile_devices, OPTION_RE
 
 NAME_RE = re.compile(r"^[A-Z0-9][A-Z0-9_]{0,7}$")
@@ -70,6 +73,8 @@ class SupportElement:
 
     async def _emit(self, event: dict):
         event["cpc"] = self.cpc.get("name", "")
+        if event.get("type") == "status" and event.get("image") in self.images and "summary" in event:
+            event["summary"]["chpids"] = self.chpids(event["image"])
         await self.console.hub.publish(event)
 
     def cpc_status(self) -> str:
@@ -90,6 +95,7 @@ class SupportElement:
             s["mainsize"] = prof.get("mainsize", 0)
             s["archmode"] = prof.get("archmode", "z/Arch")
             s["unread_hw"] = 0
+            s["chpids"] = self.chpids(name)
             images.append(s)
         return {
             "id": self.cpc.get("name", ""),
@@ -101,6 +107,24 @@ class SupportElement:
             "se": {"name": self.config.data.get("console_name", ""), "reachable": True},
             "images": images,
         }
+
+    def chpids(self, name: str) -> list:
+        """An image's channel paths.  Hercules puts each device on the channel
+        path of its device number's high byte (device 0580: CHPID 05)."""
+        img = self.images[name]
+        paths = {}
+        for d in profile_devices(self.config.data["images"].get(name, {}).get("devices", [])):
+            paths.setdefault(d["devnum"][:2], []).append(d["devnum"])
+        out = []
+        for chpid, devs in sorted(paths.items()):
+            if not img.running or img.state == "activating":
+                status = "Not activated"
+            elif chpid in img.offline_chpids:
+                status = "Stopped"
+            else:
+                status = "Operating"
+            out.append({"id": chpid, "status": status, "devices": devs})
+        return out
 
     def device_files(self, name: str) -> dict:
         """devnum -> file for an image's devices: its profile, as changed by
@@ -131,6 +155,7 @@ class SupportElement:
         r.add_post("/api/cpcs/{cpc}/images/{image}/messages/delete", self.delete_messages)
         r.add_post("/api/cpcs/{cpc}/images/{image}/actions/{action}", self.action)
         r.add_get("/api/cpcs/{cpc}/images/{image}/devices", self.devices)
+        r.add_get("/api/cpcs/{cpc}/sysinfo", self.sysinfo)
         r.add_get("/api/cpcs/{cpc}/images/{image}/profile", self.get_profile)
         r.add_put("/api/cpcs/{cpc}/images/{image}/profile", self.put_profile)
         r.add_delete("/api/cpcs/{cpc}/images/{image}/profile", self.delete_profile)
@@ -204,6 +229,7 @@ class SupportElement:
             prof["lparname"] = img.name
             prof["cnslport"] = free_port()
             img.mounted = {}
+            img.offline_chpids = set()
             await img.activate(prof)
             ld = profile.get("load", {})
             if profile.get("auto_load") and ld.get("address"):
@@ -220,6 +246,8 @@ class SupportElement:
             devs = {d["devnum"]: d for d in profile_devices(profile.get("devices", []))}
             if devnum not in devs:
                 return web.json_response({"error": f"Device {devnum} is not in the image's I/O configuration"}, status=400)
+            if devnum[:2] in img.offline_chpids:
+                return web.json_response({"error": f"Channel path {devnum[:2]} of device {devnum} is configured off. Configure it on first."}, status=409)
             cls = device_class(devs[devnum]["type"])
             if cls not in ("tape", "dasd", "card", "print"):
                 return web.json_response({"error": f"Media cannot be mounted on device {devnum} ({devs[devnum]['type']})"}, status=400)
@@ -242,6 +270,34 @@ class SupportElement:
                 img.mounted[devnum] = ""
                 self.console.log_event(user, f"Unloaded the tape on {self.cpc['name']}.{img.name} {devnum}")
             await self._emit({"type": "media"})
+        elif action == "configure_chpid":
+            # Configure Channel Path On/Off: Hercules has no channel path
+            # command, so the devices on the path are detached, and attached
+            # again from the profile (with any media mounted since).  The
+            # guest is told of both, as for a real channel path.
+            chpid = str(body.get("chpid", "")).upper().zfill(2)
+            online = bool(body.get("online"))
+            devs = [d for d in profile_devices(profile.get("devices", [])) if d["devnum"][:2] == chpid]
+            if not re.match(r"^[0-9A-F]{2}$", chpid) or not devs:
+                return web.json_response({"error": f"The image has no channel path {chpid}"}, status=400)
+            if online == (chpid not in img.offline_chpids):
+                return web.json_response({"ok": True, "unchanged": True})
+            for d in devs:
+                if online:
+                    args = list(d["args"])
+                    if d["devnum"] in img.mounted:
+                        m = img.mounted[d["devnum"]] or "*"
+                        args = [m] + (args[1:] if args and (args[0].startswith("/") or args[0] == "*") else args)
+                    await img.command(" ".join(["attach", d["devnum"], d["type"], *args]))
+                else:
+                    await img.command(f"detach {d['devnum']}")
+            if online:
+                img.offline_chpids.discard(chpid)
+            else:
+                img.offline_chpids.add(chpid)
+            await img._hw("SE0020I", f"Channel path {chpid} configured {'on' if online else 'off'} ({len(devs)} device(s))")
+            self.console.log_event(user, f"Configured channel path {chpid} of {self.cpc['name']}.{img.name} {'on' if online else 'off'}")
+            await self._emit({"type": "inventory"})
         elif action == "load":
             ld = {
                 "address": clean(body.get("address", ""), "Load address"),
@@ -324,14 +380,61 @@ class SupportElement:
         if img.running and img.state != "activating":
             devs = parse_devlist(await img.query("devlist"))
             live = True
+            # Devices on a channel path that is configured off are detached.
+            seen = {d["devnum"] for d in devs}
+            devs += [dict(d, info="", io=None, offline=True) for n, d in configured.items()
+                     if n not in seen and n[:2] in img.offline_chpids]
         else:
-            devs = [dict(d, info="") for d in configured.values()]
+            devs = [dict(d, info="", io=None) for d in configured.values()]
             live = False
         for d in devs:
+            d.pop("args", None)
+            d["chpid"] = d["devnum"][:2]
             d["class"] = device_class(d["type"])
             d["options"] = configured.get(d["devnum"], {}).get("options", "")
             d["media"] = os.path.basename(d["file"]) if d["file"].startswith(self.media.dir + os.sep) else ""
         return web.json_response({"live": live, "devices": sorted(devs, key=lambda d: d["devnum"])})
+
+    async def sysinfo(self, request):
+        """System Information: the CPC, the Hercules build that emulates it,
+        and the host machine whose processors and storage it uses."""
+        self.console.require(request, "system_info")
+        if request.match_info["cpc"] != self.cpc.get("name"):
+            raise web.HTTPNotFound(text='{"error":"No such CPC on this Support Element"}', content_type="application/json")
+        if not hasattr(self, "_hercules_version"):
+            try:
+                proc = await asyncio.create_subprocess_exec(HERCULES_BIN, "--version", stdin=asyncio.subprocess.DEVNULL,
+                                                            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+                out, _ = await asyncio.wait_for(proc.communicate(), 10)
+                self._hercules_version = [re.sub(r"^HHC\d{5}I\s*", "", l) for l in out.decode(errors="replace").splitlines() if l.strip()][:6]
+            except (OSError, asyncio.TimeoutError) as e:
+                self._hercules_version = [f"Not available: {e}"]
+        host = {"system": f"{platform.system()} {platform.release()}", "machine": platform.machine(),
+                "processors": os.cpu_count() or 0, "processor": "", "memory": 0, "memory_free": 0,
+                "load": list(os.getloadavg()) if hasattr(os, "getloadavg") else [], "uptime": 0}
+        try:
+            for line in open("/proc/cpuinfo"):
+                if line.lower().startswith(("model name", "cpu model", "hardware")) and not host["processor"]:
+                    host["processor"] = line.split(":", 1)[1].strip()
+            mem = {l.split(":")[0]: int(l.split()[1]) * 1024 for l in open("/proc/meminfo") if len(l.split()) >= 2}
+            host["memory"], host["memory_free"] = mem.get("MemTotal", 0), mem.get("MemAvailable", 0)
+            host["uptime"] = float(open("/proc/uptime").read().split()[0])
+        except OSError:
+            pass
+        disk = shutil.disk_usage(self.data_dir)
+        images = []
+        for name, img in sorted(self.images.items()):
+            prof = self.config.data["images"].get(name, {})
+            images.append({"name": name, "status": img.status_text(), "archmode": prof.get("archmode", ""),
+                           "numcpu": prof.get("numcpu", 1), "mainsize": prof.get("mainsize", 0),
+                           "cpu_id": f"{prof.get('lparnum', '01')}{self.cpc.get('serial', '')[-4:]} {prof.get('cpumodel') or self.cpc.get('type', '')}",
+                           "devices": len(profile_devices(prof.get("devices", []))),
+                           "chpids": [c["id"] for c in self.chpids(name)]})
+        return web.json_response({
+            "cpc": dict(self.cpc), "se": {"name": self.config.data.get("console_name", ""), "version": __version__},
+            "hercules": self._hercules_version, "host": host,
+            "disk": {"total": disk.total, "free": disk.free, "path": self.data_dir},
+            "images": images})
 
     async def get_profile(self, request):
         self.console.require(request, "profiles")

@@ -73,8 +73,11 @@ def utility(name: str) -> str:
     return found
 
 
+IO_COUNT = re.compile(r"IO\[(\d+)\]")
+
+
 def parse_devlist(lines) -> list:
-    """Hercules devlist output -> [{devnum, type, file, info}]."""
+    """Hercules devlist output -> [{devnum, type, file, info, io}]."""
     out = []
     for line in lines:
         m = DEVLIST_LINE.search(line)
@@ -85,7 +88,8 @@ def parse_devlist(lines) -> list:
         looks_like_file = first.startswith("/") or first == "*"
         out.append({"devnum": devnum, "type": devtype,
                     "file": "" if first == "*" or not looks_like_file else first,
-                    "info": rest.strip()})
+                    "info": rest.strip(),
+                    "io": int(IO_COUNT.search(rest).group(1)) if IO_COUNT.search(rest) else None})
     return out
 
 
@@ -99,7 +103,7 @@ def profile_devices(devices) -> list:
         devnums, devtype, args = parts[0], parts[1], parts[2:]
         first = args[0] if args else ""
         for devnum in expand_devnums(devnums):
-            out.append({"devnum": devnum, "type": devtype,
+            out.append({"devnum": devnum, "type": devtype, "args": args,
                         "file": first if first.startswith("/") else "",
                         "options": " ".join(args[1:] if first.startswith("/") or first == "*" else args)})
     return out

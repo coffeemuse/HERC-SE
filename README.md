@@ -143,6 +143,26 @@ Consoles set up by an earlier version keep their users: an `admin` user becomes 
 Access Administrator, so log on as it and use User Profiles to define a System
 Programmer to operate the hardware.
 
+## Channels and hardware
+
+* **CHPIDs** (right-click an image > CHPIDs): the image's channel paths, labelled
+  CSS.CHPID (`0.05`). Hercules puts each device on the channel path of its device
+  number's high byte, so device 0580 is on CHPID 05. A path's status is Operating,
+  Stopped (configured off) or Not activated, with the usual exception colours and
+  Acceptable Status.
+* **CHPID Operations** task list:
+  * **Configure Channel Path On/Off** (Advanced Operator, System Programmer): select
+    paths, Toggle, Apply. Off detaches the path's devices from the image; on attaches
+    them again from the profile, with any media mounted since. The operating system
+    is told of both, as for a real channel path. It is a disruptive task, so object
+    locks apply.
+  * **Channel Problem Determination**: the devices on a path with their status,
+    mounted media, I/O count and Hercules' own device information.
+* **Change Management > System Information** (everyone): the CPC's machine type,
+  model and serial number, the Hercules build that emulates it, the host machine
+  (processor, cores, memory, load, data disk) and each image's CPs, storage,
+  devices and CHPIDs.
+
 ## Tapes, DASD and other media
 
 Each CPC has a **media library**: the tape, DASD and card image files its images

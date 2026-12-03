@@ -104,6 +104,7 @@ async function refreshCpcs() {
 // ------------------------------------------------------------------ objects
 
 // Object kinds: "cpc", "image", "cp" (an image's logical processor, SE only),
+// "chpid" (an image's channel path, CSS.CHPID),
 // "console" (this HMC, shown while it has hardware messages) and "template"
 // (CPC Manual Definition, in the HMC's Undefined CPCs group).
 const CONSOLE_OBJ = { kind: "console" };
@@ -113,6 +114,7 @@ const objKey = (o) => ({
   cpc: () => "C:" + o.cpc.id,
   image: () => "I:" + o.cpc.id + "/" + o.image.name,
   cp: () => "P:" + o.cpc.id + "/" + o.image.name + "/" + o.cp,
+  chpid: () => "K:" + o.cpc.id + "/" + o.image.name + "/" + o.chpid,
   console: () => "H:console",
   template: () => "T:manual",
 }[o.kind])();
@@ -120,6 +122,7 @@ const objName = (o) => ({
   cpc: () => o.cpc.name,
   image: () => `${o.cpc.name}.${o.image.name}`,
   cp: () => `${o.cpc.name}.${o.image.name} ${o.cp}`,
+  chpid: () => `${o.cpc.name}.${o.image.name} CHPID 0.${o.chpid}`,
   console: () => S.session.console_name || "HMC",
   template: () => "CPC Manual Definition",
 }[o.kind])();
@@ -137,9 +140,14 @@ function allObjects() {
 function cpObjects(o) {
   return Object.keys(o.image.cpus || {}).sort().map((cp) => ({ kind: "cp", cpc: o.cpc, image: o.image, cp }));
 }
+// Channel paths (CHPIDs) of an image, from its I/O configuration.  Hercules
+// puts each device on the channel path of its device number's high byte.
+function chpidObjects(o) {
+  return (o.image.chpids || []).map((c) => ({ kind: "chpid", cpc: o.cpc, image: o.image, chpid: c.id }));
+}
 function anyObjects() {
   const out = allObjects();
-  for (const o of out.filter((x) => x.kind === "image")) out.push(...cpObjects(o));
+  for (const o of out.filter((x) => x.kind === "image")) out.push(...cpObjects(o), ...chpidObjects(o));
   out.push(CONSOLE_OBJ, TEMPLATE_OBJ);
   return out;
 }
@@ -162,6 +170,7 @@ function objStatus(o) {
     const st = (o.image.cpus || {})[o.cp]?.state;
     return { operating: "Operating", stopping: "Stopping", stopped: "Stopped" }[st] || "Not operating";
   }
+  if (o.kind === "chpid") return (o.image.chpids || []).find((c) => c.id === o.chpid)?.status || "Not activated";
   return "";
 }
 // Statuses an object can have, for the Acceptable Status settings.  Transient
@@ -169,7 +178,8 @@ function objStatus(o) {
 const IMAGE_STATUSES = ["Operating", "Not operating", "Not activated", "Stopped CPs", "Disabled wait", "Check stopped"];
 const CPC_STATUSES = ["Operating", "Not operating", "Exceptions", "No communication"];
 const CP_STATUSES = ["Operating", "Stopped", "Not operating"];
-const STATUSES = { cpc: CPC_STATUSES, image: IMAGE_STATUSES, cp: CP_STATUSES };
+const CHPID_STATUSES = ["Operating", "Stopped", "Not activated"];
+const STATUSES = { cpc: CPC_STATUSES, image: IMAGE_STATUSES, cp: CP_STATUSES, chpid: CHPID_STATUSES };
 const TRANSIENT = ["Activating", "Deactivating", "Loading", "Stopping"];
 
 function acceptableFor(o) { return S.acceptable[objKey(o)] || S.acceptable["default:" + o.kind] || ["Operating"]; }
@@ -233,9 +243,9 @@ function markStyle(objs, group = false) {
 }
 
 // Object locking for disruptive tasks.  Each user has their own locks.
-const DISRUPTIVE = new Set(["activate", "deactivate", "load", "reset_normal", "reset_clear", "psw_restart", "stop_all", "stop_cp"]);
+const DISRUPTIVE = new Set(["activate", "deactivate", "load", "reset_normal", "reset_clear", "psw_restart", "stop_all", "stop_cp", "configure_chpid"]);
 function isLocked(o) {
-  if (o.kind === "cp") return isLocked({ kind: "image", cpc: o.cpc, image: o.image });
+  if (o.kind === "cp" || o.kind === "chpid") return isLocked({ kind: "image", cpc: o.cpc, image: o.image });
   if (!LOCKABLE(o)) return false;
   const locks = S.settings.locks || {};
   return objKey(o) in locks ? locks[objKey(o)] : !!S.settings.autoLock;
@@ -606,9 +616,9 @@ function objectIcon(o) {
   const key = objKey(o);
   const st = objStatus(o);
   const unread = unreadHw(o), unreadO = unreadOs(o);
-  const label = { cpc: () => o.cpc.name, image: () => o.image.name, cp: () => o.cp, console: () => objName(o), template: () => "CPC Manual Definition" }[o.kind]();
+  const label = { cpc: () => o.cpc.name, image: () => o.image.name, cp: () => o.cp, chpid: () => "0." + o.chpid, console: () => objName(o), template: () => "CPC Manual Definition" }[o.kind]();
   const sub = o.kind === "image" ? `${o.cpc.name} - ${st}` : o.kind === "console" ? `${S.conMsgs.length} message(s)` : st;
-  const pic = { cpc: ICONS.cpc, image: ICONS.image, cp: ICONS.cp, console: ICONS.hmc, template: ICONS.template }[o.kind];
+  const pic = { cpc: ICONS.cpc, image: ICONS.image, cp: ICONS.cp, chpid: ICONS.chpid, console: ICONS.hmc, template: ICONS.template }[o.kind];
   return iconEl({
     key, label, sub, pic, help: "obj:" + o.kind,
     hint: `${objName(o)}${st ? `\nStatus: ${st}` : ""}${unread ? `\n${unread} new hardware message(s)` : ""}${unreadO ? `\n${unreadO} new operating system message(s)` : ""}`,
@@ -648,6 +658,10 @@ function groupObjects(id) {
     const img = allObjects().find((o) => o.kind === "image" && imgKey(o) === id.slice(4));
     return img ? cpObjects(img) : [];
   }
+  if (id.startsWith("chpids:")) {
+    const img = allObjects().find((o) => o.kind === "image" && imgKey(o) === id.slice(7));
+    return img ? chpidObjects(img) : [];
+  }
   if (id.startsWith("user:")) return (S.groups[id.slice(5)] || []).map(findObj).filter(Boolean);
   return groupsList().find((g) => g.id === id)?.objs || [];
 }
@@ -684,6 +698,10 @@ function renderWork() {
         const img = allObjects().find((o) => o.kind === "image" && imgKey(o) === S.group.slice(4));
         trail.push(" > ", crumb(S.session.mode === "se" ? "Images" : "CPC Images", () => openGroup("images")));
         label = img ? `${img.image.name} CPs` : "CPs";
+      } else if (S.group.startsWith("chpids:")) {
+        const img = allObjects().find((o) => o.kind === "image" && imgKey(o) === S.group.slice(7));
+        trail.push(" > ", crumb(S.session.mode === "se" ? "Images" : "CPC Images", () => openGroup("images")));
+        label = img ? `${img.image.name} CHPIDs` : "CHPIDs";
       } else label = groupsList().find((g) => g.id === S.group)?.label || S.group.replace(/^user:/, "");
       if (S.group === "undefined") objs = [TEMPLATE_OBJ];
       title = h("span", { class: "breadcrumb" }, ...trail, " > ", h("b", {}, label));
@@ -692,7 +710,8 @@ function renderWork() {
       if (!objs.length) items = [h("div", { class: "hint" }, {
         cpc: "No CPC.", cpcs: "No CPCs are defined. Use the Object Definition task list > Add Object Definition.",
         images: "No images. Select the CPC, then use the Operational Customization task list > New Image Profile.",
-      }[S.group] || (S.group.startsWith("cps:") ? "The image has no CPs: it is not activated." : "This group is empty."))];
+      }[S.group] || (S.group.startsWith("cps:") ? "The image has no CPs: it is not activated."
+        : S.group.startsWith("chpids:") ? "The image has no channel paths: its activation profile defines no devices." : "This group is empty."))];
     }
   } else if (S.view === "exceptions") {
     title = "Exceptions Work Area";
@@ -779,11 +798,13 @@ function objectMenu(e, o) {
   const targets = selected();
   const at = { getBoundingClientRect: () => ({ left: e.clientX, bottom: e.clientY }) };
   const items = [];
-  const details = { cpc: "CPC Details", image: "Image Details", cp: "CP Details" }[o.kind];
+  const details = { cpc: "CPC Details", image: "Image Details", cp: "CP Details", chpid: "Channel Path Details" }[o.kind];
   if (details) items.push([details, () => openDetails([o])]);
   if (LOCKABLE(o)) items.push(["Toggle lock", () => setLock([o], !isLocked(o)), { checked: isLocked(o) }]);
   if (o.kind === "image" && S.session.mode === "se")
     items.push(["CPs", () => openGroup("cps:" + imgKey(o)), { disabled: !Object.keys(o.image.cpus || {}).length }]);
+  if (o.kind === "image")
+    items.push(["CHPIDs", () => openGroup("chpids:" + imgKey(o)), { disabled: !(o.image.chpids || []).length }]);
   if (o.kind === "template") items.push(["Add Object Definition", () => addObject()]);
   items.push(null, ...taskListCascades(targets));
   WM.popup(at, items);
@@ -855,6 +876,8 @@ const TASK_LISTS = {
     recovery: { name: "CPC Recovery", tasks: [...MSG, "start_all", "stop_all", "reset_normal", "reset_clear", "load", "mount", "psw_restart", "interrupt"] },
     custom: { name: "CPC Operational Customization", tasks: [...MSG, "profiles", "new_profile"] },
     config: { name: "CPC Configuration", tasks: [...MSG, "details", "media_library"] },
+    chpid: { name: "CHPID Operations", tasks: [...MSG, "configure_chpid", "chpid_pd", "details"] },
+    change: { name: "Change Management", tasks: [...MSG, "system_info"] },
     toolbox: { name: "CP Toolbox", tasks: [...MSG, "start_cp", "stop_cp", "display", "store_status", "psw_restart", "interrupt", "hercules"] },
     monitor: { name: "Monitor", tasks: [...MSG, "activity"] },
   },
@@ -862,6 +885,8 @@ const TASK_LISTS = {
     daily: { name: "Daily", tasks: [...MSG, "activate", "reset_normal", "deactivate", "start_all", "stop_all", "grouping", "details"] },
     recovery: { name: "Recovery", tasks: [...MSG, "console3270", "consoleAscii", "load", "mount", "psw_restart", "reset_clear", "reset_normal", "single_object", "start_all", "stop_all", "interrupt"] },
     custom: { name: "Operational Customization", tasks: [...MSG, "profiles", "new_profile", "media_library"] },
+    chpid: { name: "CHPID Operations", tasks: [...MSG, "configure_chpid", "chpid_pd", "details"] },
+    change: { name: "Change Management", tasks: [...MSG, "system_info"] },
     objdef: { name: "Object Definition", tasks: [...MSG, "add_object", "remove_object"] },
     monitor: { name: "Monitor", tasks: [...MSG, "activity"] },
   },
@@ -875,6 +900,9 @@ const TASKS = {
   reset_normal: { label: "Reset Normal", icon: ICONS.reset, target: "both", action: "reset_normal", confirm: true, help: "System reset" },
   reset_clear: { label: "Reset Clear", icon: ICONS.resetClear, target: "both", action: "reset_clear", confirm: true, help: "System reset with storage cleared" },
   load: { label: "Load", icon: ICONS.load, target: "image", help: "IPL from a device number or a .ins file" },
+  configure_chpid: { label: "Configure Channel Path On/Off", icon: ICONS.chpidOnOff, target: "chpid", help: "Configure the selected channel paths on or off. Off detaches their devices from the image; the operating system is told, as for a real channel path." },
+  chpid_pd: { label: "Channel Problem Determination", icon: ICONS.chpidPd, target: "chpid", help: "The devices on the selected channel paths: status, what is mounted and the I/O count" },
+  system_info: { label: "System Information", icon: ICONS.sysinfo, target: ["cpc", "image"], help: "The CPC's machine type, model and serial number, the Hercules build, the host machine's processors and storage, and each image's resources" },
   mount: { label: "Mount Media", icon: ICONS.mount, target: "image", help: "Mount a tape, DASD or card file from the media library on a device of an active image, or unload a tape" },
   media_library: { label: "Media Library", icon: ICONS.media, target: ["cpc", "image"], help: "Upload, create, download and delete the tape, DASD and card image files kept on the CPC's Support Element" },
   start_all: { label: "Start All", icon: ICONS.start, target: "both", action: "start_all", help: "Start all CPs" },
@@ -890,7 +918,7 @@ const TASKS = {
   console3270: { label: "Integrated 3270 Console", icon: ICONS.console3270, target: "image", hmcOnly: true, help: "A 3270 console for the image's operating system, through the SE (one per image)" },
   consoleAscii: { label: "Integrated ASCII Console", icon: ICONS.consoleAscii, target: "image", hmcOnly: true, help: "A line-mode ASCII console (3215/1052) for the image, through the SE (one per image)" },
   store_status: { label: "Store Status", icon: ICONS.store, target: ["image", "cp"], action: "store_status", help: "Store CP status at the save areas" },
-  details: { label: "Details", icon: ICONS.details, target: ["cpc", "image", "cp"], help: "Status and properties of the selected objects" },
+  details: { label: "Details", icon: ICONS.details, target: ["cpc", "image", "cp", "chpid"], help: "Status and properties of the selected objects" },
   activity: { label: "System Activity", icon: ICONS.activity, target: "any", help: "CP utilization and MIPS of active images" },
   profiles: { label: "Customize Activation Profiles", icon: ICONS.profile, target: "both", help: "Image profile: processors, storage, load, I/O" },
   new_profile: { label: "New Image Profile", icon: ICONS.addobj, target: "cpc", help: "Define a new image on the selected CPC" },
@@ -946,14 +974,15 @@ async function runTask(id, sel = selected()) {
   }
   ({ single_object: singleObject, add_object: addObject, remove_object: objectDefs, hwmsg: openHwMessages, osmsg: openOsMessages,
      console3270: (s) => openConsoles(s, "3270"), consoleAscii: (s) => openConsoles(s, "ascii"), grouping: groupingTask,
-     load: openLoad, details: openDetails, mount: mountMedia, media_library: mediaLibrary, activity: openActivity,
+     load: openLoad, details: openDetails, mount: mountMedia, media_library: mediaLibrary,
+     configure_chpid: configureChpids, chpid_pd: (s) => s.forEach((o) => chpidDetails(o, true)), system_info: systemInfo, activity: openActivity,
      profiles: openProfiles, new_profile: newProfile, display: openDisplay, hercules: openHercules })[id](sel);
 }
 
 // Object Locking Settings > Relock after a task has been run.
 function relock(id, sel) {
   if (!DISRUPTIVE.has(id) || !setting("relock", false)) return;
-  setLock(sel.map((o) => (o.kind === "cp" ? { kind: "image", cpc: o.cpc, image: o.image } : o)), true);
+  setLock(sel.map((o) => (o.kind === "cp" || o.kind === "chpid" ? { kind: "image", cpc: o.cpc, image: o.image } : o)), true);
 }
 
 // Single Object Operations (HMC): the selected CPC's Support Element workplace,
@@ -1231,7 +1260,7 @@ function openLoad(sel) {
 // ------------------------------------------------------------------ details
 
 function openDetails(sel) {
-  for (const o of sel) ({ cpc: cpcDetails, image: imageDetails, cp: cpDetails }[o.kind] || (() => {}))(o);
+  for (const o of sel) ({ cpc: cpcDetails, image: imageDetails, cp: cpDetails, chpid: (x) => chpidDetails(x, false) }[o.kind] || (() => {}))(o);
 }
 
 function kv(rows) {
@@ -1300,6 +1329,120 @@ function cpDetails(o) {
   });
   S.listeners.add(listener);
   fill();
+}
+
+// Channel path details; with devicesFirst, the Channel Problem Determination
+// view: the devices on the path, their status, media and I/O count.
+function chpidDetails(o, devicesFirst) {
+  const inst = h("div"), devBody = h("tbody"), devHint = h("p", { class: "hint" });
+  const fillInst = () => {
+    const cpc = S.cpcs.find((c) => c.id === o.cpc.id);
+    const im = cpc && cpc.images.find((x) => x.name === o.image.name);
+    const c = (im?.chpids || []).find((x) => x.id === o.chpid);
+    inst.replaceChildren(kv([["Channel path (CSS.CHPID)", "0." + o.chpid], ["Image", `${o.cpc.name}.${o.image.name}`],
+      ["Status", c?.status || "Not defined"], ["Configured", c?.status === "Stopped" ? "Off" : c?.status === "Operating" ? "On" : "-"],
+      ["Channel type", "Hercules emulated (devices numbered " + o.chpid + "00-" + o.chpid + "FF)"],
+      ["Devices", (c?.devices || []).join(" ")]]));
+  };
+  const loadDevices = async () => {
+    try {
+      const r = await api("GET", imgPath(o.cpc.id, o.image.name, "devices"));
+      const devs = r.devices.filter((d) => d.chpid === o.chpid);
+      devHint.textContent = r.live ? "From the running image (Hercules device list)." : "The image is not active: devices as defined in its activation profile.";
+      devBody.replaceChildren(...devs.map((d) => h("tr", { class: d.offline ? "sev-W" : "" },
+        h("td", {}, d.devnum), h("td", {}, d.type),
+        h("td", {}, d.offline ? "Offline (path off)" : r.live ? (/\bbusy\b/.test(d.info) ? "Busy" : "Online") : "Defined"),
+        h("td", {}, d.media || d.file || ""), h("td", { class: "num" }, d.io ?? ""), h("td", { class: "mono" }, d.info))));
+    } catch (e) { devHint.textContent = e.message; }
+  };
+  const devPage = h("div", {}, devHint, h("div", { class: "listbox sunken" }, h("table", { class: "details" },
+    h("thead", {}, h("tr", {}, ...["Device", "Type", "Status", "Media", "I/O count", "Hercules"].map((t) => h("th", {}, t)))), devBody)),
+    h("div", { class: "buttons" }, h("button", { onclick: loadDevices }, "Refresh")));
+  const pages = [{ title: "Channel Path Information", tab: "Instance", el: inst },
+    { title: "Devices", tab: "Devices", el: devPage },
+    { title: "Acceptable Status", tab: "Acceptable Status", el: acceptablePage(o) }];
+  if (devicesFirst) pages.unshift(pages.splice(1, 1)[0]);
+  const nb = notebook(pages);
+  const listener = (ev) => { if (ev.type === "status" || ev.type === "inventory") fillInst(); };
+  const win = WM.create({
+    title: devicesFirst ? `Channel Problem Determination - ${objName(o)}` : `${objName(o)} Details`,
+    width: 720, height: 440, icon: devicesFirst ? ICONS.chpidPd : ICONS.details, onClose: () => S.listeners.delete(listener),
+    content: (c) => c.append(nb.el, h("div", { class: "buttons right" }, h("button", { class: "default", onclick: () => win.close() }, "OK"))),
+  });
+  S.listeners.add(listener);
+  fillInst(); loadDevices();
+}
+
+// Configure Channel Path On/Off: the selected paths with their state; Toggle
+// marks a path to change, Apply changes them.
+function configureChpids(sel) {
+  const rows = sel.map((o) => ({ o, status: objStatus(o), toggle: false }));
+  const body = h("tbody");
+  let cur = 0;
+  const target = (r) => (r.status === "Stopped") !== r.toggle ? "Off" : "On";
+  const fill = () => body.replaceChildren(...rows.map((r, i) => h("tr", { class: i === cur ? "sel" : "", onclick: () => { cur = i; fill(); } },
+    h("td", {}, "0." + r.o.chpid), h("td", {}, `${r.o.cpc.name}.${r.o.image.name}`), h("td", {}, r.status),
+    h("td", {}, r.status === "Not activated" ? "-" : r.status === "Stopped" ? "Off" : "On"),
+    h("td", { style: { fontWeight: r.toggle ? "bold" : "" } }, r.status === "Not activated" ? "-" : target(r)))));
+  const toggle = (rs) => { rs.forEach((r) => { if (r.status !== "Not activated") r.toggle = !r.toggle; }); fill(); };
+  const win = WM.create({
+    title: "Configure Channel Path On/Off", width: 640, height: 380, icon: ICONS.chpidOnOff,
+    content: (c) => c.append(
+      h("p", {}, "Select a channel path and Toggle it, then Apply. Configuring a path off detaches its devices from the image."),
+      h("div", { class: "listbox sunken" }, h("table", { class: "details" },
+        h("thead", {}, h("tr", {}, ...["CHPID", "Image", "Status", "Current state", "Desired state"].map((t) => h("th", {}, t)))), body)),
+      h("div", { class: "buttons right" },
+        h("button", { onclick: () => toggle([rows[cur]]) }, "Toggle"),
+        h("button", { onclick: () => { rows.forEach((r) => { r.toggle = r.status === "Stopped"; }); fill(); } }, "Toggle All On"),
+        h("button", { onclick: () => { rows.forEach((r) => { r.toggle = r.status === "Operating"; }); fill(); } }, "Toggle All Off"),
+        h("button", { class: "default", onclick: apply }, "Apply"),
+        h("button", { onclick: () => win.close() }, "Cancel"))),
+  });
+  fill();
+  async function apply() {
+    const changes = rows.filter((r) => r.toggle && r.status !== "Not activated");
+    if (!changes.length) return showError("No channel path is marked to change. Select one and click Toggle.", "Configure Channel Path On/Off");
+    const off = changes.filter((r) => target(r) === "Off");
+    if (off.length && !(await messageBox("Configure Channel Path On/Off",
+      `Configuring these channel paths off detaches their devices from the image, and the operating system loses access to them:\n\n${off.map((r) => objName(r.o)).join("\n")}\n\nContinue?`,
+      [["Yes", true], ["No", false]], { width: 520, height: 280 }))) return;
+    win.close();
+    progress("Configure Channel Path On/Off", changes.map((r) => r.o),
+      (o) => api("POST", imgPath(o.cpc.id, o.image.name, "actions/configure_chpid"),
+        { chpid: o.chpid, online: target(changes.find((r) => r.o === o)) === "On" }));
+  }
+}
+
+// System Information: the CPC and the machine that emulates it.
+async function systemInfo(sel) {
+  for (const cpc of uniqueCpcs(sel)) {
+    let r;
+    try { r = await api("GET", `/api/cpcs/${encodeURIComponent(cpc.id)}/sysinfo`); } catch (e) { showError(e.message, "System Information"); continue; }
+    const gb = (n) => (n / 1073741824).toFixed(1) + " GB";
+    const up = (s) => `${Math.floor(s / 86400)}d ${Math.floor(s % 86400 / 3600)}h ${Math.floor(s % 3600 / 60)}m`;
+    const cps = r.images.filter((i) => !/^Not activated/.test(i.status)).reduce((a, i) => a + i.numcpu, 0);
+    const stor = r.images.filter((i) => !/^Not activated/.test(i.status)).reduce((a, i) => a + i.mainsize, 0);
+    const nb = notebook([
+      { title: "System", tab: "System", el: kv([["CPC name", r.cpc.name], ["Machine type", r.cpc.type], ["Model", r.cpc.model],
+        ["Serial number", r.cpc.serial], ["Support Element", r.se.name], ["Console version", r.se.version],
+        ["Images defined", String(r.images.length)], ["Active images: CPs", String(cps)], ["Active images: storage", stor + " MB"]]) },
+      { title: "Processor Emulation", tab: "Hercules", el: h("pre", { class: "mono sunken", style: { background: "#fff", padding: "6px", margin: 0, userSelect: "text", whiteSpace: "pre-wrap" } }, r.hercules.join("\n")) },
+      { title: "Host Hardware", tab: "Host", el: kv([["Operating system", r.host.system], ["Architecture", r.host.machine],
+        ["Processor", r.host.processor || "-"], ["Processors (cores)", String(r.host.processors)],
+        ["Memory", r.host.memory ? `${gb(r.host.memory)} (${gb(r.host.memory_free)} available)` : "-"],
+        ["Load average", r.host.load.map((x) => x.toFixed(2)).join("  ")], ["Up", r.host.uptime ? up(r.host.uptime) : "-"],
+        ["Data disk", `${gb(r.disk.free)} free of ${gb(r.disk.total)}`]]) },
+      { title: "Images", tab: "Images", el: h("div", { class: "listbox sunken" }, h("table", { class: "details" },
+        h("thead", {}, h("tr", {}, ...["Image", "Status", "Mode", "CPs", "Storage", "Devices", "CHPIDs"].map((t) => h("th", {}, t)))),
+        h("tbody", {}, ...r.images.map((i) => h("tr", {}, h("td", {}, i.name), h("td", {}, i.status), h("td", {}, i.archmode),
+          h("td", { class: "num" }, i.numcpu), h("td", { class: "num" }, i.mainsize + " MB"), h("td", { class: "num" }, i.devices),
+          h("td", {}, i.chpids.map((c) => "0." + c).join(" "))))))) },
+    ]);
+    const win = WM.create({
+      title: `System Information - ${cpc.name}`, width: 640, height: 440, icon: ICONS.sysinfo,
+      content: (c) => c.append(nb.el, h("div", { class: "buttons right" }, h("button", { class: "default", onclick: () => win.close() }, "OK"))),
+    });
+  }
 }
 
 // Notebook page: which statuses count as acceptable for this object, with the
@@ -1991,7 +2134,7 @@ function userSettings() {
   const c = colors();
   const pick = (v) => h("input", { type: "color", value: v });
   const main = { good: pick(c.good), bad: pick(c.bad), hw: pick(c.hw), os: pick(c.os) };
-  const allStatuses = [...new Set([...CPC_STATUSES, ...IMAGE_STATUSES, ...CP_STATUSES])].filter((s) => s !== "Operating");
+  const allStatuses = [...new Set([...CPC_STATUSES, ...IMAGE_STATUSES, ...CP_STATUSES, ...CHPID_STATUSES])].filter((s) => s !== "Operating");
   const sc = Object.fromEntries(allStatuses.map((s) => [s, pick((S.settings.statusColors || {})[s] || STATUS_COLORS[s] || c.bad)]));
   const nb = notebook([
     { title: "Controls", tab: "Controls", el: h("div", {},
@@ -2281,6 +2424,7 @@ const HELP = {
   "obj:cpc": ["CPC", "The central processor complex. On a Support Element it is the machine the SE owns; on the HMC, each defined Support Element contributes its CPC."],
   "obj:image": ["Image", "A logical partition: on this console, one Hercules process built from the image's activation profile. Right-click an image for its CPs (Support Element)."],
   "obj:cp": ["CP", "A central processor of an image. Use the CP Toolbox task list to start or stop a single CP, or to display its registers."],
+  "obj:chpid": ["Channel path (CHPID)", "A channel path of an image, labelled CSS.CHPID. Right-click an image and select CHPIDs to see them. Hercules puts each device on the channel path given by the high byte of its device number: device 0580 is on CHPID 05.\n\nStatus: Operating, Stopped (configured off) or Not activated (the image is not active). Use the CHPID Operations task list to configure a path on or off, or to see its devices (Channel Problem Determination)."],
   "obj:console": ["Hardware Management Console", "This console. It is shown in the Groups work area only while hardware messages are logged for it, for example when communication with a Support Element is lost. Drag it onto Hardware Messages to read them."],
   "obj:template": ["CPC Manual Definition", "Drag this template onto Add Object Definition (Object Definition task list) to define a CPC by the address of its Support Element."],
   console: ["Console actions", "Double-click a console action to start it."],
@@ -2313,7 +2457,7 @@ function openHelp(topic) {
   const tasks = [...new Set(taskLists().flatMap(([, tl]) => tl.tasks))].map((id) => "task:" + id);
   list.append(...section("Workplace", ["workplace", "colours", "locking"]),
     ...section("Views", VIEWS.map(([id]) => "view:" + id)),
-    ...section("Objects", ["group", "obj:cpc", "obj:image", ...(S.session.mode === "se" ? ["obj:cp"] : ["obj:console", "obj:template"])]),
+    ...section("Objects", ["group", "obj:cpc", "obj:image", "obj:chpid", ...(S.session.mode === "se" ? ["obj:cp"] : ["obj:console", "obj:template"])]),
     ...section("Tasks", tasks));
   helpWin = WM.create({
     title: "Help", width: 760, height: 480, icon: ICONS.help,
