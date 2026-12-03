@@ -335,3 +335,7 @@ table.details td select, table.details td input[type=text] { font: inherit; }
 .chat-log > div { margin: 4px 0; white-space: pre-wrap; }
 .chat-who { font-size: 0.85em; color: #555; }
 .chat-me .chat-who { color: #000080; }
+.nb-page { min-width: 0; }
+.nd-page { display: flex; flex-direction: column; height: 100%; min-height: 0; min-width: 0; }
+.nd-page pre { white-space: pre-wrap; word-break: break-word; }
+.nd-page .listbox { min-height: 0; overflow: auto; }

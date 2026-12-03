@@ -4658,6 +4658,59 @@ async function viewConsoleInfo() {
   });
 }
 
+// Network Diagnostic Information: ping another host, and this console's
+// interfaces, addresses, routes, ARP cache and TCP connections.
+async function networkDiag() {
+  const T = "Network Diagnostic Information";
+  const table = (cols, rows) => h("div", { class: "listbox sunken", style: { flex: 1 } }, h("table", { class: "details" },
+    h("thead", {}, h("tr", {}, ...cols.map(([t]) => h("th", {}, t)))),
+    h("tbody", {}, ...(rows.length ? rows.map((r) => h("tr", {}, ...cols.map(([, k]) => h("td", {}, String(r[k] ?? "")))))
+      : [h("tr", {}, h("td", { colspan: cols.length }, "None."))]))));
+  const pages = { interfaces: h("div", { class: "nd-page" }), routes: h("div", { class: "nd-page" }), arp: h("div", { class: "nd-page" }), tcp: h("div", { class: "nd-page" }) };
+  const kb = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : n >= 1024 ? `${(n / 1024).toFixed(1)} KB` : `${n} B`);
+  const fill = async () => {
+    let i;
+    try { i = await api("GET", "/api/network-diag"); } catch (e) { return showError(e.message, T); }
+    const addrs = (n) => i.addresses.filter((a) => a.interface === n).map((a) => a.address).join(", ") || "-";
+    pages.interfaces.replaceChildren(table([["Interface", "name"], ["State", "state"], ["Addresses", "addr"], ["MAC address", "mac"], ["MTU", "mtu"],
+      ["Received", "rx"], ["Sent", "tx"], ["Errors", "err"]],
+      i.interfaces.map((x) => ({ ...x, addr: addrs(x.name), rx: `${kb(x.rx_bytes)} (${x.rx_packets})`, tx: `${kb(x.tx_bytes)} (${x.tx_packets})`, err: x.rx_errors + x.tx_errors }))));
+    pages.routes.replaceChildren(table([["Destination", "destination"], ["Gateway", "gateway"], ["Interface", "interface"], ["Metric", "metric"]], i.routes));
+    pages.arp.replaceChildren(table([["IP address", "address"], ["MAC address", "mac"], ["Interface", "interface"], ["State", "state"]], i.arp));
+    pages.tcp.replaceChildren(table([["Local address", "local"], ["Remote address", "remote"], ["State", "state"]], i.tcp));
+    host.textContent = `Host name: ${i.host}`;
+  };
+  const target = h("input", { type: "text", maxlength: 253, style: { width: "220px" } });
+  const port = h("input", { type: "text", maxlength: 5, style: { width: "60px" }, placeholder: "" });
+  const out = h("pre", { class: "mono sunken", style: { flex: 1, background: "#fff", padding: "6px", margin: 0, overflow: "auto", userSelect: "text" } });
+  const pingBtn = h("button", { class: "default" }, "Ping");
+  const doPing = async () => {
+    if (!target.value.trim()) return;
+    pingBtn.disabled = true; out.textContent = `Pinging ${target.value.trim()}...`;
+    try { out.textContent = (await api("POST", "/api/network-diag/ping", { host: target.value.trim(), port: port.value.trim() })).output; }
+    catch (e) { out.textContent = e.message; }
+    pingBtn.disabled = false;
+  };
+  pingBtn.onclick = doPing;
+  target.addEventListener("keydown", (e) => e.key === "Enter" && doPing());
+  const pingPage = h("div", { class: "nd-page" },
+    h("div", { style: { display: "flex", gap: "8px", alignItems: "center", marginBottom: "6px" } },
+      h("label", {}, "Host name or IP address: "), target, h("label", {}, "TCP port: "), port, pingBtn),
+    h("p", { class: "hint", style: { margin: "0 0 6px" } }, "Leave the port empty to send ICMP echo requests; give one to time TCP connections to it."),
+    out);
+  const host = h("p", { style: { margin: "0 0 6px" } });
+  const nb = notebook([{ title: "Ping", tab: "Ping", el: pingPage }, { title: "Interfaces and addresses", tab: "Interfaces", el: pages.interfaces },
+    { title: "Routing table", tab: "Routes", el: pages.routes }, { title: "ARP cache", tab: "ARP", el: pages.arp },
+    { title: "TCP connections", tab: "TCP/IP", el: pages.tcp }]);
+  const win = WM.create({
+    title: T, width: 800, height: 520, icon: ICONS.netDiag,
+    content: (c) => c.append(host, nb.el, h("div", { class: "buttons right" },
+      h("button", { onclick: fill }, "Refresh"), h("button", { onclick: () => win.close() }, "Close"))),
+  });
+  target.focus();
+  fill();
+}
+
 // ------------------------------------------------------------ console actions
 
 function consoleActions() {
@@ -4670,6 +4723,7 @@ function consoleActions() {
   if (can("welcome_text")) a.push(["Create Welcome Text", ICONS.welcome, createWelcomeText]);
   if (can("messenger")) a.push(["Console Messenger", ICONS.messenger, consoleMessenger]);
   if (can("console_info")) a.push(["View Console Information", ICONS.consoleInfo, viewConsoleInfo]);
+  if (can("network_diag")) a.push(["Network Diagnostic Information", ICONS.netDiag, networkDiag]);
   if (!S.session.soo) a.push(["Change Password", ICONS.key, changePassword]);
   if (can("user_profiles")) a.push(["User Profiles", ICONS.users, users]);
   if (settingsActions().length) a.push([settingsFolderName(), ICONS.settings, () => { S.consoleFolder = "settings"; render(); }]);

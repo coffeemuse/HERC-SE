@@ -75,6 +75,7 @@ TASK_ROLES = {
     "welcome_text": {_AC},                  # Create Welcome Text (console action)
     "messenger": _ALL,                      # Console Messenger (console action)
     "console_info": _ALL,                   # View Console Information (console action)
+    "network_diag": _ALL,                   # Network Diagnostic Information (console action)
     "add_object": {_AC, _SV}, "change_object": {_AC, _SV}, "remove_object": {_AC},
     # Console tasks
     "console_events": _ALL, "user_settings": _ALL, "change_password": _ALL,

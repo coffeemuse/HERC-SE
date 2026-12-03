@@ -19,7 +19,7 @@ import time
 
 from aiohttp import web
 
-from . import common
+from . import common, netdiag
 from . import __version__
 from .common import ACTION_TASK, Console, ConfigFile
 from .console import TelnetConsole, console_devices
@@ -266,6 +266,7 @@ class SupportElement:
         r.add_get("/api/cpcs/{cpc}/images/{image}/devices", self.devices)
         r.add_get("/api/cpcs/{cpc}/sysinfo", self.sysinfo)
         r.add_get("/api/console-info", self.console_info)
+        netdiag.routes_for(self.console, r)
         r.add_get("/api/cpcs/{cpc}/sioc", self.sioc)
         self.osa.routes(r)
         self.reset.routes(r)

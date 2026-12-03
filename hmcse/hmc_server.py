@@ -14,7 +14,7 @@ import uuid
 import aiohttp
 from aiohttp import web
 
-from . import backup, common
+from . import backup, common, netdiag
 from .common import ACTION_TASK, Console, ConfigFile
 from .console import TelnetConsole
 
@@ -177,6 +177,7 @@ class HMC:
         r.add_route("*", "/api/cpcs/{cpc}/images/{image}/{rest:.*}", self.forward)
         r.add_get("/api/cpcs/{cpc}/sysinfo", self.sysinfo)
         r.add_get("/api/console-info", self.console_info)
+        netdiag.routes_for(self.console, r)
         r.add_get("/api/cpcs/{cpc}/sioc", self.sioc)
         r.add_route("*", "/api/cpcs/{cpc}/profiles{rest:(/.*)?}", self.cpc_forward)
         r.add_post("/api/cpcs/{cpc}/actions/{action}", self.cpc_forward)

@@ -297,11 +297,18 @@ Every task list also has Hardware Messages and Operating System Messages.
   start time; on the SE also its CPC's machine type, model and serial number
   and the Hercules build, and on the HMC the Support Elements it manages with
   their status and code level.
+* **Network Diagnostic Information** (Console Actions, all users): ping
+  another host from the console, and see the console's network interfaces and
+  addresses, routing table, ARP cache and TCP connections, read from Linux's
+  `/proc/net` (no network tools need to be installed). Ping uses the host's
+  `ping` command; give a TCP port, or have no `ping` installed, and it times
+  four TCP connections to that port (80 by default) instead.
 
   | | |
   |---|---|
   | ![Users and Tasks](screenshots/54-users-tasks.png) | ![Welcome text on the logon window](screenshots/55-welcome-text.png) |
   | ![Console Messenger](screenshots/56-console-messenger.png) | ![View Console Information](screenshots/57-console-info.png) |
+  | ![Network Diagnostic Information](screenshots/58-network-diag.png) | |
 * You cannot log off while task windows are open. Closing the workplace window
   logs off too, back to the logon window.
 * **Window List** (Ctrl+Esc, or Window List on any window's system menu), as on
