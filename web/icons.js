@@ -27,6 +27,8 @@ const ICONS = (() => {
     // task glyphs
     power: s(`<circle cx="24" cy="26" r="15" fill="none" stroke="#18a018" stroke-width="5"/><rect x="21" y="4" width="6" height="22" fill="#18a018" stroke="#000"/>`),
     powerOff: s(`<circle cx="24" cy="26" r="15" fill="none" stroke="#c02020" stroke-width="5"/><rect x="21" y="4" width="6" height="22" fill="#c02020" stroke="#000"/>`),
+    media: s(`<circle cx="18" cy="24" r="14" fill="#3c3c46" stroke="#000"/><circle cx="18" cy="24" r="4" fill="#e8e8e8" stroke="#000"/><circle cx="18" cy="14" r="3" fill="#7a7a86"/><circle cx="18" cy="34" r="3" fill="#7a7a86"/><circle cx="8" cy="24" r="3" fill="#7a7a86"/><circle cx="28" cy="24" r="3" fill="#7a7a86"/><rect x="30" y="8" width="14" height="34" fill="#9aa0b8" stroke="#000"/><rect x="33" y="12" width="8" height="4" fill="#3c3c46"/><rect x="33" y="20" width="8" height="4" fill="#3c3c46"/><rect x="33" y="28" width="8" height="4" fill="#3c3c46"/>`),
+    mount: s(`<rect x="4" y="22" width="40" height="20" fill="#9aa0b8" stroke="#000"/><rect x="10" y="28" width="28" height="6" fill="#3c3c46"/><circle cx="24" cy="12" r="9" fill="#3c3c46" stroke="#000"/><circle cx="24" cy="12" r="3" fill="#e8e8e8"/><path d="M38 4 v14 M33 13 l5 5 5-5" stroke="#1d8a2a" stroke-width="3" fill="none"/>`),
     load: s(`<rect x="6" y="30" width="36" height="12" fill="#3c3c46" stroke="#000"/><path d="M24 4 v22 M14 16 l10 10 10-10" stroke="#2a3f8f" stroke-width="5" fill="none"/>`),
     start: s(`<path d="M12 6 L40 24 L12 42 Z" fill="#18a018" stroke="#000"/>`),
     stop: s(`<rect x="9" y="9" width="30" height="30" fill="#c02020" stroke="#000"/>`),

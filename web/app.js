@@ -796,7 +796,7 @@ function groupMenu(e, g) {
 
 // The tasks the logged-on user's roles allow (the server's list).  Task
 // lists show only those; a list with nothing but the message tasks is left out.
-const TASK_PERM = { new_profile: "customize_profiles" };
+const TASK_PERM = { new_profile: "customize_profiles", mount: "mount_media" };
 const can = (id) => (S.session.tasks || []).includes(TASK_PERM[id] || id);
 
 function taskLists() {
@@ -852,16 +852,16 @@ const MSG = ["hwmsg", "osmsg"];
 const TASK_LISTS = {
   se: {
     daily: { name: "Daily", tasks: [...MSG, "activate", "reset_normal", "deactivate", "start_all", "stop_all", "details"] },
-    recovery: { name: "CPC Recovery", tasks: [...MSG, "start_all", "stop_all", "reset_normal", "reset_clear", "load", "psw_restart", "interrupt"] },
+    recovery: { name: "CPC Recovery", tasks: [...MSG, "start_all", "stop_all", "reset_normal", "reset_clear", "load", "mount", "psw_restart", "interrupt"] },
     custom: { name: "CPC Operational Customization", tasks: [...MSG, "profiles", "new_profile"] },
-    config: { name: "CPC Configuration", tasks: [...MSG, "details"] },
+    config: { name: "CPC Configuration", tasks: [...MSG, "details", "media_library"] },
     toolbox: { name: "CP Toolbox", tasks: [...MSG, "start_cp", "stop_cp", "display", "store_status", "psw_restart", "interrupt", "hercules"] },
     monitor: { name: "Monitor", tasks: [...MSG, "activity"] },
   },
   hmc: {
     daily: { name: "Daily", tasks: [...MSG, "activate", "reset_normal", "deactivate", "start_all", "stop_all", "grouping", "details"] },
-    recovery: { name: "Recovery", tasks: [...MSG, "console3270", "consoleAscii", "load", "psw_restart", "reset_clear", "reset_normal", "single_object", "start_all", "stop_all", "interrupt"] },
-    custom: { name: "Operational Customization", tasks: [...MSG, "profiles", "new_profile"] },
+    recovery: { name: "Recovery", tasks: [...MSG, "console3270", "consoleAscii", "load", "mount", "psw_restart", "reset_clear", "reset_normal", "single_object", "start_all", "stop_all", "interrupt"] },
+    custom: { name: "Operational Customization", tasks: [...MSG, "profiles", "new_profile", "media_library"] },
     objdef: { name: "Object Definition", tasks: [...MSG, "add_object", "remove_object"] },
     monitor: { name: "Monitor", tasks: [...MSG, "activity"] },
   },
@@ -875,6 +875,8 @@ const TASKS = {
   reset_normal: { label: "Reset Normal", icon: ICONS.reset, target: "both", action: "reset_normal", confirm: true, help: "System reset" },
   reset_clear: { label: "Reset Clear", icon: ICONS.resetClear, target: "both", action: "reset_clear", confirm: true, help: "System reset with storage cleared" },
   load: { label: "Load", icon: ICONS.load, target: "image", help: "IPL from a device number or a .ins file" },
+  mount: { label: "Mount Media", icon: ICONS.mount, target: "image", help: "Mount a tape, DASD or card file from the media library on a device of an active image, or unload a tape" },
+  media_library: { label: "Media Library", icon: ICONS.media, target: ["cpc", "image"], help: "Upload, create, download and delete the tape, DASD and card image files kept on the CPC's Support Element" },
   start_all: { label: "Start All", icon: ICONS.start, target: "both", action: "start_all", help: "Start all CPs" },
   stop_all: { label: "Stop All", icon: ICONS.stop, target: "both", action: "stop_all", confirm: true, help: "Stop all CPs" },
   start_cp: { label: "Start", icon: ICONS.start, target: "cp", action: "start_cp", help: "Start the selected CPs (open an image's CPs from its right-click menu)" },
@@ -944,7 +946,7 @@ async function runTask(id, sel = selected()) {
   }
   ({ single_object: singleObject, add_object: addObject, remove_object: objectDefs, hwmsg: openHwMessages, osmsg: openOsMessages,
      console3270: (s) => openConsoles(s, "3270"), consoleAscii: (s) => openConsoles(s, "ascii"), grouping: groupingTask,
-     load: openLoad, details: openDetails, activity: openActivity,
+     load: openLoad, details: openDetails, mount: mountMedia, media_library: mediaLibrary, activity: openActivity,
      profiles: openProfiles, new_profile: newProfile, display: openDisplay, hercules: openHercules })[id](sel);
 }
 
@@ -1446,6 +1448,7 @@ async function profileWindow(cpc, name, isNew) {
         h("div", {}), h("label", {}, f.ldclear, "Clear storage on load"),
         h("div", {}), h("label", {}, f.autoload, "Load during activation")) },
     { title: "I/O Configuration", tab: "I/O", el: h("div", {}, h("p", { class: "hint" }, "Hercules device statements, one per line: device number, device type, arguments."), f.devices,
+        h("div", { class: "buttons" }, h("button", { onclick: () => addDevice(cpc, f.devices) }, "Add Device...")),
         h("div", { class: "form", style: { marginTop: "8px" } },
           ...field("Integrated 3270 console device", f.con3270, "blank: the SYSG device, else the first 3270"),
           ...field("Integrated ASCII console device", f.conAscii, "blank: the first 3215 or 1052 (not -C)"))) },
@@ -1480,6 +1483,276 @@ async function profileWindow(cpc, name, isNew) {
     if (!r) return;
     try { await api("DELETE", imgPath(cpc.id, name, "profile")); win.close(); refreshCpcs(); }
     catch (e) { showError(e.message, "Delete Profile"); }
+  }
+}
+
+// ------------------------------------------------------------ media library
+// Each CPC's tape, DASD and card image files are kept on its Support Element.
+
+const mediaPath = (cpc, name) => `/api/cpcs/${encodeURIComponent(cpc.id)}/media` + (name ? "/" + encodeURIComponent(name) : "");
+const KIND_NAMES = { dasd: "DASD", tape: "Tape", card: "Card", print: "Printer", other: "Other" };
+
+function fmtSize(n) {
+  if (n < 1024) return n + " bytes";
+  const u = ["KB", "MB", "GB", "TB"];
+  let i = -1;
+  do { n /= 1024; i++; } while (n >= 1024 && i < u.length - 1);
+  return n.toFixed(n < 10 ? 1 : 0) + " " + u[i];
+}
+
+const uniqueCpcs = (sel) => [...new Map(sel.filter((o) => o.cpc).map((o) => [o.cpc.id, o.cpc])).values()];
+
+const mediaWindows = new Map();
+function mediaLibrary(sel) {
+  for (const cpc of uniqueCpcs(sel)) {
+    if (mediaWindows.has(cpc.id)) { WM.restore(mediaWindows.get(cpc.id)); continue; }
+    mediaWindow(cpc);
+  }
+}
+
+function mediaWindow(cpc) {
+  let lib = { files: [] }, sel = null;
+  const body = h("tbody");
+  const free = h("span");
+  const manage = can("media_library");
+  const fileInput = h("input", { type: "file", multiple: true, style: { display: "none" } });
+  const bar = h("div", { class: "progressbar sunken", style: { display: "none" } }, h("div"));
+  const fill = () => {
+    body.replaceChildren(...lib.files.map((m) => h("tr", {
+      class: m === sel ? "sel" : "",
+      onclick: () => { sel = m; fill(); },
+      ondblclick: () => { sel = m; if (manage) download(); },
+    }, h("td", {}, m.name), h("td", {}, KIND_NAMES[m.kind]), h("td", { class: "num" }, fmtSize(m.size)),
+      h("td", {}, fmtTime(m.modified)), h("td", {}, m.in_use.join(", ")))));
+    free.textContent = `${lib.files.length} files. ${fmtSize(lib.free || 0)} free on the Support Element.`;
+  };
+  const reload = async () => {
+    try { lib = await api("GET", mediaPath(cpc)); } catch (e) { return showError(e.message, "Media Library"); }
+    sel = lib.files.find((m) => m.name === sel?.name) || null;
+    fill();
+  };
+  const need = () => { if (!sel) showError("Select a file first.", "Media Library"); return sel; };
+  async function download() {
+    if (!need()) return;
+    const a = h("a", { href: ROOT + mediaPath(cpc, sel.name), download: sel.name });
+    document.body.append(a); a.click(); a.remove();
+  }
+  async function remove() {
+    if (!need()) return;
+    if (!(await messageBox("Delete", `Delete ${sel.name} from the media library of ${cpc.name}?`, [["Yes", true], ["No", false]]))) return;
+    try { await api("DELETE", mediaPath(cpc, sel.name)); sel = null; reload(); } catch (e) { showError(e.message, "Delete"); }
+  }
+  async function upload(files) {
+    for (const file of files) {
+      let replace = false;
+      if (lib.files.some((m) => m.name === file.name)) {
+        if (!(await messageBox("Upload", `${file.name} is already in the media library. Replace it?`, [["Yes", true], ["No", false]]))) continue;
+        replace = true;
+      }
+      try { await uploadFile(cpc, file, replace, bar); } catch (e) { showError(`${file.name}: ${e.message}`, "Upload"); }
+    }
+    reload();
+  }
+  fileInput.addEventListener("change", () => { const fs = [...fileInput.files]; fileInput.value = ""; upload(fs); });
+  const win = WM.create({
+    title: `Media Library - ${cpc.name}`, width: 760, height: 460, icon: ICONS.media, status: true,
+    onClose: () => { mediaWindows.delete(cpc.id); },
+    content: (c) => {
+      const list = h("div", { class: "listbox sunken" },
+        h("table", { class: "details" }, h("thead", {}, h("tr", {}, h("th", {}, "Name"), h("th", {}, "Type"), h("th", {}, "Size"), h("th", {}, "Changed"), h("th", {}, "In use by"))), body));
+      // Drop files from the desktop to upload them.
+      list.addEventListener("dragover", (e) => { if (manage && e.dataTransfer.types.includes("Files")) { e.preventDefault(); list.classList.add("droptarget"); } });
+      list.addEventListener("dragleave", () => list.classList.remove("droptarget"));
+      list.addEventListener("drop", (e) => { list.classList.remove("droptarget"); if (!manage || !e.dataTransfer.files.length) return; e.preventDefault(); upload([...e.dataTransfer.files]); });
+      c.append(list, bar, fileInput, h("div", { class: "buttons right" },
+        manage ? h("button", { onclick: () => fileInput.click() }, "Upload...") : null,
+        manage ? h("button", { onclick: () => newMedia(cpc, "dasd", lib, reload) }, "New DASD...") : null,
+        manage ? h("button", { onclick: () => newMedia(cpc, "tape", lib, reload) }, "New Tape...") : null,
+        manage ? h("button", { onclick: download }, "Download") : null,
+        manage ? h("button", { onclick: remove }, "Delete") : null,
+        h("button", { onclick: reload }, "Refresh"),
+        h("button", { class: "default", onclick: () => win.close() }, "Close")));
+    },
+  });
+  win.setStatus(free, manage ? "Drop files here to upload them" : "");
+  mediaWindows.set(cpc.id, win);
+  reload();
+}
+
+// The file is sent as the request body, so the SE (and the HMC relaying it)
+// stream it to disk.  XMLHttpRequest reports the upload's progress.
+function uploadFile(cpc, file, replace, bar) {
+  return new Promise((resolve, reject) => {
+    const x = new XMLHttpRequest();
+    x.open("PUT", ROOT + mediaPath(cpc, file.name) + (replace ? "?replace=1" : ""));
+    x.setRequestHeader("Content-Type", "application/octet-stream");
+    bar.style.display = ""; bar.firstChild.style.width = "0%";
+    bar.title = file.name;
+    x.upload.onprogress = (e) => { if (e.lengthComputable) bar.firstChild.style.width = (100 * e.loaded / e.total).toFixed(1) + "%"; };
+    x.onload = () => {
+      bar.style.display = "none";
+      let d = {};
+      try { d = JSON.parse(x.responseText); } catch { }
+      if (x.status >= 200 && x.status < 300) resolve(d); else reject(new Error(d.error || `HTTP ${x.status}`));
+    };
+    x.onerror = () => { bar.style.display = "none"; reject(new Error("The upload was interrupted")); };
+    x.send(file);
+  });
+}
+
+function newMedia(cpc, type, lib, done) {
+  const dasd = type === "dasd";
+  const name = h("input", { type: "text", maxlength: 100, value: dasd ? "VOL001.cckd" : "SCRTCH.aws" });
+  const volser = h("input", { type: "text", maxlength: 6, value: dasd ? "VOL001" : "SCRTCH", style: { width: "8em", textTransform: "uppercase" } });
+  const devtype = h("select", {}, ...Object.keys(lib.dasd_models || { 3390: [] }).sort().reverse().map((t) => h("option", { selected: t === "3390" }, t)));
+  const model = h("select");
+  const fillModels = () => model.replaceChildren(...(lib.dasd_models?.[devtype.value] || []).map((m) => h("option", { selected: m === "3" }, m)));
+  devtype.addEventListener("change", fillModels); fillModels();
+  const compressed = h("input", { type: "checkbox", checked: true });
+  const linux = h("input", { type: "checkbox" });
+  const labels = h("input", { type: "checkbox", checked: true });
+  volser.addEventListener("input", () => {
+    const v = volser.value.toUpperCase();
+    if (/^[A-Z0-9#@$]*\.(cckd|ckd|aws|het)$/i.test(name.value)) name.value = v + name.value.slice(name.value.lastIndexOf("."));
+  });
+  const err = h("div", { class: "error" });
+  const win = WM.create({
+    title: dasd ? `New DASD Volume - ${cpc.name}` : `New Tape - ${cpc.name}`, width: 460, height: dasd ? 360 : 300, icon: ICONS.media, noMin: true,
+    content: (c) => c.append(
+      h("div", { class: "form" },
+        ...field("File name", name, dasd ? ".cckd (compressed) or .ckd" : ".aws or .het"),
+        ...field("Volume serial", volser),
+        ...(dasd ? [...field("Device type", devtype), ...field("Model", model, "3390-3: 2.8 GB, -9: 8.5 GB, -27: 26 GB when full"),
+          h("div", {}), h("label", {}, compressed, "Compressed (the file grows as it is written)"),
+          h("div", {}), h("label", {}, linux, "Formatted for Linux (dasdfmt)")]
+          : [h("div", {}), h("label", {}, labels, "Standard labels (IEHINITT); clear for an empty, unlabelled tape")])),
+      err, h("div", { style: { flex: 1 } }),
+      h("div", { class: "buttons right" },
+        h("button", { class: "default", onclick: create }, "Create"),
+        h("button", { onclick: () => win.close() }, "Cancel"))),
+  });
+  async function create(e) {
+    err.textContent = "";
+    const btn = e.currentTarget; btn.disabled = true;
+    win.setTitle(win.title.replace(/ \(creating\)$/, "") + " (creating)");
+    try {
+      await api("POST", mediaPath(cpc), dasd
+        ? { type: "dasd", name: name.value.trim(), volser: volser.value, devtype: devtype.value, model: model.value, compressed: compressed.checked, linux: linux.checked }
+        : { type: "tape", name: name.value.trim(), volser: volser.value, labels: labels.checked });
+      win.close(); done();
+    } catch (ex) { err.textContent = ex.message; btn.disabled = false; win.setTitle(win.title.replace(/ \(creating\)$/, "")); }
+  }
+}
+
+// Mount Media: the devices of an active image and what is on them.
+function mountMedia(sel) {
+  const imgs = expandImages(sel, (o) => o.image.state !== "not_activated");
+  if (!imgs.length) return showError("Mount Media needs an active image. Activate the image first.", "Mount Media");
+  for (const o of imgs) mountWindow(o);
+}
+
+function mountWindow(o) {
+  let devs = [], lib = { files: [] }, sel = null;
+  const body = h("tbody");
+  const media = h("select", { style: { width: "100%" } });
+  const options = h("input", { type: "text", placeholder: "e.g. ro, or ascii eof for a card reader" });
+  const fill = () => {
+    body.replaceChildren(...devs.filter((d) => d.class !== "other").map((d) => h("tr", {
+      class: d.devnum === sel?.devnum ? "sel" : "", onclick: () => { sel = d; fill(); fillMedia(); },
+    }, h("td", {}, d.devnum), h("td", {}, d.type), h("td", {}, KIND_NAMES[d.class]),
+      h("td", {}, d.media || (d.file ? d.file : d.class === "tape" ? "(no tape)" : "")))));
+  };
+  const fillMedia = () => {
+    const kind = sel?.class;
+    const files = lib.files.filter((m) => !kind || m.kind === kind || m.kind === "other");
+    media.replaceChildren(...files.map((m) => h("option", { value: m.name, selected: m.name === sel?.media }, `${m.name}  (${fmtSize(m.size)})`)));
+    options.value = sel?.options || "";
+  };
+  const reload = async () => {
+    try {
+      [{ devices: devs }, lib] = await Promise.all([api("GET", imgPath(o.cpc.id, o.image.name, "devices")), api("GET", mediaPath(o.cpc))]);
+    } catch (e) { return showError(e.message, "Mount Media"); }
+    sel = devs.find((d) => d.devnum === sel?.devnum) || devs.find((d) => d.class === "tape") || null;
+    fill(); fillMedia();
+  };
+  const act = async (unload) => {
+    if (!sel) return showError("Select a device first.", "Mount Media");
+    if (!unload && !media.value) return showError("The media library has no file for this device. Use the Media Library task to upload or create one.", "Mount Media");
+    try {
+      await api("POST", imgPath(o.cpc.id, o.image.name, "actions/mount"),
+        unload ? { devnum: sel.devnum } : { devnum: sel.devnum, media: media.value, options: options.value });
+      setTimeout(reload, 600);
+    } catch (e) { showError(e.message, "Mount Media"); }
+  };
+  const win = WM.create({
+    title: `Mount Media - ${o.cpc.name}.${o.image.name}`, width: 640, height: 440, icon: ICONS.mount,
+    content: (c) => c.append(
+      h("div", { class: "listbox sunken" }, h("table", { class: "details" },
+        h("thead", {}, h("tr", {}, h("th", {}, "Device"), h("th", {}, "Type"), h("th", {}, "Class"), h("th", {}, "Mounted"))), body)),
+      h("div", { class: "form", style: { marginTop: "8px" } }, ...field("Media", media), ...field("Options", options, "Hercules device options")),
+      h("div", { class: "buttons right" },
+        h("button", { class: "default", onclick: () => act(false) }, "Mount"),
+        h("button", { onclick: () => act(true) }, "Unload"),
+        h("button", { onclick: reload }, "Refresh"),
+        h("button", { onclick: () => win.close() }, "Close"))),
+  });
+  reload();
+}
+
+// Profile I/O page: build a device statement from a device type and a file
+// in the CPC's media library.
+const DEVICE_TYPES = [
+  ["3390", "3390 DASD", "dasd"], ["3380", "3380 DASD", "dasd"],
+  ["3490", "3490 tape", "tape"], ["3480", "3480 tape", "tape"], ["3420", "3420 tape", "tape"], ["3590", "3590 tape", "tape"],
+  ["3505", "3505 card reader", "card"], ["3525", "3525 card punch", "print"], ["1403", "1403 printer", "print"],
+  ["3215", "3215 console", ""], ["3270", "3270 terminal", ""], ["SYSG", "SYSG integrated 3270", ""],
+];
+async function addDevice(cpc, textarea) {
+  let lib = { files: [] };
+  try { lib = await api("GET", mediaPath(cpc)); } catch { /* the device can still be added without a file */ }
+  const devnum = h("input", { type: "text", maxlength: 4, style: { width: "6em", textTransform: "uppercase" } });
+  const type = h("select", {}, ...DEVICE_TYPES.map(([v, l]) => h("option", { value: v }, l)));
+  const media = h("select", { style: { width: "100%" } });
+  const newFile = h("input", { type: "text", placeholder: "for a punch or printer: a new file name" });
+  const options = h("input", { type: "text" });
+  const defaults = { "3490": "0580", "3480": "0580", "3420": "0580", "3590": "0580", "3390": "0120", "3380": "0120", "3505": "000C", "3525": "000D", "1403": "000E", "3215": "0009", "3270": "0700", "SYSG": "0FFF" };
+  const fillMedia = () => {
+    const kind = DEVICE_TYPES.find(([v]) => v === type.value)[2];
+    const files = lib.files.filter((m) => kind && (m.kind === kind || m.kind === "other"));
+    media.replaceChildren(h("option", { value: "" }, kind === "tape" ? "(no tape mounted)" : kind ? "(none)" : "(not used)"),
+      ...files.map((m, i) => h("option", { value: m.path, selected: kind === "dasd" && i === 0 }, m.name)));
+    media.disabled = !kind;
+    newFile.disabled = !["print"].includes(kind);
+    options.value = type.value === "3505" ? "ascii eof" : type.value === "3215" ? "noprompt" : "";
+    if (!devnum.dataset.edited) devnum.value = defaults[type.value] || "";
+  };
+  devnum.addEventListener("input", () => { devnum.dataset.edited = "1"; });
+  type.addEventListener("change", fillMedia); fillMedia();
+  const err = h("div", { class: "error" });
+  const win = WM.create({
+    title: `Add Device - ${cpc.name}`, width: 480, height: 330, noMin: true,
+    content: (c) => c.append(
+      h("div", { class: "form" }, ...field("Device number", devnum), ...field("Device type", type),
+        ...field("Media", media, "from the CPC's media library"), ...field("New output file", newFile), ...field("Options", options)),
+      err, h("div", { style: { flex: 1 } }),
+      h("div", { class: "buttons right" },
+        h("button", { class: "default", onclick: add }, "Add"),
+        h("button", { onclick: () => win.close() }, "Cancel"))),
+  });
+  function add() {
+    const d = devnum.value.trim().toUpperCase();
+    if (!/^[0-9A-F]{3,4}$/.test(d)) { err.textContent = "Give a device number of 3 or 4 hexadecimal digits."; return; }
+    const kind = DEVICE_TYPES.find(([v]) => v === type.value)[2];
+    let file = media.value;
+    if (!file && newFile.value.trim()) {
+      if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(newFile.value.trim())) { err.textContent = "A file name is letters, digits, dots, dashes or underscores."; return; }
+      file = (lib.dir ? lib.dir + "/" : "") + newFile.value.trim();
+    }
+    if (!file && kind === "tape") file = "*";
+    if (!file && kind === "dasd") { err.textContent = "Choose a DASD volume, or create one with the Media Library task."; return; }
+    const line = [d.padStart(4, "0"), type.value, file, options.value.trim()].filter(Boolean).join(" ");
+    textarea.value = textarea.value.replace(/\s*$/, "") + (textarea.value.trim() ? "\n" : "") + line;
+    win.close();
   }
 }
 

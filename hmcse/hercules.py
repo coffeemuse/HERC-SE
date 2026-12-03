@@ -81,6 +81,7 @@ class HerculesImage:
         self.activated_at = None
         self.cnslport = None
         self.console_sessions = {}   # kind -> user holding the console
+        self.mounted = {}            # devnum -> file mounted by Mount Media since activation
         self._capture = None
         self._capture_last = 0.0
         self._capture_lock = asyncio.Lock()

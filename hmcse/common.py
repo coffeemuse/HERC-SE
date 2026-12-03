@@ -54,6 +54,8 @@ TASK_ROLES = {
     "profiles": _OPS,                       # View Activation Profiles
     "customize_profiles": {_S},             # Customize/Delete Activation Profiles
     "grouping": {_S, _AC},
+    "media_library": _SYS,                  # Access Removable Media: upload, create, delete
+    "mount_media": _OPS,                    # mount and unload media on an image's devices
     "add_object": {_AC, _SV}, "change_object": {_AC, _SV}, "remove_object": {_AC},
     # Console tasks
     "console_events": _ALL, "user_settings": _ALL, "change_password": _ALL,
@@ -70,6 +72,7 @@ ACTION_TASK = {
     "psw_restart": "psw_restart", "interrupt": "interrupt", "store_status": "store_status",
     "os_command": "osmsg", "hercules_command": "hercules", "display": "display",
     "start_cp": "start_cp", "stop_cp": "stop_cp",
+    "mount": "mount_media",
 }
 
 # An HMC talking to an SE with the SE's API token ("machine") has already

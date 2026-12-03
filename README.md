@@ -125,9 +125,9 @@ setup creates five default user IDs, each with the user role of the same name:
 
 | User ID | Password | User role | Can do |
 |---|---|---|---|
-| OPERATOR | PASSWORD | Operator | Messages, Activate, Deactivate, Reset Normal/Clear, Load, integrated consoles, view activation profiles |
+| OPERATOR | PASSWORD | Operator | Messages, Activate, Deactivate, Reset Normal/Clear, Load, Mount Media, integrated consoles, view activation profiles |
 | ADVANCED | PASSWORD | Advanced Operator | Operator tasks, plus Start/Stop All, PSW Restart, Interrupt, CP Start/Stop, Object Locking Settings |
-| SYSPROG | PASSWORD | System Programmer | Advanced Operator tasks, plus Customize/Delete Activation Profiles, Store Status, Alter/Display, Hercules commands, Grouping, SE API token |
+| SYSPROG | PASSWORD | System Programmer | Advanced Operator tasks, plus Customize/Delete Activation Profiles, Media Library, Store Status, Alter/Display, Hercules commands, Grouping, SE API token |
 | ACSADMIN | PASSWORD | Access Administrator | User Profiles, Add/Remove Object Definition, Grouping, SE API token. It cannot operate the hardware. |
 | SERVICE | SERVMODE | Service Representative | Hardware tasks as the system programmer, except customizing profiles and Grouping; Add Object Definition |
 
@@ -142,6 +142,35 @@ task lists, and the servers refuse them.
 Consoles set up by an earlier version keep their users: an `admin` user becomes an
 Access Administrator, so log on as it and use User Profiles to define a System
 Programmer to operate the hardware.
+
+## Tapes, DASD and other media
+
+Each CPC has a **media library**: the tape, DASD and card image files its images
+use, kept on its Support Element (in `<data>/media`, e.g. `~/.hmcse/se_data/media`).
+The HMC passes everything through to the right SE, streaming large files.
+
+* **Media Library** (SE: CPC Configuration; HMC: Operational Customization; select
+  a CPC or image): **Upload** files from your computer (or drop them on the list),
+  **New DASD** (3390 models 1, 2, 3, 9, 27 or 3380 J, E, K, compressed `.cckd` by
+  default, optionally formatted for Linux), **New Tape** (a standard-labelled
+  scratch tape, or an empty unlabelled one), **Download** (for example a tape a job
+  wrote) and **Delete**. A file mounted on an active image cannot be deleted.
+  File types follow the extension: `.cckd .ckd .fba ...` DASD, `.aws .het .fkt` tape,
+  `.txt .jcl .ebc` cards, `.prt .lst` printer output.
+* **Add Device...** on the I/O page of an activation profile: device number, type
+  (3390/3380 DASD, 3490/3480/3420/3590 tape, 3505 reader, 3525 punch, 1403 printer,
+  consoles) and a file from the media library. It writes the device statement, e.g.
+  `0580 3490 *` for a tape drive with no tape mounted.
+* **Mount Media** (Recovery, on an active image): the image's devices and what is
+  mounted on each. Select a device and a file, then **Mount**; **Unload** empties a
+  tape drive. Options are passed to Hercules (e.g. `ro`, or `ascii eof` for a card
+  reader). This uses Hercules' `devinit`, so the operating system sees the volume
+  change as it would on real hardware.
+
+Who can do what follows Access Removable Media in the guide: System Programmer and
+Service Representative manage the library; the Operator roles can also mount and
+unload media. Files can be anywhere the SE's user can read, but only files in the
+media library are offered in these windows.
 
 ## Testing with Linux
 

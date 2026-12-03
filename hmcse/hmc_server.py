@@ -168,6 +168,8 @@ class HMC:
         r.add_get("/api/cpcs", self.list_cpcs)
         r.add_get("/api/cpcs/{cpc}/images/{image}/console/{kind}", self.console_ws)
         r.add_route("*", "/api/cpcs/{cpc}/images/{image}/{rest:.*}", self.forward)
+        r.add_route("*", "/api/cpcs/{cpc}/media", self.media)
+        r.add_route("*", "/api/cpcs/{cpc}/media/{name}", self.media)
         r.add_get("/soo/{se}", self.soo_redirect)
         r.add_route("*", "/soo/{se}/{path:.*}", self.soo)
         r.add_get("/api/se-definitions", self.list_defs)
@@ -292,19 +294,47 @@ class HMC:
             return await self._soo_ws(request, link, path, headers)
         if path == "/":
             self.console.log_event(user, f"Single Object Operations started on {link.d.get('cpc_name') or link.d['name']}")
+        # The HMC's own cookies are not passed on to the SE.
+        return await self._relay(request, link.base + path, headers)
+
+    async def _relay(self, request, url, headers):
+        """Pass a request to an SE and its answer back, streaming both ways so
+        that large media files are not held in memory."""
         if request.content_type and request.can_read_body:
             headers["Content-Type"] = request.content_type
-        body = await request.read() if request.can_read_body else None
-        # The HMC's own cookies are not passed on to the SE.
-        async with self.http.request(request.method, link.base + path, params=dict(request.query), headers=headers,
+        if request.content_length is not None:
+            headers["Content-Length"] = str(request.content_length)
+        body = request.content if request.can_read_body else None
+        async with self.http.request(request.method, url, params=dict(request.query), headers=headers,
                                      data=body, allow_redirects=False,
-                                     timeout=aiohttp.ClientTimeout(total=60)) as resp:
-            data = await resp.read()
-            out = web.Response(status=resp.status, body=data)
-            for h in ("Content-Type", "Cache-Control", "Last-Modified", "ETag"):
+                                     timeout=aiohttp.ClientTimeout(total=None, sock_connect=30, sock_read=600)) as resp:
+            out = web.StreamResponse(status=resp.status)
+            for h in ("Content-Type", "Content-Length", "Content-Disposition", "Cache-Control", "Last-Modified", "ETag"):
                 if h in resp.headers:
                     out.headers[h] = resp.headers[h]
+            await out.prepare(request)
+            async for chunk in resp.content.iter_chunked(1 << 20):
+                await out.write(chunk)
+            await out.write_eof()
             return out
+
+    async def media(self, request):
+        """A CPC's media library, kept on its SE: list, upload, download,
+        create and delete files there."""
+        if request.method == "GET" and "name" not in request.match_info:
+            user, roles = self.console.require(request)
+            if not (common.permits(roles, "media_library") or common.permits(roles, "mount_media")):
+                raise web.HTTPForbidden(text='{"error":"Your user ID is not authorized for the media library"}',
+                                        content_type="application/json")
+        else:
+            user, _ = self.console.require(request, "media_library")
+        link, cpc_name = self.link_for(request.match_info["cpc"])
+        path = f"/api/cpcs/{cpc_name}/media"
+        if "name" in request.match_info:
+            path += "/" + request.match_info["name"]
+        if request.method in ("PUT", "POST", "DELETE"):
+            self.console.log_event(user, f"{request.method} media {request.match_info.get('name', '')} on {cpc_name}")
+        return await self._relay(request, link.base + path, link.headers(user))
 
     async def _soo_ws(self, request, link, path, headers):
         ws = web.WebSocketResponse(heartbeat=30)

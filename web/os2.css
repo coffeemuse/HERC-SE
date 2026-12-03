@@ -311,3 +311,8 @@ table.details tr.sev-W td:first-child { color: #9a6a00; font-weight: bold; }
 .winlist-title { flex: 1; overflow: hidden; text-overflow: ellipsis; }
 .winlist-row.hidden .winlist-title { font-style: italic; }
 .winlist-state { font-size: 11px; opacity: .75; }
+/* Media Library */
+table.details td.num { text-align: right; }
+.progressbar { height: 14px; margin-top: 6px; background: var(--field); }
+.progressbar > div { height: 100%; width: 0; background: var(--select); }
+.listbox.droptarget { outline: 2px dashed var(--select); outline-offset: -3px; }

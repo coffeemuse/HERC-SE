@@ -19,6 +19,7 @@ from . import common
 from .common import ACTION_TASK, Console, ConfigFile
 from .console import TelnetConsole, console_devices
 from .hercules import HerculesImage, build_config
+from .media import MediaLibrary, device_class, parse_devlist, profile_devices, OPTION_RE
 
 NAME_RE = re.compile(r"^[A-Z0-9][A-Z0-9_]{0,7}$")
 CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
@@ -56,6 +57,7 @@ class SupportElement:
         self.images: dict[str, HerculesImage] = {}
         for name in self.config.data.get("images", {}):
             self._make_image(name)
+        self.media = MediaLibrary(self)
 
     @property
     def cpc(self) -> dict:
@@ -100,6 +102,13 @@ class SupportElement:
             "images": images,
         }
 
+    def device_files(self, name: str) -> dict:
+        """devnum -> file for an image's devices: its profile, as changed by
+        Mount Media since it was activated."""
+        files = {d["devnum"]: d["file"] for d in profile_devices(self.config.data["images"].get(name, {}).get("devices", []))}
+        files.update(self.images[name].mounted)
+        return files
+
     def image(self, request) -> HerculesImage:
         if request.match_info["cpc"] != self.cpc.get("name"):
             raise web.HTTPNotFound(text='{"error":"No such CPC on this Support Element"}',
@@ -114,12 +123,14 @@ class SupportElement:
     def build_app(self) -> web.Application:
         app = web.Application(middlewares=[common.error_middleware])
         self.console.add_routes(app)
+        self.media.add_routes(app)
         r = app.router
         r.add_post("/api/setup", self.setup)
         r.add_get("/api/cpcs", self.list_cpcs)
         r.add_get("/api/cpcs/{cpc}/images/{image}/messages", self.messages)
         r.add_post("/api/cpcs/{cpc}/images/{image}/messages/delete", self.delete_messages)
         r.add_post("/api/cpcs/{cpc}/images/{image}/actions/{action}", self.action)
+        r.add_get("/api/cpcs/{cpc}/images/{image}/devices", self.devices)
         r.add_get("/api/cpcs/{cpc}/images/{image}/profile", self.get_profile)
         r.add_put("/api/cpcs/{cpc}/images/{image}/profile", self.put_profile)
         r.add_delete("/api/cpcs/{cpc}/images/{image}/profile", self.delete_profile)
@@ -192,6 +203,7 @@ class SupportElement:
             prof["cpumodel"] = profile.get("cpumodel") or self.cpc.get("type", "3906")
             prof["lparname"] = img.name
             prof["cnslport"] = free_port()
+            img.mounted = {}
             await img.activate(prof)
             ld = profile.get("load", {})
             if profile.get("auto_load") and ld.get("address"):
@@ -199,6 +211,37 @@ class SupportElement:
                 await img.command(self._load_cmd(ld))
         elif action == "deactivate":
             await img.deactivate()
+        elif action == "mount":
+            # Mount Media: put a media library file on a device, or unload it.
+            devnum = str(body.get("devnum", "")).upper().strip()
+            if not re.match(r"^[0-9A-F]{3,4}$", devnum):
+                return web.json_response({"error": "Give a device number"}, status=400)
+            devnum = devnum.zfill(4)
+            devs = {d["devnum"]: d for d in profile_devices(profile.get("devices", []))}
+            if devnum not in devs:
+                return web.json_response({"error": f"Device {devnum} is not in the image's I/O configuration"}, status=400)
+            cls = device_class(devs[devnum]["type"])
+            if cls not in ("tape", "dasd", "card", "print"):
+                return web.json_response({"error": f"Media cannot be mounted on device {devnum} ({devs[devnum]['type']})"}, status=400)
+            options = str(body.get("options", "")).split()
+            bad = [o for o in options if not OPTION_RE.match(o)]
+            if bad:
+                return web.json_response({"error": f"Option not allowed: {bad[0]}"}, status=400)
+            name = str(body.get("media", "")).strip()
+            if name:
+                path = self.media.path(name)
+                if not os.path.isfile(path):
+                    return web.json_response({"error": f"{name} is not in the media library"}, status=400)
+                await img.command(" ".join(["devinit", devnum, path, *options]))
+                img.mounted[devnum] = path
+                self.console.log_event(user, f"Mounted {name} on {self.cpc['name']}.{img.name} {devnum}")
+            else:
+                if cls != "tape":
+                    return web.json_response({"error": "Only a tape can be unloaded; mount another file instead"}, status=400)
+                await img.command(f"devinit {devnum} *")
+                img.mounted[devnum] = ""
+                self.console.log_event(user, f"Unloaded the tape on {self.cpc['name']}.{img.name} {devnum}")
+            await self._emit({"type": "media"})
         elif action == "load":
             ld = {
                 "address": clean(body.get("address", ""), "Load address"),
@@ -270,6 +313,25 @@ class SupportElement:
         if ld.get("parm"):
             cmd += " parm " + ld["parm"]
         return cmd
+
+    async def devices(self, request):
+        """An image's devices and the media on them: Hercules' own device
+        list while the image is active, else its activation profile."""
+        self.console.require(request)
+        img = self.image(request)
+        prof = self.config.data["images"].get(img.name, {})
+        configured = {d["devnum"]: d for d in profile_devices(prof.get("devices", []))}
+        if img.running and img.state != "activating":
+            devs = parse_devlist(await img.query("devlist"))
+            live = True
+        else:
+            devs = [dict(d, info="") for d in configured.values()]
+            live = False
+        for d in devs:
+            d["class"] = device_class(d["type"])
+            d["options"] = configured.get(d["devnum"], {}).get("options", "")
+            d["media"] = os.path.basename(d["file"]) if d["file"].startswith(self.media.dir + os.sep) else ""
+        return web.json_response({"live": live, "devices": sorted(devs, key=lambda d: d["devnum"])})
 
     async def get_profile(self, request):
         self.console.require(request, "profiles")
