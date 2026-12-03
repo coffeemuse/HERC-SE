@@ -93,8 +93,11 @@ def parse_devlist(lines) -> list:
     return out
 
 
-def profile_devices(devices) -> list:
-    """An activation profile's device statements -> [{devnum, type, file, options}]."""
+def profile_devices(devices, osc3215=()) -> list:
+    """An activation profile's device statements -> [{devnum, type, file, options}].
+    osc3215: the profile's OSA-ICC 3215 channels (CHPARM=40); their 3215s are
+    marked "osc3215"."""
+    osc3215 = {str(c).upper().zfill(2) for c in osc3215 or ()}
     out = []
     for line in devices:
         parts = line.split()
@@ -107,7 +110,9 @@ def profile_devices(devices) -> list:
         low = [a.lower() for a in args]
         chpid = args[low.index("chpid") + 1].upper().zfill(2)[-2:] if "chpid" in low and low.index("chpid") + 1 < len(args) else ""
         for devnum in expand_devnums(devnums):
-            out.append({"devnum": devnum, "type": devtype, "args": args, "chpid": chpid or devnum[:2],
+            c = chpid or devnum[:2]
+            out.append({"devnum": devnum, "type": devtype, "args": args, "chpid": c,
+                        "osc3215": c in osc3215 and devtype.upper() == "3215",
                         "file": first if first.startswith("/") else "",
                         "options": " ".join(args[1:] if first.startswith("/") or first == "*" else args)})
     return out
@@ -115,10 +120,12 @@ def profile_devices(devices) -> list:
 
 # Channel path types, as the SE shows them: OSA-Express (QETH) is OSD, an
 # LCS adapter OSE, a group of 3270 displays and 3287 printers OSC (OSA-ICC),
+# and so is a channel of 3215 consoles named in the profile as an OSA-ICC 3215
+# channel (CHPARM=40, SA23-2247; "3215/40" here),
 # channel-to-channel adapters CTC, anything else FICON.
 def chpid_type(devtypes) -> str:
     t = {d.upper() for d in devtypes}
-    if t and t <= {"3270", "3287"}:
+    if t and (t <= {"3270", "3287"} or t == {"3215/40"}):
         return "OSC"
     if t & {"QETH", "OSA", "OSD"}:
         return "OSD"

@@ -42,6 +42,23 @@ from .console import TelnetConsole, IAC, DO, DONT, WILL, WONT, SB, SE, EOR, OPT_
 from .media import IP_RE, parse_devlist, profile_devices
 
 OSC_TYPES = {"3270", "3287"}
+
+
+def m15():
+    """The 3215 mode's module (imported late: it imports this one)."""
+    from . import osc3215
+    return osc3215
+
+
+def osc_mode(devs) -> str:
+    """"3270" for an OSC channel of 3270s and 3287s, "3215" for one of 3215
+    consoles (OSA-ICC 3215 mode; the two do not mix), "" for anything else."""
+    t = {d["type"].upper() for d in devs}
+    if t and t <= OSC_TYPES:
+        return "3270"
+    if t == {"3215"} and all(d.get("osc3215") for d in devs):
+        return "3215"
+    return ""
 OPT_TN3270E = 40
 E_ASSOCIATE, E_CONNECT, E_DEVICE_TYPE, E_FUNCTIONS, E_IS, E_REASON, E_REJECT, E_REQUEST, E_SEND = range(9)
 R_DEVICE_IN_USE, R_INV_NAME, R_UNSUPPORTED = 1, 3, 7
@@ -1326,7 +1343,7 @@ class OscFacilities:
         except (OSError, ValueError):
             pass
         # a card in the default state: no server defined and no sessions
-        return {"panel": empty_config(), "panel_messages": None, "source": None, "source_messages": None,
+        return {"panel": m15().empty_config() if self.mode(img, chpid) == "3215" else empty_config(), "panel_messages": None, "source": None, "source_messages": None,
                 "validated": None, "validated_from": "", "active": None, "activate_errors": [], "logo": {}, "modes": {}}
 
     def save(self, img, chpid, store):
@@ -1339,9 +1356,12 @@ class OscFacilities:
     def channels(self, img):
         profile = self.se.config.data["images"].get(img.name, {})
         chans = {}
-        for d in profile_devices(profile.get("devices", [])):
+        for d in profile_devices(profile.get("devices", []), profile.get("osc3215", [])):
             chans.setdefault(d["chpid"], []).append(d)
-        return {c: ds for c, ds in chans.items() if {d["type"].upper() for d in ds} <= OSC_TYPES}
+        return {c: ds for c, ds in chans.items() if osc_mode(ds)}
+
+    def mode(self, img, chpid):
+        return osc_mode(self.channels(img).get(chpid, [])) or "3270"
 
     # ------------------------------------------------------ the card runs
     async def start(self, img, chpid=None):
@@ -1355,7 +1375,7 @@ class OscFacilities:
             store = self.load(img, c)
             if not store.get("active"):
                 continue
-            card = OscCard(self, img, c, store["active"], store)
+            card = (m15().Card3215 if osc_mode(devs) == "3215" else OscCard)(self, img, c, store["active"], store)
             self.cards[(img.name, c)] = card
             errors = await card.start(devs)
             if errors != store.get("activate_errors"):
@@ -1376,6 +1396,8 @@ class OscFacilities:
             await self.se._load_hercules_version()
         store = self.load(img, chpid)
         card = self.card(img, chpid)
+        if self.mode(img, chpid) == "3215":
+            return self.card_info_3215(img, chpid, devs, store, card)
         active = store.get("active") or empty_config()
         ports = []
         for pid in ("0", "1"):
@@ -1403,13 +1425,47 @@ class OscFacilities:
             "hercules": [], "trace": chpid in img.osa_debug,
             "osc_ports": ports, "port": {"id": 0, "state": ports[0]["state"]},
             "params": {}, "mac_override": "", "card_mode": store.get("modes", {}).get("0", "Auto negotiate"),
-            "card_modes": CARD_MODES, "active": bool(store.get("active"))}
+            "card_modes": CARD_MODES, "active": bool(store.get("active")), "mode": "3270"}
+
+    def card_info_3215(self, img, chpid, devs, store, card):
+        M = m15()
+        s = (store.get("active") or M.empty_config())["server"]
+        configured = M.server_configured(s)
+        name = interface_of(s["host_ip"]) if configured else ""
+        net = self.se.osa.netstat(name)
+        listening = bool(card and card.servers)
+        port = {"id": 0, "configured": configured, "listening": listening,
+                "state": "Enabled" if listening else ("Definition error" if configured else "Not configured"),
+                "local_mac": net["mac"] or "Not available", "universal_mac": net["mac"] or "Not available",
+                "configured_mode": store.get("modes", {}).get("0", "Auto negotiate"),
+                "active_mode": "Auto negotiate (host interface)" if net["mac"] else "Unknown",
+                "tcp_port_name": s.get("name", "") if configured else "", "owner_id": "", "owner_mac": "000000000000",
+                "tx_packets": net["tx_packets"], "rx_packets": net["rx_packets"],
+                "tx_octets": net["tx_bytes"], "rx_octets": net["rx_bytes"],
+                "iface": name, "address": f"{s['host_ip']}:{s['port']}" if configured else ""}
+        return {
+            "chpid": chpid, "type": "OSC", "mode": "3215", "devices": [d["devnum"] for d in devs],
+            "description": "OSA-ICC 3215 console controller (Hercules 3215 devices)",
+            "lan_port_type": "OSC-ICC 3215 for TPF",
+            "code_level": self.se._hercules_version[:2], "started": listening,
+            "hercules": [], "trace": chpid in img.osa_debug, "osc_ports": [port], "port": {"id": 0, "state": port["state"]},
+            "params": {}, "mac_override": "", "card_mode": port["configured_mode"],
+            "card_modes": M.CARD_MODES, "active": bool(store.get("active"))}
 
     async def clients(self, img, chpid):
         """Display client connections: every session of the active table."""
         store = self.load(img, chpid)
         card = self.card(img, chpid)
         rows = []
+        if self.mode(img, chpid) == "3215":
+            for s in sorted((store.get("active") or m15().empty_config())["sessions"], key=lambda s: s["index"]):
+                ss = card.sessions.get(s["index"]) if card else None
+                rows.append({"index": s["index"], "status": ss.state if ss else "Not configured",
+                             "mac": arp_mac(ss.client_ip) if ss and ss.client_ip else "00:00:00:00:00:00",
+                             "client_ip": ss.client_ip if ss and ss.client_ip else "0.0.0.0",
+                             "tcp_port": ss.client_port if ss else 0, "socket": ss.socket if ss else 0,
+                             "rule": ss.rule if ss else "Unknown", "device": s["device"], "name": s.get("name", "")})
+            return rows
         for s in sorted((store.get("active") or empty_config())["sessions"], key=lambda s: s["index"]):
             ss = card.sessions.get(s["index"]) if card else None
             st = ss.state if ss else "Available" if card else "Not configured"
@@ -1427,7 +1483,7 @@ class OscFacilities:
         store = self.load(img, chpid)
         card = self.card(img, chpid)
         out = []
-        for s in sorted((store.get("active") or empty_config())["sessions"], key=lambda s: s["index"]):
+        for s in sorted((store.get("active") or {"sessions": []})["sessions"], key=lambda s: s["index"]):
             ss = card.sessions.get(s["index"]) if card else None
             state = "Definition error" if ss and ss.state == "Definition error" else "Available"
             out.append(dict(s, state=state))
@@ -1436,7 +1492,7 @@ class OscFacilities:
     def config_view(self, img, chpid, devs):
         store = self.load(img, chpid)
         ctx = self.ctx(img, devs)
-        return {"chpid": chpid, "iid": f"{ctx['iid']:02X}", "lpar": img.name, "css": "00",
+        return {"chpid": chpid, "mode": osc_mode(devs), "iid": f"{ctx['iid']:02X}", "lpar": img.name, "css": "00",
                 "devices": [{"device": d["devnum"], "type": d["type"].upper()} for d in devs],
                 "panel": store["panel"], "panel_messages": store["panel_messages"],
                 "validated_from": store["validated_from"] if store["validated"] else "",
@@ -1446,9 +1502,14 @@ class OscFacilities:
     def put_config(self, img, chpid, devs, body):
         store = self.load(img, chpid)
         cfg = copy.deepcopy(store["panel"])
-        if "sessions" in body:
+        M = m15() if osc_mode(devs) == "3215" else None
+        if M and "sessions" in body:
+            cfg["sessions"] = [M.clean_session(s) for s in body["sessions"]]
+        elif "sessions" in body:
             cfg["sessions"] = [clean_session(s) for s in body["sessions"]]
-        if "server" in body:
+        if M and "server" in body:
+            cfg["server"] = M.clean_server(body["server"] or {})
+        elif "server" in body:
             srv = body["server"] or {}
             cfg["server"] = {"ports": {str(k): clean_port(v) for k, v in (srv.get("ports") or {}).items() if str(k) in ("0", "1")},
                              "gateway": str(srv.get("gateway") or "0.0.0.0").strip()}
@@ -1459,7 +1520,7 @@ class OscFacilities:
                 store["validated"] = None
         result = {"ok": True}
         if body.get("validate"):
-            msgs = validate(cfg, dict(self.ctx(img, devs), local=local_addresses()))
+            msgs = (M.validate if M else validate)(cfg, dict(self.ctx(img, devs), local=local_addresses()))
             store["panel_messages"] = msgs
             if not has_errors(msgs):
                 store["validated"], store["validated_from"] = copy.deepcopy(cfg), "panel"
@@ -1472,7 +1533,8 @@ class OscFacilities:
         store = self.load(img, chpid)
         text = store["source"]
         if text is None:
-            text = to_source(store.get("active") or store["panel"], f"{self.se.cpc['name']}.{img.name} channel {chpid}")
+            text = (m15().to_source if self.mode(img, chpid) == "3215" else to_source)(
+                store.get("active") or store["panel"], f"{self.se.cpc['name']}.{img.name} channel {chpid}")
         return {"text": text, "messages": store["source_messages"], "file": f"IQZC{img.name[:4]}{chpid}.trm"}
 
     def put_source(self, img, chpid, devs, body):
@@ -1488,15 +1550,23 @@ class OscFacilities:
         result = {"ok": True}
         if body.get("validate"):
             clean = strip_messages(text)
-            cfg, msgs = parse_source(clean)
+            M = m15() if osc_mode(devs) == "3215" else None
+            cfg, msgs = (M.parse_source if M else parse_source)(clean)
             if not has_errors(msgs):
                 line_of = {s["index"]: s.pop("line", 0) for s in cfg["sessions"]}
-                port_line = {int(k): p.pop("line", 0) for k, p in cfg["server"]["ports"].items()}
-                for m in first_error(validate(cfg, dict(self.ctx(img, devs), local=local_addresses()), panel=False)):
+                if M:
+                    port_line = {}
+                    server_line = cfg["server"].pop("line", 0)
+                else:
+                    port_line = {int(k): p.pop("line", 0) for k, p in cfg["server"]["ports"].items()}
+                    server_line = 0
+                for m in first_error((M.validate if M else validate)(cfg, dict(self.ctx(img, devs), local=local_addresses()), panel=False)):
                     if m["session"] is not None:
                         m["line"], m["session_line"] = line_of.get(m["session"], 0), True
                     elif m["port"] is not None:
                         m["line"], m["session_line"] = port_line.get(m["port"], 0), True
+                    elif server_line:
+                        m["line"], m["session_line"] = server_line, True
                     msgs.append(m)
                 msgs = first_error(msgs)
             text = annotate(clean, msgs)
@@ -1504,7 +1574,7 @@ class OscFacilities:
             if not has_errors(msgs):
                 for s in cfg["sessions"]:
                     s.pop("line", None)
-                for p in cfg["server"]["ports"].values():
+                for p in ([] if M else cfg["server"]["ports"].values()):
                     p.pop("line", None)
                 store["validated"], store["validated_from"] = cfg, "source"
             rc = next((m["code"] for m in msgs if m["code"] >= 1000), msgs[0]["code"] if msgs else 0)
@@ -1518,6 +1588,8 @@ class OscFacilities:
         where = f"{se.cpc['name']}.{img.name} channel {chpid}"
         store = self.load(img, chpid)
         card = self.card(img, chpid)
+        M = m15() if osc_mode(devs) == "3215" else None
+        live = ("Connected", "Active") if M else ("Connected", "DHD pending")
         if action == "osa_activate":
             if not store["validated"]:
                 return bad(409, "There is no validated configuration to activate. Validate the panel values (Panel configuration "
@@ -1525,7 +1597,7 @@ class OscFacilities:
             cfg = copy.deepcopy(store["validated"])
             await self.stop(img, chpid)
             store.update(active=cfg, panel=copy.deepcopy(cfg), panel_messages=None,
-                         source=to_source(cfg, where), source_messages=None, activate_errors=[])
+                         source=(M.to_source if M else to_source)(cfg, where), source_messages=None, activate_errors=[])
             self.save(img, chpid, store)
             restarted = False
             if img.running and chpid not in img.offline_chpids:
@@ -1555,27 +1627,35 @@ class OscFacilities:
         if action == "osa_mode":
             mode = str(body.get("mode", ""))
             pid = str(body.get("port", 0))
-            if mode not in CARD_MODES or pid not in ("0", "1"):
+            if M:
+                pid = "0"     # "Since there is only one port ... This field is not used."
+                if mode not in M.CARD_MODES:
+                    return bad(400, "Choose one of: " + ", ".join(M.CARD_MODES))
+            elif mode not in CARD_MODES or pid not in ("0", "1"):
                 return bad(400, "Choose a physical port (0 or 1) and one of: " + ", ".join(CARD_MODES))
             store.setdefault("modes", {})[pid] = mode
             self.save(img, chpid, store)
             se.console.log_event(user, f"OSA Advanced Facilities: {where}: port {pid} card mode set to {mode}")
             return {"mode": mode}
         if action == "osa_diag":
-            pid = str(body.get("port", 0))
-            port = ((store.get("active") or empty_config())["server"]["ports"]).get(pid)
-            if not port_configured(port):
+            pid = "0" if M else str(body.get("port", 0))
+            if M:
+                port = (store.get("active") or M.empty_config())["server"]
+                port = port if M.server_configured(port) else None
+            else:
+                port = ((store.get("active") or empty_config())["server"]["ports"]).get(pid)
+            if not port_configured(port) if not M else port is None:
                 return bad(409, f"Physical port {pid} is not configured: the command was rejected (reason code A9).")
             dropped = 0
             if card:
                 for ss in list(card.sessions.values()):
-                    if ss.port_id is not None and str(ss.port_id) == pid and ss.state in ("Connected", "DHD pending"):
+                    if (M or (ss.port_id is not None and str(ss.port_id) == pid)) and ss.state in live:
                         await card.drop(ss)
                         dropped += 1
             problems = []
             if port["host_ip"] not in local_addresses():
                 problems.append(f"Host IP {port['host_ip']} is not an address of the Support Element.")
-            if not card or pid not in card.servers:
+            if not card or (("0" if M else pid) not in card.servers):
                 problems.append(f"The port is not listening on {port['host_ip']}:{port['port']}.")
             if not img.cnslport:
                 problems.append("The image's console port is not open.")
@@ -1591,16 +1671,18 @@ class OscFacilities:
             try:
                 idx = int(body.get("session"))
             except (TypeError, ValueError):
-                return bad(400, "Enter a session index from the session table (1-120).")
+                return bad(400, f"Enter a session index from the session table (1-{32 if M else 120}).")
             ss = card.sessions.get(idx) if card else None
             if ss is None:
                 return bad(409, f"Session {idx} is not in the active session configuration.")
-            if ss.state not in ("Connected", "DHD pending"):
+            if ss.state not in live and not (M and ss.leg):
                 return bad(409, f"Session {idx} is not connected (status: {ss.state}).")
             await card.drop(ss)
             await img._hw("SE0036I", f"OSA-ICC channel {chpid} session {idx} dropped by {user}")
             se.console.log_event(user, f"OSA-ICC: {where}: session {idx} dropped")
             return {"dropped": idx}
+        if action == "osc_logo" and M:
+            return bad(409, "The 3215 mode has no logo: a client is asked for its session name instead.")
         if action == "osc_logo":
             try:
                 idx = int(body.get("session"))
@@ -1674,6 +1756,9 @@ class OscFacilities:
         if words[0] == "server":
             if not card:
                 return "The card has no active configuration, or the channel is not online.\n"
+            if "ports" not in card.cfg["server"]:
+                p = card.cfg["server"]
+                return f"Server {p.get('name', '')}: {p['host_ip']}:{p['port']} {'listening' if card.servers else 'not listening'}\n"
             return "".join(f"Physical port {pid}: {p['host_ip']}:{p['port']} {'listening' if pid in card.servers else 'not listening'}\n"
                            for pid, p in sorted(card.cfg["server"]["ports"].items()) if port_configured(p))
         return f"{words[0]}: unknown command. Enter help for a list of commands.\n"

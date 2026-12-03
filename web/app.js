@@ -916,8 +916,8 @@ const TASKS = {
   add_object: { label: "Add Object Definition", icon: ICONS.addobj, target: "none", help: "Define a CPC by the address of its Support Element" },
   remove_object: { label: "Remove Object Definition", icon: ICONS.removeobj, target: "none", help: "Show or remove the defined Support Elements" },
   grouping: { label: "Grouping", icon: ICONS.grouping, target: "both", help: "Create, change or delete user-defined groups of CPCs and images" },
-  console3270: { label: "Integrated 3270 Console", icon: ICONS.console3270, target: "image", hmcOnly: true, help: "A 3270 console for the image's operating system, through the SE (one per image)" },
-  consoleAscii: { label: "Integrated ASCII Console", icon: ICONS.consoleAscii, target: "image", hmcOnly: true, help: "A line-mode ASCII console (3215/1052) for the image, through the SE (one per image)" },
+  console3270: { label: "Integrated 3270 Console", icon: ICONS.console3270, target: "image", hmcOnly: true, help: "The image's integrated 3270 console (the SCLP 3270 interface, Hercules' SYSG device), through the SE (one per image)" },
+  consoleAscii: { label: "Integrated ASCII Console", icon: ICONS.consoleAscii, target: "image", hmcOnly: true, help: "The image's integrated ASCII console (the SCLP ASCII interface, SYSC), through the SE (one per image). Hercules has no SYSC device yet, so a 3215 or 1052 line-mode console stands in for it" },
   store_status: { label: "Store Status", icon: ICONS.store, target: ["image", "cp"], action: "store_status", help: "Store CP status at the save areas" },
   details: { label: "Details", icon: ICONS.details, target: ["cpc", "image", "cp", "chpid"], help: "Status and properties of the selected objects" },
   activity: { label: "System Activity", icon: ICONS.activity, target: "any", help: "CP utilization and MIPS of active images" },
@@ -2058,10 +2058,13 @@ const fill = (el) => h("div", { style: { display: "flex", flexDirection: "column
 
 // Advanced Facilities for an OSC channel (SA23-2266 figure 7).
 function oscCardSpecific(o, r) {
+  o.mode = r.mode;
+  // The 3215 mode has one physical port ("This field is not used"): no port to choose.
+  const port = (name, then) => (r.mode === "3215" ? then(0) : oscSelectPort(o, name, then));
   functionWindow(osaTitle("Advanced Facilities", o), [["Channel ID:", osaChan(o)], ["Lan port type:", r.lan_port_type]], [
-    { label: "View port parameters...", run: () => oscSelectPort(o, "View Port Parameters", (p) => oscPortParams(o, p)) },
-    { label: "Run port diagnostics", run: () => oscSelectPort(o, "Run Port Diagnostics", (p) => oscDiagnostics(o, p)) },
-    { label: "Set card mode...", run: () => oscSelectPort(o, "Set Card Mode or Speed", (p) => oscCardMode(o, p)) },
+    { label: "View port parameters...", run: () => port("View Port Parameters", (p) => oscPortParams(o, p)) },
+    { label: "Run port diagnostics", run: () => port("Run Port Diagnostics", (p) => oscDiagnostics(o, p)) },
+    { label: "Set card mode...", run: () => port("Set Card Mode or Speed", (p) => oscCardMode(o, p)) },
     { label: "Display client connections...", run: () => oscClients(o) },
     { label: "Display active sessions configuration...", run: () => oscActiveSessions(o) },
     { label: "Display active server configuration...", run: () => oscActiveServer(o) },
@@ -2115,9 +2118,10 @@ async function oscCardMode(o, port) {
   const radios = r.card_modes.map((m) => h("input", { type: "radio", name, checked: m === cur }));
   const win = WM.create({
     title, width: 460, height: 330, icon: ICONS.osa, noMin: true,
-    content: (c) => c.append(kv([["Channel ID:", osaChan(o)], ["Physical port:", String(port)]]),
+    content: (c) => c.append(kv([["Channel ID:", osaChan(o)], [r.mode === "3215" ? "Port identifier:" : "Physical port:", String(port)]]),
       h("fieldset", {}, h("legend", {}, "Speed/Mode"), ...r.card_modes.map((m, i) => h("label", { style: { display: "block" } }, radios[i], " " + m))),
-      h("p", { class: "hint" }, "The SE's network interface has no line speed of its own: the setting is kept and shown."),
+      h("p", { class: "hint" }, (r.mode === "3215" ? "Since there is only one port, the port identifier is 0; this field is not used. " : "") +
+        "The SE's network interface has no line speed of its own: the setting is kept and shown."),
       h("div", { style: { flex: 1 } }),
       h("div", { class: "buttons" }, h("button", { class: "default", onclick: apply }, "OK"), h("button", { onclick: () => win.close() }, "Cancel"))),
   });
@@ -2130,6 +2134,7 @@ async function oscCardMode(o, port) {
 // Display Client Connections: every session of the active configuration.
 async function oscClients(o) {
   const title = osaTitle("Display Client Connections", o);
+  if (o.mode === "3215") return oscClients3215(o, title);
   const cols = ["Session Index", "Status", "Physical Port Number", "MAC", "Clients IP", "TCP Port", "Socket Number", "LT Index", "Connect Rule", "Disable Logo"];
   const body = h("div", { style: { display: "flex", flexDirection: "column", flex: 1, minHeight: 0 } });
   async function load() {
@@ -2143,14 +2148,45 @@ async function oscClients(o) {
   okWindow(title, fill([kv([["Channel ID:", osaChan(o)]]), body]), 980, 420, [h("button", { onclick: load }, "Refresh")]);
 }
 
+// Display Client Connections, 3215 mode (SA23-2247 figure 8).
+async function oscClients3215(o, title) {
+  const cols = ["Session Index", "Status", "MAC", "Clients IP", "Port", "Socket Number", "Connect Rule"];
+  const body = h("div", { style: { display: "flex", flexDirection: "column", flex: 1, minHeight: 0 } });
+  async function load() {
+    let r;
+    try { r = await api("GET", osaPath(o, "/clients")); } catch (e) { return showError(e.message, title); }
+    body.replaceChildren(oscTable(cols, r.rows.map((x) => h("tr", { class: x.status === "Definition error" ? "sev-E" : "" },
+      ...[x.index, x.status, x.mac, x.client_ip, x.tcp_port, x.socket, x.rule].map((v) => h("td", {}, String(v))))),
+      "No sessions are configured. Use Panel configuration options or Manual configuration options, then Activate configuration."));
+  }
+  await load();
+  okWindow(title, fill([kv([["Channel ID:", osaChan(o)]]), body,
+    h("p", { class: "hint" }, "Status: Available - no client; Connected - a client gave the session name; Active - the client is connected to the host.")]),
+    820, 420, [h("button", { onclick: load }, "Refresh")]);
+}
+
 async function oscActiveSessions(o) {
   const title = osaTitle("Display Active Sessions Configuration", o);
   let r;
   try { r = await api("GET", osaPath(o, "/active")); } catch (e) { return showError(e.message, title); }
-  okWindow(title, fill([kv([["Channel ID:", osaChan(o)]]), oscSessionTable(r.sessions_active, null)]), 1000, 420);
+  okWindow(title, fill([kv([["Channel ID:", osaChan(o)]]), oscSessionTable(r.sessions_active, null, r.mode)]), r.mode === "3215" ? 860 : 1000, 420);
 }
 
-function oscSessionTable(rows, radios) {
+// The 3215 session table (SA23-2247 figures 9 and 12).
+function oscSessionTable3215(rows, radios) {
+  const cols = ["Index", "State", "CSS", "MIFID", "Device Number", "Session Name", "Client's IP", "Attention Delay Timer"];
+  const hex = (v, n) => (v == null || v === "" ? "" : Number(v).toString(16).toUpperCase().padStart(n, "0"));
+  return oscTable(radios ? ["Select", ...cols] : cols, rows.map((s, i) => {
+    const set = s.device !== undefined && s.device !== "";
+    return h("tr", { class: s.state === "Definition error" ? "sev-E" : "", ondblclick: radios ? () => { radios[i].checked = true; radios.onpick?.(); } : null },
+      ...(radios ? [h("td", {}, radios[i])] : []),
+      ...[s.index, s.state || (set ? "Available" : "Not configured"), set ? hex(s.css, 2) : "", set ? hex(s.iid, 2) : "", s.device || "", s.name || "",
+        set ? s.client_ip || "0.0.0.0" : "", set ? s.attn ?? 3 : ""].map((v) => h("td", {}, String(v))));
+  }), "No sessions are configured.");
+}
+
+function oscSessionTable(rows, radios, mode) {
+  if (mode === "3215") return oscSessionTable3215(rows, radios);
   const cols = ["Session Index", "State", "CSS", "MIFID", "Device Number", "LU Name", "Client's IP", "IP Filter (Net Mask)", "Session Type", "DHD", "RSP", "RTO"];
   const hex = (v, n) => (v == null || v === "" ? "" : Number(v).toString(16).toUpperCase().padStart(n, "0"));
   return oscTable(radios ? ["Select", ...cols] : cols, rows.map((s, i) => {
@@ -2167,6 +2203,14 @@ async function oscActiveServer(o) {
   const title = osaTitle("Display Active Server Configuration", o);
   let r;
   try { r = await api("GET", osaPath(o, "/active")); } catch (e) { return showError(e.message, title); }
+  if (r.mode === "3215") {
+    // SA23-2247 figure 10
+    const s = r.active?.server || {};
+    return okWindow(title, h("div", { style: { overflow: "auto" } }, kv([["Channel ID:", osaChan(o)], ["Server name:", s.name || ""],
+      ["Host IP address:", s.host_ip || "0.0.0.0"], ["TCP port:", String(s.port ?? 0)], ["Default Gateway:", s.gateway || "0.0.0.0"],
+      ["Subnet Mask:", s.subnet || "0.0.0.0"], ["Session reconnect time:", `${s.reconnect ?? 180} seconds`],
+      ["Telnet non-operational time interval:", `${s.noop ?? 180} seconds`], ["Frame type:", s.frame || "DIX"], ["MTU Size(B):", String(s.mtu ?? 576)]])), 560, 420);
+  }
   const srv = r.active?.server || { ports: {}, gateway: "0.0.0.0" };
   okWindow(title, h("div", { style: { overflow: "auto" } }, kv([["Channel ID:", osaChan(o)]]), ...oscServerView(srv)), 560, 470);
 }
@@ -2196,22 +2240,24 @@ function oscPanelOptions(o, r) {
 async function oscEditSessions(o) {
   const title = osaTitle("Edit Sessions Configuration", o);
   const cfg = await osaConfig(o, title); if (!cfg) return;
+  const m3215 = cfg.mode === "3215", max = m3215 ? 32 : 120;
   const sessions = new Map(cfg.panel.sessions.map((s) => [s.index, { ...s }]));
   const name = "es-" + Math.random().toString(36).slice(2);
   const holder = h("div", { style: { display: "flex", flexDirection: "column", flex: 1, minHeight: 0 } });
   let radios;
   function draw(keep = 0) {
-    const rows = [...Array(120).keys()].map((i) => sessions.get(i + 1) || { index: i + 1 });
+    const rows = [...Array(max).keys()].map((i) => sessions.get(i + 1) || { index: i + 1 });
     radios = rows.map((_, i) => h("input", { type: "radio", name, checked: i === keep }));
     radios.onpick = change;
-    holder.replaceChildren(oscSessionTable(rows, radios));
+    holder.replaceChildren(oscSessionTable(rows, radios, cfg.mode));
   }
   draw();
   const err = h("div", { class: "error" });
   const win = WM.create({
-    title, width: 1060, height: 520, icon: ICONS.osa,
+    title, width: m3215 ? 900 : 1060, height: 520, icon: ICONS.osa,
     content: (c) => c.append(kv([["Channel ID:", osaChan(o)], ["Partition:", `CSS ${cfg.css}, MIFID ${cfg.iid} (${cfg.lpar})`],
-      ["Devices:", cfg.devices.map((d) => `${d.device} (${d.type})`).join("  ")]]), holder, err,
+      ["Devices:", cfg.devices.map((d) => `${d.device} (${d.type})`).join("  ")]]),
+      ...(m3215 ? [h("p", { class: "hint" }, 'To change session data, select a line and click "Change". To save session data, click "Save".')] : []), holder, err,
       h("div", { class: "buttons" }, h("button", { class: "default", onclick: save }, "Save"), h("button", { onclick: change }, "Change"),
         h("button", { onclick: () => win.close() }, "Cancel"),
         h("button", { onclick: () => messageBox("Help", "Select a session and click Change to define, change or delete it. Save keeps the session table " +
@@ -2219,6 +2265,9 @@ async function oscEditSessions(o) {
   });
   function change() {
     const i = radios.findIndex((x) => x.checked); if (i < 0) return;
+    const put = (s) => { if (s) sessions.set(i + 1, s); else sessions.delete(i + 1); draw(i); };
+    if (m3215) return oscEditSession3215(o, cfg, sessions.get(i + 1) || { index: i + 1, css: 0, iid: parseInt(cfg.iid, 16), device: "", name: "", client_ip: "", attn: 3 },
+      !sessions.has(i + 1), put);
     oscEditSession(o, cfg, sessions.get(i + 1) || { index: i + 1, css: 0, iid: parseInt(cfg.iid, 16), device: "", lu: "", client_ip: "",
       ip_filter: "255.255.255.255", type: 1, dhd: null, rsp: false, rto: 60 }, !sessions.has(i + 1), (s) => {
       if (s) sessions.set(i + 1, s); else sessions.delete(i + 1);
@@ -2289,10 +2338,80 @@ function oscEditSession(o, cfg, s, isNew, done) {
   }
 }
 
+// Edit Session Configuration, 3215 mode (SA23-2247 figure 13).
+function oscEditSession3215(o, cfg, s, isNew, done) {
+  const title = osaTitle("Edit Session Configuration", o);
+  const uid = Math.random().toString(36).slice(2);
+  const opts = (vals, cur) => vals.map((v) => h("option", { value: v, selected: v === cur }, v));
+  const css = h("select", {}, ...opts(["0", "1", "2", "3"], Number(s.css ?? 0).toString(16).toUpperCase()));
+  const iid = h("select", {}, ...opts([..."123456789ABCDEF"], Number(s.iid ?? 1).toString(16).toUpperCase()));
+  const dl = h("datalist", { id: "osc-dev-" + uid }, ...cfg.devices.map((d) => h("option", { value: d.device }, `${d.device} (${d.type})`)));
+  const dev = h("input", { type: "text", value: s.device || cfg.devices[0]?.device || "", list: "osc-dev-" + uid, style: { width: "6em" } });
+  const nm = h("input", { type: "text", value: s.name || "", maxlength: 25, style: { width: "16em" } });
+  const ip = h("input", { type: "text", value: s.client_ip || "0.0.0.0", style: { width: "10em" } });
+  const attn = h("input", { type: "text", value: String(s.attn ?? 3), style: { width: "4em" } });
+  const err = h("div", { class: "error" });
+  const win = WM.create({
+    title, width: 560, height: 470, icon: ICONS.osa, noMin: true,
+    content: (c) => c.append(kv([["Channel ID:", osaChan(o)], ["Lan port type:", "OSC-ICC 3215 for TPF"], ["Session Index:", String(s.index)],
+      ["Session state:", isNew ? "Not configured" : (s.state || "Configured")]]),
+      h("div", { class: "form" }, ...field("CSS Value", css), ...field("MIFID", iid),
+        ...field("Device number", h("span", {}, dev, dl), "the channel's devices: " + cfg.devices.map((d) => d.device).join(", ")),
+        ...field("Session Name", nm, "1-25 characters, unique"), ...field("Client's IP address", ip, "0.0.0.0: any client"),
+        ...field("Attention delay timer", attn, "3-60 seconds")),
+      h("p", { class: "hint" }, "Note: If this session is active, then changing configurations can cause client connection to drop."), err,
+      h("div", { style: { flex: 1 } }),
+      h("div", { class: "buttons" }, h("button", { class: "default", onclick: ok }, "OK"),
+        h("button", { disabled: isNew, onclick: () => { win.close(); done(null); } }, "Delete Session"),
+        h("button", { onclick: () => win.close() }, "Cancel"),
+        h("button", { onclick: () => messageBox("Help", "The session name is what the client sends when the card asks for it (OSAC1002I Send Session Name). " +
+          "With a client's IP address, only that client may use the session. The attention delay timer is how long the card waits before it presents an attention " +
+          "to the host after a line from the client.", [["OK"]], { width: 480, height: 230 }) }, "Help"))),
+  });
+  function ok() {
+    const out = { index: s.index, css: parseInt(css.value, 16), iid: parseInt(iid.value, 16), device: dev.value.trim().toUpperCase(), name: nm.value.trim(),
+      client_ip: ip.value.trim() === "0.0.0.0" ? "" : ip.value.trim(), attn: Number.parseInt(attn.value.trim(), 10) };
+    if (!/^[0-9A-F]{1,4}$/.test(out.device)) return (err.textContent = "The device number is 1 to 4 hexadecimal digits.");
+    if (!/^[\x21-\x7E]{1,25}$/.test(out.name)) return (err.textContent = "The session name is 1 to 25 printable characters, without blanks.");
+    if (!(out.attn >= 3 && out.attn <= 60)) return (err.textContent = "The attention delay timer is 3 to 60 seconds.");
+    out.device = out.device.padStart(4, "0");
+    win.close(); done(out);
+  }
+}
+
+// Edit Server Configuration, 3215 mode (SA23-2247 figure 14).
+function oscEditServer3215(o, cfg, title) {
+  const s = cfg.panel.server;
+  const t = (v, w = "10em") => h("input", { type: "text", value: v, style: { width: w } });
+  const f = { name: t(s.name || "", "12em"), host_ip: t(s.host_ip || "0.0.0.0"), port: t(String(s.port ?? 0), "6em"), gateway: t(s.gateway || "0.0.0.0"),
+    subnet: t(s.subnet || "0.0.0.0"), reconnect: t(String(s.reconnect ?? 180), "7em"), noop: t(String(s.noop ?? 180), "5em"),
+    frame: h("select", {}, ...["DIX", "SNAP"].map((x) => h("option", { selected: (s.frame || "DIX") === x }, x))), mtu: t(String(s.mtu ?? 576), "6em") };
+  const err = h("div", { class: "error" });
+  const win = WM.create({
+    title, width: 620, height: 520, icon: ICONS.osa, noMin: true,
+    content: (c) => c.append(kv([["Channel ID:", osaChan(o)]]),
+      h("div", { class: "form" }, ...field("Server name", f.name), ...field("Host IP address", f.host_ip), ...field("TCP port", f.port, "0-65535"),
+        ...field("Default Gateway", f.gateway), ...field("Subnet Mask", f.subnet), ...field("Session reconnect time", f.reconnect, "0-86400 seconds"),
+        ...field("Telnet non-operational time interval", f.noop, "0-180 seconds"), ...field("Frame type", f.frame), ...field("MTU Size(B)", f.mtu, "256-1492")),
+      h("p", { class: "hint" }, "The recommended frame type for OSA-ICC is DIX. Changing the frame type to another mode without checking with your Network Administrator could cause a loss of connectivity to your sessions."),
+      h("p", { class: "hint" }, "Changing host IP address or port will cause dropping of any currently connected sessions."),
+      err, h("div", { style: { flex: 1 } }),
+      h("div", { class: "buttons" }, h("button", { class: "default", onclick: ok }, "OK"), h("button", { onclick: () => win.close() }, "Cancel"),
+        h("button", { onclick: () => messageBox("Help", "The host IP address is an address of the Support Element's host, where the card listens for clients. " +
+          "Session reconnect time: how long a session stays connected to the host after its client goes (0: not at all). Telnet non-operational time interval: " +
+          "how often the card sends a Telnet NOP to find clients that have gone (0: never).", [["OK"]], { width: 500, height: 240 }) }, "Help"))),
+  });
+  async function ok() {
+    const server = Object.fromEntries(Object.entries(f).map(([k, x]) => [k, x.value.trim()]));
+    try { await api("PUT", osaPath(o, "/config"), { server }); win.close(); } catch (e) { err.textContent = e.message; }
+  }
+}
+
 // Edit Server Configuration (SA23-2266 figure 14).
 async function oscEditServer(o) {
   const title = osaTitle("Edit Server Configuration", o);
   const cfg = await osaConfig(o, title); if (!cfg) return;
+  if (cfg.mode === "3215") return oscEditServer3215(o, cfg, title);
   const srv = cfg.panel.server;
   const inputs = ["0", "1"].map((id) => {
     const p = srv.ports[id] || {};
@@ -2388,8 +2507,8 @@ function oscDebug(o, r) {
     { label: "Ping", run: () => oscPing(o) },
     { label: "Trace route", disabled: "Not available on the Support Element's host" },
     { label: "Drop session", run: () => oscSessionDialog(o, "Drop Session", false) },
-    { label: "Logo controls", run: () => oscSessionDialog(o, "Logo Controls", true) },
-    { label: "Query command", run: () => oscQuery(o) },
+    ...(r.mode === "3215" ? [] : [{ label: "Logo controls", run: () => oscSessionDialog(o, "Logo Controls", true) },
+      { label: "Query command", run: () => oscQuery(o) }]),
   ], { keep: true });
 }
 
@@ -2424,7 +2543,7 @@ function oscSessionDialog(o, name, logo) {
   const err = h("div", { class: "error" });
   const win = WM.create({
     title, width: 440, height: logo ? 290 : 220, icon: ICONS.osa, noMin: true,
-    content: (c) => c.append(kv([["Channel ID:", osaChan(o)]]), h("div", { class: "form" }, ...field("Session index", idx, "1-120")),
+    content: (c) => c.append(kv([["Channel ID:", osaChan(o)]]), h("div", { class: "form" }, ...field("Session index", idx, o.mode === "3215" ? "1-32" : "1-120")),
       ...(logo ? [h("fieldset", {}, h("legend", {}, "Logo"), h("label", { style: { display: "block" } }, en, " Enable logo"), h("label", { style: { display: "block" } }, dis, " Disable logo"))] : []),
       err, h("div", { style: { flex: 1 } }),
       h("div", { class: "buttons" }, h("button", { class: "default", onclick: go }, "OK"), h("button", { onclick: () => win.close() }, "Cancel"))),
@@ -2612,8 +2731,8 @@ async function profileWindow(cpc, name, isNew) {
     ldclear: h("input", { type: "checkbox", checked: prof.load?.clear !== false }),
     autoload: h("input", { type: "checkbox", checked: !!prof.auto_load }),
     devices: h("textarea", { rows: 11, style: { width: "100%" } }, (prof.devices || []).join("\n")),
-    con3270: T("p-c3270", prof.console3270, { maxlength: 4, style: { width: "6em" } }),
     conAscii: T("p-cascii", prof.console_ascii, { maxlength: 4, style: { width: "6em" } }),
+    osc3215: T("p-osc3215", (prof.osc3215 || []).join(" "), { style: { width: "12em" } }),
     stmts: h("textarea", { rows: 6, style: { width: "100%" } }, (prof.statements || []).join("\n")),
   };
   const preview = h("pre", { class: "mono sunken", style: { background: "#fff", padding: "6px", margin: 0, maxHeight: "220px", overflow: "auto", userSelect: "text" } }, prof.generated_config || "(shown after the profile is saved)");
@@ -2630,8 +2749,8 @@ async function profileWindow(cpc, name, isNew) {
     { title: "I/O Configuration", tab: "I/O", el: h("div", {}, h("p", { class: "hint" }, "Hercules device statements, one per line: device number, device type, arguments."), f.devices,
         h("div", { class: "buttons" }, h("button", { onclick: () => addDevice(cpc, f.devices) }, "Add Device...")),
         h("div", { class: "form", style: { marginTop: "8px" } },
-          ...field("Integrated 3270 console device", f.con3270, "blank: the SYSG device, else the first 3270"),
-          ...field("Integrated ASCII console device", f.conAscii, "blank: the first 3215 or 1052 (not -C)"))) },
+          ...field("Integrated ASCII console substitute", f.conAscii, "a 3215 or 1052 (not -C) used while Hercules has no SYSC; blank: the first one"),
+          ...field("OSA-ICC 3215 channels", f.osc3215, "CHPIDs whose 3215s are OSC channels in 3215 mode (CHPARM=40), e.g. 0E"))) },
     { title: "Advanced", el: h("div", {}, h("p", { class: "hint" }, "Extra Hercules configuration statements."), f.stmts, h("p", {}, "Generated configuration:"), preview) },
   ]);
   const win = WM.create({
@@ -2647,7 +2766,8 @@ async function profileWindow(cpc, name, isNew) {
       numcpu: +f.numcpu.value, cpumodel: f.model.value, mainsize: +f.mainsize.value,
       load: { address: f.ldaddr.value, loadparm: f.ldlp.value, parm: f.ldparm.value, clear: f.ldclear.checked },
       auto_load: f.autoload.checked,
-      console3270: f.con3270.value, console_ascii: f.conAscii.value,
+      console_ascii: f.conAscii.value,
+      osc3215: f.osc3215.value.replace(/,/g, " ").split(/\s+/).filter(Boolean),
       devices: f.devices.value.split("\n").filter((l) => l.trim() && !l.trim().startsWith("#")),
       statements: f.stmts.value.split("\n").filter((l) => l.trim()),
     };
@@ -3006,7 +3126,7 @@ function consoleWindow(o, kind, key) {
   ws.onmessage = (m) => {
     if (typeof m.data === "string") {
       const ev = JSON.parse(m.data);
-      if (ev.type === "connected") status.textContent = `Connected to device ${ev.device}`;
+      if (ev.type === "connected") status.textContent = `Connected: ${ev.interface}, device ${ev.device}`;
       else { status.textContent = ev.text; if (ev.type === "error") showError(ev.text, label); }
       return;
     }

@@ -39,6 +39,11 @@ Management Console Operations Guide* SC28-6919 describes the earlier versions.
   <https://www.ibm.com/docs/en/module_1678991624569/pdf/SC27-9003-02.pdf>.
 * *OSA-Express Integrated Console Controller Implementation Guide*, SG24-6364
   (IBM Redbooks): <https://www.redbooks.ibm.com/redbooks/pdfs/sg246364.pdf>.
+* *Open Systems Adapter-Express Integrated Console Controller 3215 Support*,
+  SA23-2247-00 (January 2009): <https://www.ibm.com/docs/en/SSLTBW_2.1.0/pdf/ioa2sp00.pdf>.
+  The 3215 mode (CHPARM=40) for the z/TPF master console: the Advanced
+  Facilities windows (figures 6-14), the source file tags, the validation codes
+  and the OSAC client messages.
 * TN3270E: RFC 2355.
 
 ## Hercules

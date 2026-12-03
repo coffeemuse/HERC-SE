@@ -1,7 +1,7 @@
 """Telnet connection from the SE to an image's Hercules console port, used by
 the HMC's Integrated 3270 Console and Integrated ASCII Console tasks.
 
-Hercules serves 3270, 3215 and 1052 devices on its console port (CNSLPORT).
+Hercules serves 3270 (and SYSG), 3215 and 1052 devices on its console port (CNSLPORT).
 A client picks a device with the terminal type it sends: "IBM-3278-2@0009"
 asks for the 3270 at device 0009; "ANSI@001F" asks for a line-mode
 (3215/1052) console at 001F.
@@ -23,12 +23,18 @@ TYPES_LINE = {"3215", "1052"}
 
 
 def console_devices(device_lines: list[str]) -> dict:
-    """Find console devices in Hercules device statements.
+    """The integrated consoles' devices in Hercules device statements.
 
-    Returns {"3270": [devnum, ...], "ascii": [devnum, ...]} with SYSG first.
-    3215-C and 1052-C are left out: they are attached to the Hercules panel,
-    not to the console port."""
-    found = {"3270": [], "ascii": [], "sysg": []}
+    As on the HMC, the Integrated 3270 Console is the SCLP 3270 interface
+    (Hercules' SYSG device) and the Integrated ASCII Console the SCLP ASCII
+    (VT220) interface, here a SYSC device.  Hercules does not provide SYSC, so
+    until it does the ASCII console uses a line-mode 3215 or 1052 device as a
+    substitute.  3215-C and 1052-C are left out: they are attached to the
+    Hercules panel, not to the console port.
+
+    Returns {"3270": [SYSG devnums], "ascii": [SYSC devnums],
+    "substitute": [3215/1052 devnums]}."""
+    found = {"3270": [], "ascii": [], "substitute": []}
     for line in device_lines:
         parts = line.split()
         if len(parts) < 2 or parts[0].startswith("#"):
@@ -39,12 +45,12 @@ def console_devices(device_lines: list[str]) -> dict:
         devnum = devnum.zfill(4)
         dtype = parts[1].upper()
         if dtype == "SYSG":
-            found["sysg"].append(devnum)
-        elif dtype == "3270":
             found["3270"].append(devnum)
-        elif dtype in TYPES_LINE:
+        elif dtype == "SYSC":
             found["ascii"].append(devnum)
-    return {"3270": found["sysg"] + found["3270"], "ascii": found["ascii"]}
+        elif dtype in TYPES_LINE:
+            found["substitute"].append(devnum)
+    return found
 
 
 class TelnetConsole:

@@ -44,6 +44,7 @@ DEFAULT_PROFILE = {
     "auto_load": False,
     "console3270": "",
     "console_ascii": "",
+    "osc3215": [],
 }
 
 
@@ -116,9 +117,10 @@ class SupportElement:
         path of its device number's high byte (device 0580: CHPID 05)."""
         img = self.images[name]
         paths, types = {}, {}
-        for d in profile_devices(self.config.data["images"].get(name, {}).get("devices", [])):
+        prof = self.config.data["images"].get(name, {})
+        for d in profile_devices(prof.get("devices", []), prof.get("osc3215", [])):
             paths.setdefault(d["chpid"], []).append(d["devnum"])
-            types.setdefault(d["chpid"], []).append(d["type"])
+            types.setdefault(d["chpid"], []).append("3215/40" if d["osc3215"] else d["type"])
         out = []
         for chpid, devs in sorted(paths.items()):
             if not img.running or img.state == "activating":
@@ -512,7 +514,17 @@ class SupportElement:
                             "parm": clean(ld.get("parm", ""), "Parameter", 64),
                             "clear": bool(ld.get("clear", True))}
         prof["auto_load"] = bool(body.get("auto_load", prof["auto_load"]))
-        for key in ("console3270", "console_ascii"):
+        if "osc3215" in body:
+            chans = body["osc3215"] if isinstance(body["osc3215"], list) else str(body["osc3215"]).replace(",", " ").split()
+            out = []
+            for c in chans:
+                c = str(c).strip().upper()
+                if not re.match(r"^[0-9A-F]{1,2}$", c):
+                    return web.json_response({"error": "OSA-ICC 3215 channels are channel path IDs (two hexadecimal digits)"}, status=400)
+                if c.zfill(2) not in out:
+                    out.append(c.zfill(2))
+            prof["osc3215"] = out
+        for key in ("console_ascii",):
             if key in body:
                 v = clean(body[key], "Console device", 4).upper()
                 if v and not re.match(r"^[0-9A-F]{1,4}$", v):
@@ -563,10 +575,27 @@ class SupportElement:
             return await fail("The image is not activated. Activate it, then Load the operating system.")
         prof = self.config.data["images"].get(img.name, {})
         devs = console_devices(prof.get("devices", []))
-        devnum = prof.get("console3270" if kind == "3270" else "console_ascii") or (devs[kind][0] if devs[kind] else "")
-        if not devnum:
-            need = "a SYSG or 3270 device" if kind == "3270" else "a 3215 or 1052 device (not -C)"
-            return await fail(f"The image profile defines no console device for this task. Add {need} on the I/O page of the activation profile.")
+        substitute = False
+        if kind == "3270":
+            # the SCLP 3270 interface: Hercules' SYSG device (one per image)
+            devnum = devs["3270"][0] if devs["3270"] else ""
+            if not devnum:
+                return await fail("The image has no integrated 3270 console interface (SYSG). Add a SYSG device on the I/O page "
+                                  "of the activation profile (for example 0FFF SYSG), then activate the image again.")
+        else:
+            # the SCLP ASCII interface (SYSC); Hercules has none yet, so a
+            # 3215 or 1052 line-mode console stands in for it
+            live = {d["devnum"]: d["type"].upper() for d in parse_devlist(await img.query("devlist"))}
+            sysc = [d for d in devs["ascii"] if live.get(d) == "SYSC"]
+            wanted = prof.get("console_ascii", "")
+            on_osc = {d["devnum"] for d in profile_devices(prof.get("devices", []), prof.get("osc3215", [])) if d["osc3215"]}
+            subs = [d for d in devs["substitute"] if d not in on_osc]
+            devnum = sysc[0] if sysc else (wanted if wanted in subs else (subs[0] if subs else ""))
+            substitute = not sysc
+            if not devnum:
+                return await fail("The image has no integrated ASCII console interface (SYSC), which this Hercules build does not "
+                                  "provide, and no 3215 or 1052 device (not -C) to use in its place. Add one on the I/O page of "
+                                  "the activation profile (for example 0009 3215), then activate the image again.")
         holder = img.console_sessions.get(kind)
         if holder:
             return await fail(f"The console is in use by {holder}. One console session is allowed for each image.")
@@ -576,8 +605,10 @@ class SupportElement:
         except Exception as e:
             return await fail(f"Could not reach the image's console port: {e}")
         img.console_sessions[kind] = user
-        self.console.log_event(user, f"Opened integrated {kind.upper()} console on {self.cpc['name']}.{img.name} ({devnum})")
-        await ws.send_json({"type": "connected", "device": devnum, "kind": kind})
+        self.console.log_event(user, f"Opened integrated {kind.upper()} console on {self.cpc['name']}.{img.name} ({devnum}"
+                                     + (", substitute for SYSC)" if substitute else ")"))
+        await ws.send_json({"type": "connected", "device": devnum, "kind": kind,
+                            "interface": "SYSG" if kind == "3270" else ("3215/1052 (substitute for SYSC)" if substitute else "SYSC")})
 
         async def from_host():
             async for data in tel.read():

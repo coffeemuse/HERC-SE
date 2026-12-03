@@ -30,7 +30,7 @@ import time
 
 from aiohttp import web
 
-from .osc import OSC_TYPES, OscFacilities
+from .osc import OscFacilities, osc_mode
 
 from .media import (IP_RE, lcs_options, mac_error, option, parse_devlist, parse_oat, profile_devices,
                     set_lcs_option)
@@ -689,8 +689,8 @@ class OsaFacilities:
     def channel(self, img, chpid, online=True):
         profile = self.se.config.data["images"][img.name]
         chpid = str(chpid).upper().zfill(2)
-        path = [d for d in profile_devices(profile.get("devices", [])) if d["chpid"] == chpid]
-        if path and {d["type"].upper() for d in path} <= OSC_TYPES:
+        path = [d for d in profile_devices(profile.get("devices", []), profile.get("osc3215", [])) if d["chpid"] == chpid]
+        if path and osc_mode(path):
             devs = path            # an OSC (OSA-ICC) channel
         else:
             devs = [d for d in path if d["type"].upper() in OSA_TYPES]
@@ -714,7 +714,7 @@ class OsaFacilities:
 
     @staticmethod
     def is_osc(devs):
-        return devs[0]["type"].upper() in OSC_TYPES
+        return bool(osc_mode(devs))
 
     @staticmethod
     def lcs(devs):
@@ -850,7 +850,7 @@ class OsaFacilities:
 
     async def ports(self, request):
         img, chpid, devs, profile = self.req(request)
-        return web.json_response({"ports": [0, 1] if self.is_osc(devs) else [0]})
+        return web.json_response({"ports": [0, 1] if osc_mode(devs) == "3270" else [0]})
 
     async def clients(self, request):
         """OSC: Display client connections."""

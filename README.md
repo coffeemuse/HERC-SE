@@ -80,14 +80,19 @@ Every task list also has Hardware Messages and Operating System Messages.
   the HMC, the HMC to the image's SE, and the SE to the image's Hercules console
   port, which listens only on 127.0.0.1. The SE accepts these sessions only from an
   HMC holding its API token.
-  * 3270: a 3278 model 2 (24 x 80) display. It uses the image's SYSG device if the
-    profile defines one, otherwise its first 3270 device, or the device named on
-    the profile's I/O page. Keys: F1-F12 = PF1-12, Shift+F1-F12 = PF13-24, Page
-    Up/Down = PA1/PA2, Shift+Esc or Pause = Clear, Esc = Reset, End = Erase EOF,
-    or use the on-screen keypad.
-  * ASCII: Hercules has no VT220 (SCLP ASCII) console, so this task attaches to a
-    3215 or 1052 device as a line-mode terminal. Devices defined as `3215-C` or
-    `1052-C` belong to the Hercules panel and can't be used here.
+  * 3270: the integrated 3270 console interface (SCLP 3270), Hercules' SYSG
+    device: a 3278 model 2 (24 x 80) display. The image needs a SYSG device
+    (`0FFF SYSG`; one per image); channel-attached 3270s are not used, as on the
+    HMC (they are reached with an OSC channel instead). The operating system
+    must support the interface (Linux: the `3270` driver's SCLP console). Keys:
+    F1-F12 = PF1-12, Shift+F1-F12 = PF13-24, Page Up/Down = PA1/PA2, Shift+Esc
+    or Pause = Clear, Esc = Reset, End = Erase EOF, or use the on-screen keypad.
+  * ASCII: the integrated ASCII console interface (SCLP ASCII, VT220), here a
+    SYSC device. Hercules does not provide one yet (its SCLP VT220 code is a
+    stub), so the task uses a 3215 or 1052 device as a line-mode terminal in its
+    place and says so in its status line: the one named on the profile's I/O page,
+    or the first. Devices defined as `3215-C` or `1052-C` belong to the Hercules
+    panel and can't be used here. A SYSC device that Hercules lists is used first.
 * **Operating System Messages** is the SCLP console (Linux `ttysclp0`). Commands
   are sent as SCP commands; tick *Priority* for priority messages.
 * **Status:** each object's acceptable statuses are set on the Acceptable Status
@@ -257,13 +262,48 @@ Programmer to operate the hardware.
     `sessions` and `server`; Ping needs `ping` on the SE's host; Trace route is
     greyed out.
   * A channel never configured here has no server and no sessions, as a new card.
-    The integrated 3270 console (HMC) uses the image's devices directly, so a
-    device can be used by one of them at a time.
+    The integrated 3270 console (HMC) uses the image's SYSG device, never an OSC
+    channel's devices.
 
   | | |
   |---|---|
   | ![OSC card specific advanced facilities](screenshots/30-osc-advanced-facilities.png) | ![Display client connections](screenshots/31-osc-client-connections.png) |
   | ![Edit session configuration](screenshots/32-osc-edit-session.png) | ![OSA-ICC source file](screenshots/33-osc-source-file.png) |
+* **OSC channels in 3215 mode (OSA-ICC 3215 support).** A channel path of 3215
+  consoles that the activation profile names under *OSA-ICC 3215 channels* (on
+  the I/O page; CHPARM=40 on a real machine) is an OSC channel in 3215 mode, for
+  the z/TPF master console. A 3215 on a channel that is not named there (such as
+  `0009 3215`) stays an ordinary console, and 3215s do not mix with 3270s on one
+  OSC channel. The windows follow *Open Systems Adapter-Express Integrated
+  Console Controller 3215 Support* (SA23-2247-00):
+  * The card has one physical port (Set card mode shows port identifier 0, "not
+    used"); its Lan port type is "OSC-ICC 3215 for TPF". Display client
+    connections shows session index, status (Available, Connected, Active,
+    Definition error), MAC, client IP, port, socket and connect rule.
+  * Up to 32 sessions, each with CSS, MIFID, device, a session name (1-25
+    characters, unique), an optional client IP address and an attention delay
+    timer (3-60 seconds). The server configuration has server name, host IP
+    address, TCP port, default gateway, subnet mask, session reconnect time
+    (0-86400 seconds), Telnet non-operational time interval (0-180 seconds),
+    frame type and MTU (default 576).
+  * The source file has the server tags directly in `<OSC_SERVER>`
+    (`SESSION_RECONNECTION_TIMEOUT=`, `TELNET_NOOP_TIME_INTERVAL=`, ...) and
+    `SESSION_NAME=` and `ATTN_DELAY=` in each `<SESSIONn>`; validation uses the
+    guide's codes (1240-1281 among them).
+  * A client (any telnet client) is sent `OSAC1002I Send Session Name +`, answers
+    with a session name, gets `OSAC1001I connected to OSA-ICC ...` and is relayed
+    to the session's 3215. Otherwise the card sends OSAC2001E (bad syntax), 2002E
+    (IP not matching), 2003E (name not defined), 2004E (no name in 60 seconds),
+    2005E (name in use) or 2010E (definition error) and disconnects; 2011E when
+    the card is reset. A session stays on its device for the session reconnect
+    time after its client leaves; the card sends a Telnet NOP every Telnet
+    non-operational interval. The attention delay timer is kept and shown.
+    Debug utilities: Ping, Trace route (greyed out), Drop session.
+  * The integrated ASCII console never uses an OSA-ICC 3215 channel's devices.
+
+  | | |
+  |---|---|
+  | ![3215 mode: Display client connections](screenshots/34-osc3215-client-connections.png) | ![3215 mode: Edit session configuration](screenshots/35-osc3215-edit-session.png) |
 * **Change Management > System Information** (everyone): the CPC's machine type,
   model and serial number, the Hercules build that emulates it, the host machine
   (processor, cores, memory, load, data disk) and each image's CPs, storage,
