@@ -66,14 +66,39 @@ area (right), with resizable borders.
 | Task list | Tasks | Hercules command used |
 |---|---|---|
 | Daily | Activate, Reset Normal, Deactivate, Start All, Stop All, Details (HMC: also Grouping) | starts/ends Hercules, `sysreset`, `startall`, `stopall` |
-| CPC Recovery (HMC: Recovery) | Start All, Stop All, Reset Normal, Reset Clear, Load, PSW Restart, Interrupt (HMC: also the integrated consoles, Single Object Operations) | `sysclear`, `iplc`/`ipl`, `restart`, `ext` |
-| CPC Operational Customization | Customize Activation Profiles, New Image Profile | generates `hercules.cnf` |
-| CPC Configuration (SE) | Details | |
+| CPC Recovery (HMC: Recovery) | Start All, Stop All, Reset Normal, Reset Clear, Load, Load from Removable Media or Server, PSW Restart, Interrupt (HMC: also the integrated consoles, Single Object Operations) | `sysclear`, `iplc`/`ipl`, `store`, `sclproot`, `restart`, `ext` |
+| CPC Operational Customization | Customize Activation Profiles, New Image Profile, Logical Processor Add | generates `hercules.cnf`; `maxcpu`, `numcpu` |
+| CPC Configuration (HMC: Configuration) | Details (SE), System I/O Configuration Analyzer | `devlist` |
 | CP Toolbox (SE) | Start, Stop (single CPs), Alter/Display, Store Status, PSW Restart, Interrupt, Hercules Command | `cpu`, `start`, `stop`, `psw`, `gpr`, `cr`, `r`, `v`, `store` |
 | Object Definition (HMC) | Add Object Definition, Remove Object Definition | |
-| Monitor | System Activity | |
+| Monitor | Monitors Dashboard, System Activity | `qproc`, `devlist` |
 
 Every task list also has Hardware Messages and Operating System Messages.
+
+* **Load** has the guide's *Store status* option (Normal load only: Hercules
+  `store` before the `ipl`) and a *Time-out value* of 60-600 seconds, also on the
+  Load page of the image profile. The load ends when the processor leaves the IPL
+  sequence: once Hercules reports that it is running instructions and is not in a
+  wait state. It fails if Hercules reports an error, the processor enters a
+  disabled wait or a check-stop, or the time-out passes; the window shows the
+  result and Hardware Messages records it (SE0030I / SE0031E).
+* **Logical Processor Add** (System Programmer; Operational Customization) shows an
+  active image's running and profile values of initial and reserved CPs, and takes
+  new ones, which may only go up. *Change Running System* raises Hercules'
+  `maxcpu` and starts the new CPs with `numcpu`, without reactivating; *Save to
+  Profiles* writes them to the image profile (the Processor page now has
+  *Initial* and *Reserved* CPs); *Save and Change* does both.
+* **Monitors Dashboard** (everyone; Monitor) shows each active image's processor
+  use and channel activity as bars, with **System Activity** under it. System
+  Activity has a summary view (processors, channels, or both, by CPC or by image)
+  and an Activity Details notebook with a Processors page and a Channels page.
+  Hercules does not measure channel busy time, so channel activity is the I/O
+  rate (I/O operations per second, from `devlist`) against the highest rate seen.
+
+| | |
+|---|---|
+| ![Load with store status and time-out](screenshots/37-load.png) | ![Logical Processor Add](screenshots/38-lp-add.png) |
+| ![Monitors Dashboard](screenshots/40-monitors-dashboard.png) | ![System Activity](screenshots/41-system-activity.png) |
 
 * **Integrated 3270 Console** and **Integrated ASCII Console** (HMC only, in the
   Recovery task list): one console of each kind per image. The browser connects to
@@ -145,7 +170,7 @@ setup creates five default user IDs, each with the user role of the same name:
 |---|---|---|---|
 | OPERATOR | PASSWORD | Operator | Messages, Activate, Deactivate, Reset Normal/Clear, Load, Mount Media, integrated consoles, view activation profiles |
 | ADVANCED | PASSWORD | Advanced Operator | Operator tasks, plus Start/Stop All, PSW Restart, Interrupt, CP Start/Stop, Object Locking Settings |
-| SYSPROG | PASSWORD | System Programmer | Advanced Operator tasks, plus Customize/Delete Activation Profiles, Media Library, Store Status, Alter/Display, Hercules commands, OSA Advanced Facilities (with OSA/SF and OSA-ICC), Grouping, SE API token, Configure 3270 Emulators (HMC) |
+| SYSPROG | PASSWORD | System Programmer | Advanced Operator tasks, plus Customize/Delete Activation Profiles, Media Library, Store Status, Alter/Display, Logical Processor Add, Load from Removable Media or Server, System I/O Configuration Analyzer, Hercules commands, OSA Advanced Facilities (with OSA/SF and OSA-ICC), Grouping, SE API token, Configure 3270 Emulators (HMC) |
 | ACSADMIN | PASSWORD | Access Administrator | User Profiles, Add/Remove Object Definition, Grouping, SE API token. It cannot operate the hardware. |
 | SERVICE | SERVMODE | Service Representative | Hardware tasks as the system programmer, except customizing profiles and Grouping; Add Object Definition |
 
@@ -317,6 +342,20 @@ Programmer to operate the hardware.
   | | |
   |---|---|
   | ![3215 mode: Display client connections](screenshots/34-osc3215-client-connections.png) | ![3215 mode: Edit session configuration](screenshots/35-osc3215-edit-session.png) |
+* **System I/O Configuration Analyzer** (System Programmer, Service; CPC
+  Configuration): the I/O configuration of the CPC's active images as a table,
+  with the guide's views: PCHID Control Unit, PCHID Partition, Control Unit, Link
+  Load and Node ID (the last two are empty: there are no FICON switches or node
+  descriptors). Each row
+  has the PCHID, CSS.CHPID, channel type, partition and its LPAR number, status,
+  control unit and type, device types, device numbers and count. Hercules has no
+  physical channels or control units, so the PCHID is made from the LPAR number
+  and the CHPID, and a control unit is each run of consecutive devices of one
+  type, given the IOCP control unit type for it (3990 for 3390 DASD, 3490 for
+  3490 tape, OSC for 3270 displays, OSA for QETH and LCS, ...). The View, Filter and Sort menus work
+  as in the guide; File > Save writes the view as a CSV file.
+
+  ![System I/O Configuration Analyzer](screenshots/42-sioc.png)
 * **Change Management > System Information** (everyone): the CPC's machine type,
   model and serial number, the Hercules build that emulates it, the host machine
   (processor, cores, memory, load, data disk) and each image's CPs, storage,
@@ -345,6 +384,21 @@ The HMC passes everything through to the right SE, streaming large files.
   tape drive. Options are passed to Hercules (e.g. `ro`, or `ascii eof` for a card
   reader). This uses Hercules' `devinit`, so the operating system sees the volume
   change as it would on real hardware.
+
+* **Load from Removable Media or Server** (System Programmer, Service; Recovery,
+  on an active image): the guide's task for loading an operating system or
+  installer from a DVD or server, here from the media library. Upload a
+  *software* file (`.iso`, `.tar`, `.tgz`, `.tar.gz`, `.tar.xz` or `.zip`), select
+  it, and choose *Load from media library*, or *...and assign for operating
+  system use*. The SE unpacks it once into `<data>/software/<name>` (an ISO needs
+  `bsdtar`, from libarchive-tools; symbolic links are dropped), lists its `.ins`
+  files, and does a list-directed load (`ipl <file>.ins`, clear) of the one you
+  select, with a time-out of 600 seconds. With *assign*, the files stay
+  available to the operating system through the SCLP (`sclproot`, as an
+  installer reads the DVD on the HMC); otherwise access is removed after the
+  load. There is no FTP source: put the files in the media library instead.
+
+  ![Load from Removable Media or Server](screenshots/39-load-media.png)
 
 Who can do what follows Access Removable Media in the guide: System Programmer and
 Service Representative manage the library; the Operator roles can also mount and
