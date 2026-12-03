@@ -105,7 +105,13 @@ Every task list also has Hardware Messages and Operating System Messages.
 * **User Settings** (Console Actions): single object selection (on by default),
   hover help, console actions order, and the status colours or gray patterns.
   Settings and locks are kept for each user.
-* You cannot log off while task windows are open.
+* You cannot log off while task windows are open. Closing the workplace window
+  logs off too, back to the logon window.
+* **Window List** (Ctrl+Esc, or Window List on any window's system menu), as on
+  OS/2: every open window, including minimized (hidden) ones and windows behind
+  the workplace. Double-click or Enter shows a window; right-click for Show, Hide,
+  Close, Tile and Cascade. (On Windows, Ctrl+Esc opens the Start menu instead, so
+  use the system menu.)
 * **Single Object Operations** (HMC, Recovery task list or a CPC's right-click
   menu): opens the selected CPC's Support Element workplace in a window on the
   HMC. The HMC opens the session on the SE with the SE's API token, as your HMC

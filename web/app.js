@@ -361,7 +361,10 @@ function startWorkplace(product) {
     : `${S.session.console_name || "HMC"}: Hardware Management Console Workplace${v}`;
   const saved = JSON.parse(localStorage.getItem("workplaceLayout") || "{}");
   S.workplace = WM.create({
-    title, noClose: true, status: true, x: 0, y: 0, width: 4000, height: 4000, icon: ICONS.hmc,
+    title, status: true, x: 0, y: 0, width: 4000, height: 4000, icon: ICONS.hmc, workplace: true,
+    // Closing the workplace logs off (back to the logon window), with the
+    // same checks as Logoff.
+    onClose: () => { logoff(); return false; },
     content: (c) => {
       c.classList.add("workplace");
       areas.views = h("div", { class: "area-body", onclick: () => { S.focusArea = "views"; } });
@@ -698,7 +701,7 @@ function renderWork() {
     if (!items.length) items = [h("div", { class: "hint" }, "No objects have an unacceptable status.")];
   } else if (S.view === "active") {
     title = "Active Tasks Work Area";
-    items = [...WM.windows].filter((w) => w !== S.workplace).map((w) =>
+    items = [...WM.windows].filter((w) => w !== S.workplace && !w.isWindowList).map((w) =>
       iconEl({ label: w.title, pic: w.opts.icon || ICONS.active, hint: "Double-click to bring this window back", ondblclick: () => WM.restore(w) }));
     if (!items.length) items = [h("div", { class: "hint" }, "No tasks are running.")];
   } else if (S.view === "console") {
@@ -1975,14 +1978,14 @@ async function logoff() {
     else window.close();
     return;
   }
-  const open = [...WM.windows].filter((w) => w !== S.workplace);
+  const open = [...WM.windows].filter((w) => w !== S.workplace && !w.isWindowList);
   if (open.length) return messageBox("Logoff",
     "You cannot log off while tasks are active or windows are open. Complete or cancel these tasks and close these windows first:\n\n" +
     open.map((w) => w.title).join("\n"), [["OK"]], { width: 520, height: 300 });
   const r = await messageBox("Logoff", "Log off this console?", [["Yes", true], ["No", false]]);
   if (!r) return;
   await api("POST", "/api/logoff", {});
-  location.reload();
+  location.reload();     // back to the logon window
 }
 
 // ------------------------------------------------------------------ help
@@ -1997,7 +2000,7 @@ const HELP = {
   "view:exceptions": ["Exceptions",
     "Objects whose status is not acceptable. Opening this view turns the Views area green again, so that a new exception can be seen; the Exceptions icon stays red until every exception has returned to an acceptable status."],
   "view:active": ["Active Tasks", "The windows of tasks that are running or whose results have not been reviewed. Double-click one to bring it back, for example after minimizing it."],
-  "view:console": ["Console Actions", "Actions that set up and look after this console: console events, user settings, user profiles, the console settings (object locking), and logoff."],
+  "view:console": ["Console Actions", "Actions that set up and look after this console: console events, user settings, change password, user profiles, the console settings (object locking), and logoff. Closing the workplace window also logs off."],
   "view:tasklist": ["Task List", "Double-click a task list to show its tasks in the tasks area. Each list starts with Hardware Messages and Operating System Messages."],
   "view:books": ["Books", "Online books: this console's guide and, when they are installed on the server, the Hercules manuals."],
   "view:help": ["Help", "Double-click Help for online help. Drag the Help icon onto any icon, or any icon onto Help, for help about that icon."],

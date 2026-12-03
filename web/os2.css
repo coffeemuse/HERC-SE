@@ -301,3 +301,13 @@ table.details tr.sev-W td:first-child { color: #9a6a00; font-weight: bold; }
 .soo-frame { flex: 1; width: 100%; border: 0; background: #fff; }
 .rolebox { margin-top: 6px; display: grid; grid-template-columns: 1fr 1fr; gap: 2px 12px; }
 .rolebox > b { grid-column: 1 / -1; }
+/* Window List */
+.winlist { outline: none; }
+.winlist-row { display: flex; align-items: center; gap: 6px; padding: 1px 4px; cursor: default; white-space: nowrap; }
+.winlist-row.selected { background: var(--select); color: var(--select-text, #fff); }
+.winlist:not(:focus) .winlist-row.selected { outline: 1px dotted currentColor; }
+.winlist-pic { width: 18px; height: 18px; flex: none; display: flex; }
+.winlist-pic svg { width: 18px; height: 18px; }
+.winlist-title { flex: 1; overflow: hidden; text-overflow: ellipsis; }
+.winlist-row.hidden .winlist-title { font-style: italic; }
+.winlist-state { font-size: 11px; opacity: .75; }

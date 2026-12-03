@@ -24,11 +24,17 @@ const WM = (() => {
   let cascade = 0;
   const windows = new Set();
 
+  // Tell the Active Tasks view and the Window List that windows changed.
+  function changed() {
+    if (WM.onchange) WM.onchange();
+    if (listWin) refreshList();
+  }
+
   function focus(win) {
     for (const w of windows) w.el.classList.remove("active");
     win.el.classList.add("active");
     win.el.style.zIndex = ++z;
-    if (win.icon) { win.icon.remove(); win.icon = null; win.el.style.display = ""; }
+    if (win.icon) { win.icon.remove(); win.icon = null; win.el.style.display = ""; changed(); }
   }
 
   function create(opts) {
@@ -61,7 +67,7 @@ const WM = (() => {
       () => ({ l: el.offsetLeft, t: el.offsetTop }));
     drag(grip, (dx, dy, start) => { el.style.width = Math.max(260, start.w + dx) + "px"; el.style.height = Math.max(120, start.h + dy) + "px"; },
       () => ({ w: el.offsetWidth, h: el.offsetHeight }));
-    win.setTitle = (t) => { titleEl.textContent = t; win.title = t; };
+    win.setTitle = (t) => { titleEl.textContent = t; win.title = t; changed(); };
     win.close = () => close(win);
     win.setStatus = (...parts) => { if (win.statusEl) win.statusEl.replaceChildren(...parts.map((p) => h("span", {}, p))); };
     if (opts.content) opts.content(client, win);
@@ -70,7 +76,7 @@ const WM = (() => {
     focus(win);
     const first = el.querySelector("input:not([type=hidden]), select, textarea");
     if (first && !opts.noAutofocus) setTimeout(() => first.focus(), 0);
-    if (WM.onchange) WM.onchange();
+    changed();
     return win;
   }
 
@@ -92,7 +98,7 @@ const WM = (() => {
     win.el.remove();
     if (win.icon) win.icon.remove();
     windows.delete(win);
-    if (WM.onchange) WM.onchange();
+    changed();
   }
 
   function minimize(win) {
@@ -101,6 +107,8 @@ const WM = (() => {
     win.icon = h("div", { class: "icon deskicon", style: { position: "static", color: "#fff" }, ondblclick: () => focus(win) },
       h("div", { class: "pic", html: win.opts.icon || ICONS.active }), h("div", { class: "label" }, win.title));
     document.getElementById("minimized").append(win.icon);
+    win.el.classList.remove("active");
+    changed();
   }
 
   function sysMenu(win, anchor) {
@@ -109,9 +117,122 @@ const WM = (() => {
       ["Minimize", () => minimize(win)],
       ["Maximize", () => win.el.classList.add("maximized")],
       null,
-      ["Close", () => close(win)],
+      ["Close", () => close(win), { disabled: !!win.opts.noClose }],
+      null,
+      ["Window List", windowList],
     ]);
   }
+
+  // ------------------------------------------------------------ window list
+  // As on the OS/2 desktop: every open window, minimized or behind others.
+  // Ctrl+Esc or "Window List" on a window's system menu opens it; double-click
+  // or Enter shows a window; the pop-up menu shows, hides, closes, tiles and
+  // cascades windows.
+  let listWin = null, listBody = null, listSel = null;
+  const listed = () => [...windows].filter((w) => w !== listWin);
+
+  function windowList() {
+    if (listWin) { focus(listWin); listBody.focus(); return; }
+    listBody = h("div", { class: "listbox sunken winlist", tabindex: 0 });
+    listBody.addEventListener("keydown", listKey);
+    listWin = create({
+      title: "Window List", width: 380, height: 300, icon: ICONS.active, status: true, noAutofocus: true,
+      onClose: () => { listWin = null; listBody = null; listSel = null; },
+      content: (c) => c.append(listBody),
+    });
+    listWin.isWindowList = true;
+    listWin.setStatus("Double-click a window to show it; right-click for more");
+    refreshList();
+    setTimeout(() => listBody?.focus(), 0);
+  }
+
+  function refreshList() {
+    const all = listed();
+    if (!all.includes(listSel)) listSel = null;
+    listBody.replaceChildren(...all.map((w) => {
+      const row = h("div", { class: "winlist-row" + (w === listSel ? " selected" : "") + (w.icon ? " hidden" : "") },
+        h("span", { class: "winlist-pic", html: w.opts.icon || ICONS.active }),
+        h("span", { class: "winlist-title" }, String(w.title || "").trim() || "(untitled)"),
+        w.icon ? h("span", { class: "winlist-state" }, "Hidden") : null);
+      row.addEventListener("mousedown", () => selectRow(w));
+      row.addEventListener("dblclick", () => show(w));
+      row.addEventListener("contextmenu", (e) => {
+        e.preventDefault(); selectRow(w);
+        popup({ getBoundingClientRect: () => ({ left: e.clientX, bottom: e.clientY }) }, listMenu(w));
+      });
+      row.win = w;
+      return row;
+    }));
+  }
+  // Selecting only moves the highlight, so a double-click lands on the same row.
+  function selectRow(w) {
+    listSel = w;
+    for (const row of listBody.children) row.classList.toggle("selected", row.win === w);
+  }
+
+  function listMenu(w) {
+    return [
+      ["Show", () => show(w)],
+      ["Hide", () => minimize(w), { disabled: !!w.opts.noMin || !!w.icon }],
+      ["Close", () => close(w), { disabled: !!w.opts.noClose }],
+      null,
+      ["Tile", tile],
+      ["Cascade", cascadeAll],
+    ];
+  }
+
+  function show(w) {
+    restore(w);
+    w.el.scrollIntoView?.({ block: "nearest" });
+  }
+
+  function listKey(e) {
+    const all = listed();
+    if (!all.length) return;
+    let i = all.indexOf(listSel);
+    if (e.key === "ArrowDown") i = Math.min(all.length - 1, i + 1);
+    else if (e.key === "ArrowUp") i = Math.max(0, i - 1);
+    else if (e.key === "Home") i = 0;
+    else if (e.key === "End") i = all.length - 1;
+    else if (e.key === "Enter" && listSel) { e.preventDefault(); show(listSel); return; }
+    else if (e.key === "Delete" && listSel && !listSel.opts.noClose) { close(listSel); return; }
+    else return;
+    e.preventDefault();
+    selectRow(all[Math.max(0, i)]);
+  }
+
+  // Tile and Cascade arrange the task windows (not the workplace, which
+  // fills the desktop, nor the Window List itself).
+  const arrangeable = () => listed().filter((w) => !w.opts.workplace && !w.icon);
+  function tile() {
+    const ws = arrangeable(), d = desktop().getBoundingClientRect();
+    if (!ws.length) return;
+    const cols = Math.ceil(Math.sqrt(ws.length)), rows = Math.ceil(ws.length / cols);
+    const w = Math.floor(d.width / cols), hgt = Math.floor(d.height / rows);
+    ws.forEach((win, i) => {
+      win.el.classList.remove("maximized");
+      Object.assign(win.el.style, { left: (i % cols) * w + "px", top: Math.floor(i / cols) * hgt + "px",
+        width: w - 2 + "px", height: hgt - 2 + "px" });
+      focus(win);
+    });
+  }
+  function cascadeAll() {
+    const ws = arrangeable(), d = desktop().getBoundingClientRect();
+    ws.forEach((win, i) => {
+      win.el.classList.remove("maximized");
+      const w = Math.min(win.el.offsetWidth, d.width - 40), hgt = Math.min(win.el.offsetHeight, d.height - 40);
+      Object.assign(win.el.style, { left: Math.min(i * 26, d.width - w) + "px", top: Math.min(i * 26, d.height - hgt) + "px" });
+      focus(win);
+    });
+  }
+
+  // Ctrl+Esc, as on OS/2.
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && e.ctrlKey && !e.altKey && !e.metaKey) {
+      e.preventDefault(); e.stopPropagation();
+      if (windows.size) windowList();
+    }
+  }, true);
 
   // Pop-up menu.  An item is [label, action] or [label, [sub-items]] for a
   // cascaded menu (shown with an arrow), with an optional third element
@@ -173,12 +294,11 @@ const WM = (() => {
   }
 
   function restore(win) {
-    if (win.icon) { win.icon.remove(); win.icon = null; win.el.style.display = ""; }
     focus(win);
   }
   const isMinimized = (win) => !!win.icon;
 
-  return { create, close, focus, popup, restore, minimize, isMinimized, windows, onchange: null };
+  return { create, close, focus, popup, restore, minimize, isMinimized, windowList, windows, onchange: null };
 })();
 
 // ---------------------------------------------------------------- dialogs
