@@ -73,6 +73,7 @@ TASK_ROLES = {
     "mount_media": _OPS,                    # mount and unload media on an image's devices
     "users_tasks": _ALL,                    # Users and Tasks (console action)
     "welcome_text": {_AC},                  # Create Welcome Text (console action)
+    "messenger": _ALL,                      # Console Messenger (console action)
     "add_object": {_AC, _SV}, "change_object": {_AC, _SV}, "remove_object": {_AC},
     # Console tasks
     "console_events": _ALL, "user_settings": _ALL, "change_password": _ALL,
@@ -172,10 +173,14 @@ class Hub:
     def __init__(self):
         self.clients: set[web.WebSocketResponse] = set()
 
-    async def publish(self, event: dict):
+    async def publish(self, event: dict, users: set | None = None):
+        """Send an event to every connected browser, or only to those of the
+        given users (Console Messenger chats)."""
         dead = []
         data = json.dumps(event)
-        for ws in self.clients:
+        for ws in list(self.clients):
+            if users is not None and getattr(ws, "hmcse_user", None) not in users:
+                continue
             try:
                 await ws.send_str(data)
             except Exception:
@@ -444,6 +449,28 @@ class Console:
             self.log_event(user, "Changed the welcome text" if (text.strip() or label) else "Removed the welcome text")
             return web.json_response({"ok": True})
 
+        async def messenger(request):
+            """Console Messenger: a message broadcast to every user logged on
+            to this console (to "*"), or a chat message to one user.  Messages
+            are delivered to the browsers that are connected and not kept."""
+            user, _ = self.require(request, "messenger")
+            body = await request.json()
+            to, text = str(body.get("to") or "").upper(), str(body.get("text") or "").strip()
+            if not text or len(text) > 2000:
+                return web.json_response({"error": "A message is 1 to 2000 characters"}, status=400)
+            if any(ord(ch) < 32 and ch not in "\n\t" for ch in text):
+                return web.json_response({"error": "The message holds control characters"}, status=400)
+            online = {s["user"] for s in self.sessions.values() if s["expires"] > time.time()}
+            event = {"type": "messenger", "from": user, "to": to, "text": text, "time": time.time()}
+            if to == "*":
+                await self.hub.publish(event, users=online | {user})
+                self.log_event(user, "Broadcast a console message")
+            else:
+                if to not in online:
+                    return web.json_response({"error": f"{to} is not logged on to this console"}, status=409)
+                await self.hub.publish(event, users={to, user})
+            return web.json_response({"ok": True})
+
         async def get_acceptable(request):
             self.require(request)
             return web.json_response(self.config.data.get("acceptable_status", {}))
@@ -516,9 +543,10 @@ class Console:
             return web.json_response(list(self.events))
 
         async def events_ws(request):
-            self.require(request)
+            user, _ = self.require(request)
             ws = web.WebSocketResponse(heartbeat=30)
             await ws.prepare(request)
+            ws.hmcse_user = user
             self.hub.clients.add(ws)
             try:
                 async for _ in ws:
@@ -540,6 +568,7 @@ class Console:
         app.router.add_get("/api/console-events", console_events)
         app.router.add_get("/api/users-tasks", users_tasks)
         app.router.add_put("/api/welcome-text", put_welcome)
+        app.router.add_post("/api/messenger", messenger)
         app.router.add_post("/api/users-tasks/mine", session_tasks)
         app.router.add_delete("/api/users-tasks/{id}", end_session)
         app.router.add_get("/api/acceptable-status", get_acceptable)

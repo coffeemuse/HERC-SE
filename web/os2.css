@@ -329,3 +329,9 @@ table.details td select, table.details td input[type=text] { font: inherit; }
 .classification { background: #fff; color: #000; border: 2px solid #000; font-weight: bold; text-align: center;
   padding: 2px 6px; margin-bottom: 6px; letter-spacing: 1px; }
 .welcome-text { background: #fff; padding: 6px; height: 180px; overflow: auto; white-space: pre-wrap; margin-bottom: 8px; user-select: text; }
+
+/* Console Messenger */
+.chat-log { background: #fff; flex: 1; overflow: auto; padding: 4px 6px; user-select: text; }
+.chat-log > div { margin: 4px 0; white-space: pre-wrap; }
+.chat-who { font-size: 0.85em; color: #555; }
+.chat-me .chat-who { color: #000080; }

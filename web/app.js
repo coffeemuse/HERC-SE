@@ -52,6 +52,7 @@ function connectEvents() {
 function evCpcId(ev) { return ev.se ? `${ev.se}:${ev.cpc}` : ev.cpc; }
 
 function handleEvent(ev) {
+  if (ev.type === "messenger") { messengerEvent(ev); return; }
   if (ev.type === "inventory") { refreshCpcs(); }
   else if (ev.type === "groups") { loadGroups(); }
   else if (ev.type === "conmsg") { S.conMsgs.push(ev.msg); if (S.conMsgs.length > 500) S.conMsgs.shift(); S.conUnread++; scheduleRender(); }
@@ -4559,6 +4560,79 @@ async function usersAndTasks() {
   }
 }
 
+// Console Messenger: broadcast a message to everyone logged on to this
+// console, or chat with one user.  Messages are delivered to the browsers that
+// are connected; nothing is kept.
+const chats = new Map();            // peer -> chat window
+async function consoleMessenger() {
+  const T = "Console Messenger";
+  let users = [];
+  try { users = [...new Set((await api("GET", "/api/users-tasks")).sessions.filter((s) => s.user !== S.session.user).map((s) => s.user))].sort(); }
+  catch (e) { return showError(e.message, T); }
+  let chosen = users[0] || null;
+  const body = h("tbody");
+  const fill = () => body.replaceChildren(...(users.length ? users.map((u) => h("tr", { class: u === chosen ? "sel" : "", onclick: () => { chosen = u; fill(); },
+    ondblclick: () => chatWindow(u) }, h("td", {}, u)))
+    : [h("tr", {}, h("td", {}, "No other user is logged on to this console."))]));
+  fill();
+  const win = WM.create({
+    title: T, width: 420, height: 360, icon: ICONS.messenger,
+    content: (c) => c.append(h("p", {}, "Users logged on to this console. Chat with one of them, or broadcast a message to all."),
+      h("div", { class: "listbox sunken", style: { flex: 1 } }, h("table", { class: "details" }, body)),
+      h("div", { class: "buttons right" },
+        h("button", { class: "default", onclick: () => chosen && chatWindow(chosen) }, "Chat..."),
+        h("button", { onclick: broadcast }, "Broadcast..."),
+        h("button", { onclick: () => win.close() }, "Close"))),
+  });
+  function broadcast() {
+    const text = h("textarea", { rows: 5, maxlength: 2000, style: { width: "100%" } });
+    const err = h("div", { class: "error" });
+    const w = WM.create({
+      title: "Broadcast Message", width: 460, height: 280, icon: ICONS.messenger, noMax: true,
+      content: (c) => c.append(h("p", {}, "Send this message to every user logged on to this console:"), text, err, h("div", { style: { flex: 1 } }),
+        h("div", { class: "buttons right" }, h("button", { class: "default", onclick: async () => {
+          try { await api("POST", "/api/messenger", { to: "*", text: text.value }); w.close(); } catch (e) { err.textContent = e.message; }
+        } }, "Send"), h("button", { onclick: () => w.close() }, "Cancel"))),
+    });
+  }
+}
+function chatWindow(peer) {
+  const open = chats.get(peer);
+  if (open) { WM.focus(open.win); return open; }
+  const log = h("div", { class: "chat-log sunken" });
+  const input = h("input", { type: "text", maxlength: 2000, style: { flex: 1 } });
+  const err = h("div", { class: "error" });
+  const add = (from, text, time) => {
+    log.append(h("div", { class: from === S.session.user ? "chat-me" : "chat-them" },
+      h("span", { class: "chat-who" }, `${from} ${new Date(time * 1000).toLocaleTimeString()}`), h("div", {}, text)));
+    log.scrollTop = log.scrollHeight;
+  };
+  const send = async () => {
+    const text = input.value.trim(); if (!text) return;
+    err.textContent = "";
+    try { await api("POST", "/api/messenger", { to: peer, text }); input.value = ""; } catch (e) { err.textContent = e.message; }
+  };
+  input.addEventListener("keydown", (e) => e.key === "Enter" && send());
+  const win = WM.create({
+    title: `Console Messenger - ${peer}`, width: 460, height: 360, icon: ICONS.messenger,
+    onClose: () => chats.delete(peer),
+    content: (c) => c.append(log, err, h("div", { style: { display: "flex", gap: "6px", marginTop: "6px" } }, input,
+      h("button", { class: "default", onclick: send }, "Send"))),
+  });
+  const chat = { win, add };
+  chats.set(peer, chat);
+  input.focus();
+  return chat;
+}
+function messengerEvent(ev) {
+  if (ev.to === "*") {
+    if (ev.from !== S.session.user) messageBox(`Broadcast Message from ${ev.from}`, `${new Date(ev.time * 1000).toLocaleString()}\n\n${ev.text}`, [["OK", null]], { width: 460, height: 240 });
+    return;
+  }
+  const peer = ev.from === S.session.user ? ev.to : ev.from;
+  chatWindow(peer).add(ev.from, ev.text, ev.time);
+}
+
 // ------------------------------------------------------------ console actions
 
 function consoleActions() {
@@ -4569,6 +4643,7 @@ function consoleActions() {
   ];
   if (can("users_tasks")) a.push(["Users and Tasks", ICONS.usersTasks, usersAndTasks]);
   if (can("welcome_text")) a.push(["Create Welcome Text", ICONS.welcome, createWelcomeText]);
+  if (can("messenger")) a.push(["Console Messenger", ICONS.messenger, consoleMessenger]);
   if (!S.session.soo) a.push(["Change Password", ICONS.key, changePassword]);
   if (can("user_profiles")) a.push(["User Profiles", ICONS.users, users]);
   if (settingsActions().length) a.push([settingsFolderName(), ICONS.settings, () => { S.consoleFolder = "settings"; render(); }]);

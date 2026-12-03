@@ -287,9 +287,16 @@ Every task list also has Hardware Messages and Operating System Messages.
   and a classification label (for example *INTERNAL USE ONLY*) shown on the
   logon window, the label at its top and bottom.
 
+* **Console Messenger** (Console Actions, all users): chat with another user
+  logged on to the same console (a chat window opens on both sides), or
+  broadcast a message to everyone logged on to it. Chat messages go only to
+  the two users' browsers; nothing is kept, and messages stay on the console
+  they were sent on (an HMC does not pass on its SEs' messages).
+
   | | |
   |---|---|
   | ![Users and Tasks](screenshots/54-users-tasks.png) | ![Welcome text on the logon window](screenshots/55-welcome-text.png) |
+  | ![Console Messenger](screenshots/56-console-messenger.png) | |
 * You cannot log off while task windows are open. Closing the workplace window
   logs off too, back to the logon window.
 * **Window List** (Ctrl+Esc, or Window List on any window's system menu), as on

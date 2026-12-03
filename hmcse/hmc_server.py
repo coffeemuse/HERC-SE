@@ -82,6 +82,8 @@ class SELink:
                         if msg.type != aiohttp.WSMsgType.TEXT:
                             continue
                         event = json.loads(msg.data)
+                        if event.get("type") == "messenger":
+                            continue        # Console Messenger stays on its console
                         event["se"] = self.d["id"]
                         if event.get("type") in ("status", "inventory"):
                             self._apply(event)
