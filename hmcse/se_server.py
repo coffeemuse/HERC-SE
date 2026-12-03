@@ -41,7 +41,7 @@ DEFAULT_PROFILE = {
     "ostailor": "LINUX",
     "devices": [],
     "statements": [],
-    "load": {"address": "", "loadparm": "", "parm": "", "clear": True},
+    "load": {"address": "", "loadparm": "", "parm": "", "clear": True, "store_status": False, "timeout": 60},
     "auto_load": False,
     "console3270": "",
     "console_ascii": "",
@@ -54,6 +54,27 @@ def clean(value, field, maxlen=200):
     if CONTROL_CHARS.search(value) or len(value) > maxlen:
         raise ValueError(f"{field} contains characters that are not allowed or is too long")
     return value.strip()
+
+
+def load_values(ld: dict) -> dict:
+    """The load settings of a Load window or a load profile.  Store status
+    applies to a Normal load only; the time-out is 60 to 600 seconds, as in
+    the Support Element's load profile."""
+    try:
+        timeout = int(ld.get("timeout") or 60)
+    except (TypeError, ValueError):
+        raise ValueError("The time-out value is a number of seconds")
+    if not 60 <= timeout <= 600:
+        raise ValueError("The time-out value is 60 to 600 seconds")
+    clear = bool(ld.get("clear", True))
+    return {
+        "address": clean(ld.get("address", ""), "Load address"),
+        "loadparm": clean(ld.get("loadparm", ""), "Load parameter", 8),
+        "parm": clean(ld.get("parm", ""), "Operating system parameter", 64),
+        "clear": clear,
+        "store_status": bool(ld.get("store_status")) and not clear,
+        "timeout": timeout,
+    }
 
 
 class SupportElement:
@@ -248,7 +269,7 @@ class SupportElement:
             ld = profile.get("load", {})
             if profile.get("auto_load") and ld.get("address"):
                 await asyncio.sleep(1.5)
-                await img.command(self._load_cmd(ld))
+                result["load"] = await self._start_load(img, ld, user)
         elif action == "deactivate":
             await self.osa.osc.stop(img)
             await img.deactivate()
@@ -307,18 +328,16 @@ class SupportElement:
                 return r
             result.update(r)
         elif action == "load":
-            ld = {
-                "address": clean(body.get("address", ""), "Load address"),
-                "loadparm": clean(body.get("loadparm", ""), "Load parameter", 8),
-                "parm": clean(body.get("parm", ""), "Operating system parameter", 64),
-                "clear": bool(body.get("clear", True)),
-            }
+            ld = load_values(body)
             if not ld["address"]:
                 return web.json_response({"error": "A load address is needed"}, status=400)
             if body.get("save"):
                 profile["load"] = ld
                 self.config.save()
-            await img.command(self._load_cmd(ld))
+            # The load runs on: its outcome comes as a "load" event, since a
+            # load can take up to the time-out (600 s), longer than a request
+            # forwarded by the HMC may wait.
+            result["load"] = await self._start_load(img, ld, user)
         elif action in ("start_all", "stop_all", "reset_normal", "reset_clear",
                         "psw_restart", "interrupt", "store_status", "start_cp", "stop_cp"):
             cmd = {"start_all": "startall", "stop_all": "stopall", "reset_normal": "sysreset",
@@ -368,6 +387,52 @@ class SupportElement:
         cp = f" CP {body.get('cpu')}" if body.get("cpu") else ""
         self.console.log_event(user, f"{action.replace('_', ' ').title()} {self.cpc['name']}.{img.name}{cp}")
         return web.json_response(result)
+
+    async def _start_load(self, img, ld: dict, user) -> int:
+        """Start a load and watch it: store status first for a Normal load
+        if the profile says so, then ipl.  The load is complete once a CP
+        has run past the IPL PSW; it fails on an ipl error, a disabled wait,
+        a check-stop, or when the time-out passes first."""
+        self._load_seq = getattr(self, "_load_seq", 0) + 1
+        lid = self._load_seq
+        if ld.get("store_status") and not ld.get("clear"):
+            await img.command("store")
+        sent = time.monotonic()
+        await img.command(self._load_cmd(ld))
+        timeout = ld.get("timeout") or 60
+        where = f"{self.cpc['name']}.{img.name}"
+
+        async def watch():
+            ok, text = False, f"The load did not complete within the time-out value ({timeout} seconds)"
+            deadline = sent + timeout
+            while time.monotonic() < deadline:
+                await asyncio.sleep(0.25)
+                if not img.running:
+                    text = "The image was deactivated during the load"
+                    break
+                if not img.ipl_at or img.ipl_at < sent:
+                    continue        # Hercules has not taken the command yet
+                if img.ipl_error:
+                    text = f"The load failed: {img.ipl_error}"
+                    break
+                if img.disabled_wait:
+                    text = f"The image entered a disabled wait state (PSW {img.disabled_wait}) during the load"
+                    break
+                if img.checkstop:
+                    text = "The image check-stopped during the load"
+                    break
+                if img.ipl_ran:
+                    ok, text = True, f"Load of {where} from {ld['address']} completed"
+                    break
+            if img.running:
+                await img._hw("SE0030I" if ok else "SE0031E", text)
+            await self._emit({"type": "load", "image": img.name, "id": lid, "ok": ok, "text": text})
+
+        task = asyncio.create_task(watch())
+        self._load_tasks = getattr(self, "_load_tasks", set())
+        self._load_tasks.add(task)
+        task.add_done_callback(self._load_tasks.discard)
+        return lid
 
     @staticmethod
     def _load_cmd(ld: dict) -> str:
@@ -509,11 +574,7 @@ class SupportElement:
                     return web.json_response({"error": f"Statement not allowed in a profile: {bad[0]}"}, status=400)
                 prof[key] = lines
         if "load" in body:
-            ld = body["load"]
-            prof["load"] = {"address": clean(ld.get("address", ""), "Load address"),
-                            "loadparm": clean(ld.get("loadparm", ""), "Load parameter", 8),
-                            "parm": clean(ld.get("parm", ""), "Parameter", 64),
-                            "clear": bool(ld.get("clear", True))}
+            prof["load"] = load_values(body["load"])
         prof["auto_load"] = bool(body.get("auto_load", prof["auto_load"]))
         if "osc3215" in body:
             chans = body["osc3215"] if isinstance(body["osc3215"], list) else str(body["osc3215"]).replace(",", " ").split()

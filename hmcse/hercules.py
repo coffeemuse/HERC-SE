@@ -70,6 +70,10 @@ class HerculesImage:
         self.checkstop = False
         self.loading = False
         self.disabled_wait = None
+        self.instcount = 0
+        self.ipl_at = None           # monotonic time Hercules echoed an ipl command
+        self.ipl_error = None        # why the last ipl failed ("ipl failed: ...")
+        self.ipl_ran = False         # a CP ran past the IPL PSW since the last ipl
         self.mips = 0.0
         self.sios = 0
         self.hw_messages = deque(maxlen=500)     # the message log keeps 500
@@ -251,6 +255,15 @@ class HerculesImage:
             return
         if line.startswith("HHC01603I") and line[10:].strip() == "qproc":
             return
+        if line.startswith("HHC01603I ipl") and line[10:13].lower() == "ipl":
+            # A load starts: forget the last one's outcome.
+            self.ipl_at = time.monotonic()
+            self.ipl_error = None
+            self.ipl_ran = False
+            self.checkstop = False
+            self.disabled_wait = None
+        if "ipl failed" in line:
+            self.ipl_error = line.split("ipl failed:", 1)[-1].strip()
         if self._capture is not None:
             self._capture.append(line)
             self._capture_last = time.monotonic()
@@ -260,7 +273,8 @@ class HerculesImage:
             self.disabled_wait = m.group(2)
         if "HHC00811I" in line or "HHC01603I ipl" in line.lower():
             self.disabled_wait = None
-        if "HHC00817I" in line or "check-stop" in line.lower() or "checkstop" in line.lower():
+        # (HHC00817I is "store status completed", not a check-stop.)
+        if "check-stop" in line.lower() or "checkstop" in line.lower():
             self.checkstop = True
         mm = _MSGID.match(line)
         msgid, text = (mm.group(1), mm.group(2)) if mm else ("", line)
@@ -285,6 +299,14 @@ class HerculesImage:
                         self.checkstop = True
                     if not self.wait:
                         self.disabled_wait = None
+                    m = re.search(r"instcount=(\d+)", line)
+                    self.instcount = int(m.group(1)) if m else 0
+                    # The load is done once a CP has run past the IPL PSW: a
+                    # status line read after the ipl echo shows instructions
+                    # executed and no wait.
+                    if (self.ipl_at and not self.ipl_ran and time.monotonic() - self.ipl_at > 0.1
+                            and self.instcount > 0 and not self.wait):
+                        self.ipl_ran = True
             elif line.startswith("MIPS="):
                 try:
                     self.mips = float(line[5:])

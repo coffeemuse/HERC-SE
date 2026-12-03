@@ -1233,16 +1233,24 @@ function openLoad(sel) {
     const addr = h("input", { id: "ld-addr", type: "text", value: ld.address || "", style: { width: "100%" } });
     const lp = h("input", { id: "ld-lp", type: "text", value: ld.loadparm || "", maxlength: 8, style: { width: "9em" } });
     const parm = h("input", { id: "ld-parm", type: "text", value: ld.parm || "", style: { width: "100%" } });
+    const store = h("input", { type: "checkbox", checked: !!ld.store_status });
+    const tmo = h("input", { id: "ld-tmo", type: "number", min: 60, max: 600, value: ld.timeout || 60, style: { width: "6em" } });
     const save = h("input", { type: "checkbox" });
+    // Store status applies to a Normal load only.
+    const sync = () => { store.disabled = clear.checked; if (clear.checked) store.checked = false; };
+    clear.onchange = normal.onchange = sync;
+    sync();
     const win = WM.create({
-      title: `Load - ${objName(o)}`, width: 560, height: 380, icon: ICONS.load,
+      title: `Load - ${objName(o)}`, width: 560, height: 430, icon: ICONS.load,
       content: (c) => c.append(
-        h("fieldset", {}, h("legend", {}, "Load type"), h("label", {}, clear, "Clear"), "   ", h("label", {}, normal, "Normal")),
+        h("fieldset", {}, h("legend", {}, "Load type"), h("label", {}, clear, "Clear"), "   ", h("label", {}, normal, "Normal")),
         h("div", { class: "form" },
           ...field("Load address", addr),
           h("div", {}), h("div", { class: "hint" }, "A device number (e.g. 0A80) or the path of a .ins file on the SE"),
           ...field("Load parameter", lp),
           ...field("OS parameter", parm),
+          ...field("Time-out value", tmo, "60 to 600 seconds"),
+          h("div", {}), h("label", {}, store, "Store status (Normal load only)"),
           h("div", {}), h("label", {}, save, "Save these values in the activation profile")),
         h("div", { style: { flex: 1 } }),
         h("div", { class: "buttons right" },
@@ -1250,13 +1258,39 @@ function openLoad(sel) {
           h("button", { onclick: () => win.close() }, "Cancel"))),
     });
     async function go() {
-      const body = { address: addr.value, loadparm: lp.value, parm: parm.value, clear: clear.checked, save: save.checked };
+      const t = +tmo.value;
+      if (!(t >= 60 && t <= 600)) return showError("The time-out value is 60 to 600 seconds.", "Load");
+      const body = { address: addr.value, loadparm: lp.value, parm: parm.value, clear: clear.checked,
+        store_status: store.checked, timeout: t, save: save.checked };
       if (!(await confirmTask("Load", [o]))) return;
       win.close();
       relock("load", [o]);
-      progress("Load", [o], () => api("POST", imgPath(o.cpc.id, o.image.name, "actions/load"), body));
+      progress("Load", [o], () => runLoad(o, body, t));
     }
   }).catch((e) => showError(e.message, "Load"));
+}
+
+// A load runs on in the SE after the request returns: its outcome comes as
+// a "load" event.  Events are collected from before the request is sent, so
+// an outcome that arrives first is not missed.
+function runLoad(o, body, timeout) {
+  const key = imgKey(o);
+  const seen = [];
+  let wake = null;
+  const listener = (ev) => { if (ev.type === "load" && evCpcId(ev) + "/" + ev.image === key) { seen.push(ev); if (wake) wake(); } };
+  S.listeners.add(listener);
+  return api("POST", imgPath(o.cpc.id, o.image.name, "actions/load"), body).then((r) => new Promise((resolve, reject) => {
+    const limit = setTimeout(() => finish(null), (timeout + 30) * 1000);
+    function finish(ev) {
+      clearTimeout(limit);
+      S.listeners.delete(listener);
+      if (!ev) reject(new Error("The Support Element did not report the outcome of the load"));
+      else if (ev.ok) resolve(ev);
+      else reject(new Error(ev.text));
+    }
+    wake = () => { const ev = seen.find((e) => e.id === r.load); if (ev) finish(ev); };
+    wake();
+  }), (e) => { S.listeners.delete(listener); throw e; });
 }
 
 // ------------------------------------------------------------------ details
@@ -2711,7 +2745,7 @@ async function profileWindow(cpc, name, isNew) {
   let prof = {
     description: "", archmode: "z/Arch", mainsize: 1024, numcpu: 1, cpumodel: cpc.type || "3906", lparnum: "01", ostailor: "LINUX",
     devices: ["# devnum devtype arguments", "# 0120 3390 /path/to/disk.cckd", "# 0009 3215-C / noprompt"],
-    statements: [], load: { address: "", loadparm: "", parm: "", clear: true }, auto_load: false,
+    statements: [], load: { address: "", loadparm: "", parm: "", clear: true, store_status: false, timeout: 60 }, auto_load: false,
   };
   if (!isNew) {
     try { prof = await api("GET", imgPath(cpc.id, name, "profile")); }
@@ -2730,6 +2764,8 @@ async function profileWindow(cpc, name, isNew) {
     ldlp: T("p-ldlp", prof.load?.loadparm, { maxlength: 8, style: { width: "9em" } }),
     ldparm: T("p-ldparm", prof.load?.parm, { style: { width: "100%" } }),
     ldclear: h("input", { type: "checkbox", checked: prof.load?.clear !== false }),
+    ldstore: h("input", { type: "checkbox", checked: !!prof.load?.store_status }),
+    ldtmo: T("p-ldtmo", prof.load?.timeout || 60, { type: "number", min: 60, max: 600, style: { width: "6em" } }),
     autoload: h("input", { type: "checkbox", checked: !!prof.auto_load }),
     devices: h("textarea", { rows: 11, style: { width: "100%" } }, (prof.devices || []).join("\n")),
     conAscii: T("p-cascii", prof.console_ascii, { maxlength: 4, style: { width: "6em" } }),
@@ -2746,6 +2782,8 @@ async function profileWindow(cpc, name, isNew) {
     { title: "Load", el: h("div", { class: "form" }, ...field("Load address", f.ldaddr), h("div", {}), h("div", { class: "hint" }, "Device number or path of a .ins file on the SE"),
         ...field("Load parameter", f.ldlp), ...field("OS parameter", f.ldparm),
         h("div", {}), h("label", {}, f.ldclear, "Clear storage on load"),
+        h("div", {}), h("label", {}, f.ldstore, "Store status before a normal load"),
+        ...field("Time-out value", f.ldtmo, "60 to 600 seconds"),
         h("div", {}), h("label", {}, f.autoload, "Load during activation")) },
     { title: "I/O Configuration", tab: "I/O", el: h("div", {}, h("p", { class: "hint" }, "Hercules device statements, one per line: device number, device type, arguments."), f.devices,
         h("div", { class: "buttons" }, h("button", { onclick: () => addDevice(cpc, f.devices) }, "Add Device...")),
@@ -2765,7 +2803,8 @@ async function profileWindow(cpc, name, isNew) {
     const body = {
       description: f.desc.value, lparnum: f.lparnum.value, ostailor: f.ostailor.value, archmode: f.arch.value,
       numcpu: +f.numcpu.value, cpumodel: f.model.value, mainsize: +f.mainsize.value,
-      load: { address: f.ldaddr.value, loadparm: f.ldlp.value, parm: f.ldparm.value, clear: f.ldclear.checked },
+      load: { address: f.ldaddr.value, loadparm: f.ldlp.value, parm: f.ldparm.value, clear: f.ldclear.checked,
+        store_status: f.ldstore.checked && !f.ldclear.checked, timeout: +f.ldtmo.value },
       auto_load: f.autoload.checked,
       console_ascii: f.conAscii.value,
       osc3215: f.osc3215.value.replace(/,/g, " ").split(/\s+/).filter(Boolean),
