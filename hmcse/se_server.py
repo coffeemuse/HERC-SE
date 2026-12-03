@@ -53,7 +53,41 @@ DEFAULT_PROFILE = {
     "console3270": "",
     "console_ascii": "",
     "osc3215": [],
+    "time_offset": None,
 }
+
+
+def time_offset(v) -> dict | None:
+    """The Logical partition time offset of an image profile (SE Operations
+    Guide, image profile General page and Time Offset window): the partition's
+    clock is set ahead of or behind the CPC's time by hours and quarter hours.
+    Hercules has no offset in days (TZOFFSET is at most 23:59, YROFFSET whole
+    years), so whole years stand in for the guide's days (a Hercules
+    extension; a multiple of 4, as Hercules sets other year offsets wrongly).
+    None when not used."""
+    if not v:
+        return None
+    if not isinstance(v, dict):
+        raise ValueError("The time offset is a set of values")
+    try:
+        hours, minutes, years = int(v.get("hours") or 0), int(v.get("minutes") or 0), int(v.get("years") or 0)
+    except (TypeError, ValueError):
+        raise ValueError("The time offset's years, hours and minutes are numbers")
+    if not 0 <= hours <= 23:
+        raise ValueError("The time offset's hours are 0-23")
+    if minutes not in (0, 15, 30, 45):
+        raise ValueError("The time offset's minutes are 0, 15, 30 or 45")
+    if not 0 <= years <= 96:
+        raise ValueError("The time offset's years are 0-96")
+    if v.get("direction", "ahead") not in ("ahead", "behind"):
+        raise ValueError("The time offset sets the clock ahead or behind")
+    if years % 4:
+        # Hercules 4.x sets a wrong date for a YROFFSET that is not a whole
+        # number of leap-year cycles: months off ahead, a day off behind.
+        raise ValueError("The time offset's years must be a multiple of 4 (Hercules sets other year offsets wrongly)")
+    if not (hours or minutes or years):
+        raise ValueError("Enter a time offset, or clear Logical partition time offset")
+    return {"direction": v.get("direction", "ahead"), "years": years, "hours": hours, "minutes": minutes}
 
 
 def clean(value, field, maxlen=200):
@@ -803,6 +837,8 @@ class SupportElement:
                 if v and not re.match(r"^[0-9A-F]{1,4}$", v):
                     raise ValueError("A console device must be a hexadecimal device number")
                 prof[key] = v.zfill(4) if v else ""
+        if "time_offset" in body:
+            prof["time_offset"] = time_offset(body["time_offset"])
         return prof
 
     async def put_profile(self, request):

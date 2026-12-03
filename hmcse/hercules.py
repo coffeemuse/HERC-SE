@@ -28,6 +28,20 @@ _ENGINE_SET = re.compile(r"^HHC00827I Processor \w\w([0-9A-F]{2}): engine [0-9A-
 _DISABLED_WAIT = re.compile(r"HHC00809I Processor (\w+): disabled wait state (\S+ \S+)")
 
 
+def clock_offset(off) -> list:
+    """TZOFFSET and YROFFSET statements for an image profile's Logical
+    partition time offset: the guest's TOD clock is the CPC's time moved by it."""
+    if not off:
+        return []
+    sign = "-" if off.get("direction") == "behind" else "+"
+    out = []
+    if off.get("hours") or off.get("minutes"):
+        out.append(f"TZOFFSET  {sign}{int(off.get('hours', 0)):02d}{int(off.get('minutes', 0)):02d}")
+    if off.get("years"):
+        out.append(f"YROFFSET  {sign}{int(off['years'])}")
+    return out
+
+
 def build_config(profile: dict) -> str:
     """Turn an image activation profile into a Hercules configuration file."""
     lines = [
@@ -47,6 +61,7 @@ def build_config(profile: dict) -> str:
         # machine connects to it.
         f"CNSLPORT  127.0.0.1:{int(profile['cnslport'])}" if profile.get("cnslport") else "",
         "OSTAILOR  " + profile.get("ostailor", "LINUX"),
+        *clock_offset(profile.get("time_offset")),
     ]
     lines = [l for l in lines if l]
     for extra in profile.get("statements", []):

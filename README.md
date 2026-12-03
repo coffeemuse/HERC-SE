@@ -154,6 +154,17 @@ Every task list also has Hardware Messages and Operating System Messages.
   | ![Customize Automatic Activation](screenshots/46-auto-activation.png) | ![Set up a Scheduled Operation](screenshots/47-scheduled-operations.png) |
   | ![Export/Import Profiles](screenshots/48-profile-data.png) | ![Backup Critical Data](screenshots/49-backup-critical.png) |
   | ![Restore Critical Data](screenshots/50-restore-critical.png) | |
+* **Logical partition time offset** (image profile: *Clock type assignment* on
+  the General page, and the Time Offset page) sets the partition's clock ahead
+  of or behind the CPC's time by hours and quarter hours, written to the
+  image's `hercules.cnf` as `TZOFFSET`. Hercules cannot offset the clock by
+  days, so in place of the guide's days the page offers whole years
+  (`YROFFSET`, a Hercules extension) in multiples of 4: Hercules 4.x sets other
+  year offsets wrongly (months off ahead, a day off behind). 28 years behind
+  keeps the days of the week and leap days as they are now. The offset takes
+  effect at the next activation.
+
+  ![Time Offset page](screenshots/51-time-offset.png)
 * **Load** has the guide's *Store status* option (Normal load only: Hercules
   `store` before the `ipl`) and a *Time-out value* of 60-600 seconds, also on the
   Load page of the image profile. The load ends when the processor leaves the IPL
@@ -273,7 +284,7 @@ setup creates five default user IDs, each with the user role of the same name:
 |---|---|---|---|
 | OPERATOR | PASSWORD | Operator | Messages, Activate, Deactivate, Reset Normal/Clear, Load, Mount Media, integrated consoles, view activation profiles |
 | ADVANCED | PASSWORD | Advanced Operator | Operator tasks, plus Start/Stop All, PSW Restart, Interrupt, CP Start/Stop, Object Locking Settings |
-| SYSPROG | PASSWORD | System Programmer | Advanced Operator tasks, plus Customize/Delete Activation Profiles, Media Library, Store Status, Power-on Reset, Automatic Activation, Customize Scheduled Operations, Export/Import Profile Data, Backup Critical Data (and Console Data, HMC), Alter/Display, Logical Processor Add, Load from Removable Media or Server, System I/O Configuration Analyzer, Hercules commands, OSA Advanced Facilities (with OSA/SF and OSA-ICC), Grouping, SE API token, Configure 3270 Emulators (HMC) |
+| SYSPROG | PASSWORD | System Programmer | Advanced Operator tasks, plus Customize/Delete Activation Profiles (with the partition time offset), Media Library, Store Status, Power-on Reset, Automatic Activation, Customize Scheduled Operations, Export/Import Profile Data, Backup Critical Data (and Console Data, HMC), Alter/Display, Logical Processor Add, Load from Removable Media or Server, System I/O Configuration Analyzer, Hercules commands, OSA Advanced Facilities (with OSA/SF and OSA-ICC), Grouping, SE API token, Configure 3270 Emulators (HMC) |
 | ACSADMIN | PASSWORD | Access Administrator | User Profiles, Add/Remove Object Definition, Grouping, SE API token. It cannot operate the hardware. |
 | SERVICE | SERVMODE | Service Representative | Hardware tasks as the system programmer, except customizing profiles and Grouping; Add Object Definition, Restore Critical Data |
 

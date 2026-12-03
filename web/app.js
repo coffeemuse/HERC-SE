@@ -3758,6 +3758,26 @@ async function profileWindow(cpc, name, isNew) {
     osc3215: T("p-osc3215", (prof.osc3215 || []).join(" "), { style: { width: "12em" } }),
     stmts: h("textarea", { rows: 6, style: { width: "100%" } }, (prof.statements || []).join("\n")),
   };
+  // Clock type assignment (General page) and the Time Offset page
+  const off = prof.time_offset || null;
+  const clockStd = h("input", { type: "radio", name: "p-clock", checked: !off });
+  const clockOff = h("input", { type: "radio", name: "p-clock", checked: !!off });
+  const tz = {
+    years: T("p-toyears", off?.years || 0, { type: "number", min: 0, max: 96, step: 4, style: { width: "5em" } }),
+    hours: T("p-tohours", off?.hours || 0, { type: "number", min: 0, max: 23, style: { width: "5em" } }),
+    minutes: h("select", { id: "p-tominutes", style: { width: "6em" } }, [0, 15, 30, 45].map((m) => h("option", { value: m, selected: m === (off?.minutes || 0) }, String(m)))),
+    ahead: h("input", { type: "radio", name: "p-todir", checked: off?.direction !== "behind" }),
+    behind: h("input", { type: "radio", name: "p-todir", checked: off?.direction === "behind" }),
+  };
+  const tzNote = h("p", { class: "hint" });
+  const tzSync = () => {
+    for (const el of Object.values(tz)) el.disabled = !clockOff.checked;
+    tzNote.textContent = clockOff.checked
+      ? "The partition's clock is set this far ahead of or behind the CPC's time when it is activated (Hercules TZOFFSET and YROFFSET)."
+      : "Select Logical partition time offset on the General page to use an offset.";
+  };
+  clockStd.onchange = clockOff.onchange = tzSync;
+  tzSync();
   // processor table: the types the partition's mode allows
   const procVals = Object.assign(ptEmpty(), prof.processors || { CP: [prof.numcpu || 1, Math.max((prof.maxcpu || 0) - (prof.numcpu || 1), 0)] });
   const procBody = h("tbody"), procHint = h("p", { class: "hint" });
@@ -3781,7 +3801,10 @@ async function profileWindow(cpc, name, isNew) {
   const nb = notebook([
     { title: "General", el: h("div", { class: "form" }, ...field("Profile name", h("b", {}, name)), ...field("Description", f.desc),
         ...field("Partition number", f.lparnum, "hex, 01-7F"), ...field("Mode", f.pmode, "decides the processor types"),
-        ...field("Operating system", f.ostailor, "tailors Hercules tracing")) },
+        ...field("Operating system", f.ostailor, "tailors Hercules tracing"),
+        h("div", {}, "Clock type assignment"), h("div", {},
+          h("label", { style: { display: "block" } }, clockStd, " Standard time of day"),
+          h("label", { style: { display: "block" } }, clockOff, " Logical partition time offset"))) },
     { title: "Processor", el: h("div", {}, h("div", { class: "form" }, ...field("Architecture mode", f.arch),
         ...field("CPU model", f.model, "machine type in the CPU ID")),
         h("p", {}, "Logical processor assignment: initial processors are online at activation; reserved ones can be configured online later."),
@@ -3789,6 +3812,12 @@ async function profileWindow(cpc, name, isNew) {
           h("thead", {}, h("tr", {}, h("th", {}, "Processor type"), h("th", {}, "Initial"), h("th", {}, "Reserved"))), procBody)),
         procHint) },
     { title: "Storage", el: h("div", { class: "form" }, ...field("Central storage (MB)", f.mainsize)) },
+    { title: "Time Offset", el: h("div", {}, tzNote,
+        h("div", { class: "form" }, ...field("Hours", tz.hours, "0-23"), ...field("Minutes", tz.minutes),
+          ...field("Years", tz.years, "Hercules extension, in place of the guide's days, which Hercules cannot offset by; a multiple of 4")),
+        h("div", { style: { marginTop: "8px" } },
+          h("label", { style: { display: "block" } }, tz.ahead, " Increase system time value by the amount shown"),
+          h("label", { style: { display: "block" } }, tz.behind, " Decrease system time value by the amount shown"))) },
     { title: "Load", el: h("div", { class: "form" }, ...field("Load address", f.ldaddr), h("div", {}), h("div", { class: "hint" }, "Device number or path of a .ins file on the SE"),
         ...field("Load parameter", f.ldlp), ...field("OS parameter", f.ldparm),
         h("div", {}), h("label", {}, f.ldclear, "Clear storage on load"),
@@ -3817,6 +3846,8 @@ async function profileWindow(cpc, name, isNew) {
       load: { address: f.ldaddr.value, loadparm: f.ldlp.value, parm: f.ldparm.value, clear: f.ldclear.checked,
         store_status: f.ldstore.checked && !f.ldclear.checked, timeout: +f.ldtmo.value },
       auto_load: f.autoload.checked,
+      time_offset: clockOff.checked ? { direction: tz.behind.checked ? "behind" : "ahead", years: +tz.years.value || 0,
+        hours: +tz.hours.value || 0, minutes: +tz.minutes.value || 0 } : null,
       console_ascii: f.conAscii.value,
       osc3215: f.osc3215.value.replace(/,/g, " ").split(/\s+/).filter(Boolean),
       devices: f.devices.value.split("\n").filter((l) => l.trim() && !l.trim().startsWith("#")),
