@@ -4720,6 +4720,7 @@ async function profileWindow(cpc, name, isNew) {
   const f = {
     desc: T("p-desc", prof.description, { style: { width: "100%" }, maxlength: 64 }),
     lparnum: T("p-lparnum", prof.lparnum, { maxlength: 2, style: { width: "4em" } }),
+    licensed: h("input", { id: "p-lic", type: "checkbox", checked: prof.pgmprdos === "LICENSED" }),
     ostailor: h("select", { id: "p-ost" }, ["LINUX", "OS/390", "Z/OS", "VSE", "VM", "Z/VM", "QUIET", "NULL"].map((v) => h("option", { selected: v === prof.ostailor }, v))),
     arch: h("select", { id: "p-arch" }, ["z/Arch", "ESA/390", "S/370"].map((v) => h("option", { selected: v === prof.archmode }, v))),
     pmode: h("select", { id: "p-mode" }, Object.keys(PMODES).map((v) => h("option", { selected: v === (prof.mode || "ESA/390") }, v))),
@@ -4781,6 +4782,8 @@ async function profileWindow(cpc, name, isNew) {
     { title: "General", el: h("div", { class: "form" }, ...field("Profile name", h("b", {}, name)), ...field("Description", f.desc),
         ...field("Partition number", f.lparnum, "hex, 01-7F"), ...field("Mode", f.pmode, "decides the processor types"),
         ...field("Operating system", f.ostailor, "tailors Hercules tracing"),
+        ...field("Licensed mode", h("label", {}, f.licensed, " Run licensed operating systems (z/OS, z/VM, z/VSE, z/TPF)"),
+          "Hercules extension (PGMPRDOS LICENSED). Off, Hercules stops the partition's processors when such a system starts. Turn it on only if you hold a license to run that system here; it takes effect at the next activation."),
         h("div", {}, "Clock type assignment"), h("div", {},
           h("label", { style: { display: "block" } }, clockStd, " Standard time of day"),
           h("label", { style: { display: "block" } }, clockOff, " Logical partition time offset"))) },
@@ -4822,6 +4825,7 @@ async function profileWindow(cpc, name, isNew) {
   async function save() {
     const body = {
       description: f.desc.value, lparnum: f.lparnum.value, ostailor: f.ostailor.value, archmode: f.arch.value,
+      pgmprdos: f.licensed.checked ? "LICENSED" : "RESTRICTED",
       mode: f.pmode.value, processors: Object.assign(ptEmpty(), Object.fromEntries(Object.entries(procIn).map(([t, [a, b]]) => [t, [+a.value || 0, +b.value || 0]]))),
       cpumodel: f.model.value, mainsize: +f.mainsize.value,
       load: { address: f.ldaddr.value, loadparm: f.ldlp.value, parm: f.ldparm.value, clear: f.ldclear.checked,

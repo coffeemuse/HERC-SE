@@ -22,6 +22,7 @@ their own version under Console Actions → What's New.
 - Automatic Activation and Customize Scheduled Operations.
 - Export/Import Profile Data, and Backup / Restore Critical Data.
 - Logical partition time offset (Clock type assignment and Time Offset page).
+- Licensed mode (image profile, Hercules extension): PGMPRDOS LICENSED per partition, to run z/OS, z/VM, z/VSE or z/TPF.
 - Load: store status and a time-out value; Load from Removable Media or Server.
 - Change Removable Media: swap the software in an active image's virtual DVD drive (sclproot), for example to the z/VM RSU media when the installation asks for it, without loading again.
 - Logical Processor Add, and Stop on CP Address Match in the CP Toolbox.

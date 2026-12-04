@@ -62,6 +62,9 @@ def build_config(profile: dict) -> str:
         # machine connects to it.
         f"CNSLPORT  127.0.0.1:{int(profile['cnslport'])}" if profile.get("cnslport") else "",
         "OSTAILOR  " + profile.get("ostailor", "LINUX"),
+        # Licensed mode (Hercules extension): RESTRICTED stops the CPs when a
+        # licensed operating system (z/OS, z/VM, z/VSE, z/TPF) starts.
+        "PGMPRDOS  " + ("LICENSED" if profile.get("pgmprdos") == "LICENSED" else "RESTRICTED"),
         *clock_offset(profile.get("time_offset")),
     ]
     lines = [l for l in lines if l]

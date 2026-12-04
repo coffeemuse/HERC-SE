@@ -63,6 +63,7 @@ Hercules has and real hardware does not.
 | **Automatic Operator** | Operating System Messages window, image | Rules that answer operating system and Hercules messages (Hercules `hao`). |
 | **Shared DASD Server** | HMC console action | Volumes the HMC keeps and serves to partitions of several CPCs. |
 | **Hercules** (CP Toolbox) | SE, image | Hercules commands, for System Programmer and Service Representative. |
+| **Licensed mode** | Image profile, General page | Lets a partition run licensed operating systems (z/OS, z/VM, z/VSE, z/TPF): Hercules `PGMPRDOS LICENSED`. Off (restricted), Hercules stops the partition's processors when one starts. |
 | System Activity **Peak** column | SE and HMC | The highest rates Hercules has seen in its current interval (`maxrates`). |
 
 Shared I/O (the reset profile's Shared I/O page) uses Hercules' Shared Device

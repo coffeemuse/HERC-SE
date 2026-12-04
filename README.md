@@ -184,6 +184,15 @@ Every task list also has Hardware Messages and Operating System Messages.
 
   ![Time Offset page](screenshots/51-time-offset.png)
 
+* **Licensed mode** (image profile, General page; a Hercules extension). By
+  default Hercules runs a partition in restricted mode (`PGMPRDOS RESTRICTED`):
+  when a licensed IBM operating system (z/OS or OS/390, z/VM, z/VSE, z/TPF)
+  starts, Hercules stops all its processors (HHC00131). *Licensed mode* writes
+  `PGMPRDOS LICENSED` to the image's `hercules.cnf`, so that partition may run
+  them; each partition has its own setting, and it takes effect at the next
+  activation. Turn it on only if you hold a license to run the operating
+  system on this machine. Linux and other free systems run in either mode.
+
 * **Stop on CP Address Match** (System Programmer; CP Toolbox) stops all CPs
   of the image when a CP is about to run an instruction at a main storage
   address, with Hercules' instruction break (`b`). Hercules stops only the CP

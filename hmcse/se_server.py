@@ -52,6 +52,7 @@ DEFAULT_PROFILE = {
     "cpumodel": "3906",
     "lparnum": "01",
     "ostailor": "LINUX",
+    "pgmprdos": "RESTRICTED",
     "devices": [],
     "statements": [],
     "load": {"address": "", "loadparm": "", "parm": "", "clear": True, "store_status": False, "timeout": 60},
@@ -1010,6 +1011,10 @@ class SupportElement:
         prof["cpumodel"] = clean(body.get("cpumodel", prof["cpumodel"]), "CPU model", 4)
         prof["lparnum"] = clean(body.get("lparnum", prof["lparnum"]), "Partition number", 2)
         prof["ostailor"] = clean(body.get("ostailor", prof["ostailor"]), "OS tailor", 8)
+        if "pgmprdos" in body:
+            if body["pgmprdos"] not in ("LICENSED", "RESTRICTED"):
+                raise ValueError("Licensed mode is LICENSED or RESTRICTED")
+            prof["pgmprdos"] = body["pgmprdos"]
         for key in ("devices", "statements"):
             if key in body:
                 lines = [clean(l, "Statement") for l in body[key] if str(l).strip()]
