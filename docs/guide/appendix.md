@@ -37,6 +37,7 @@ itself (HHC*nnnnn*) appear too, under the image that issued them: see the Hercul
 | SE0064W | An image was activated with a problem in its I/O configuration: a partition not in the IOCDS, a device number defined twice, or an HMC shared device left out because its server could not serve it. | Read the text; correct the profile or IOCDS, or reactivate the image once the server is running. |
 | SE0070W | Hercules did not take an Automatic Operator rule. | Correct the rule in **Automatic Operator**. |
 | SE0071W | The loopback port the SE used for an HMC's Shared DASD Server is in use, so it took another. | Reactivate the partitions that use the HMC's devices. |
+| SE0080I | The software in an image's virtual DVD drive (assigned for the operating system's use) was changed or removed with **Change Removable Media**. | |
 
 ## Hardware Management Console
 
@@ -62,6 +63,7 @@ Hercules has and real hardware does not.
 | **Automatic Operator** | Operating System Messages window, image | Rules that answer operating system and Hercules messages (Hercules `hao`). |
 | **Shared DASD Server** | HMC console action | Volumes the HMC keeps and serves to partitions of several CPCs. |
 | **Hercules** (CP Toolbox) | SE, image | Hercules commands, for System Programmer and Service Representative. |
+| **Licensed mode** | Image profile, General page | Lets a partition run licensed operating systems (z/OS, z/VM, z/VSE, z/TPF): Hercules `PGMPRDOS LICENSED`. Off (restricted), Hercules stops the partition's processors when one starts. |
 | System Activity **Peak** column | SE and HMC | The highest rates Hercules has seen in its current interval (`maxrates`). |
 
 Shared I/O (the reset profile's Shared I/O page) uses Hercules' Shared Device

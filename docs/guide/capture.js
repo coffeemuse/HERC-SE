@@ -80,6 +80,12 @@ const SHOTS = {
     await p.waitForTimeout(1500);
     p.done = () => { a.destroy(); b.destroy(); };
   }],
+  "80-change-removable-media": [SE, async (p) => {
+    await p.evaluate(`openChangeMedia([${image("03E5DE", "LINUX01")}])`);
+    await p.waitForTimeout(1200);
+    await p.selectOption(`${last} select`, "zvm-rsu.tar");
+    await p.waitForTimeout(300);
+  }],
 };
 
 async function logon(browser, url) {

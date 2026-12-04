@@ -52,6 +52,7 @@ DEFAULT_PROFILE = {
     "cpumodel": "3906",
     "lparnum": "01",
     "ostailor": "LINUX",
+    "pgmprdos": "RESTRICTED",
     "devices": [],
     "statements": [],
     "load": {"address": "", "loadparm": "", "parm": "", "clear": True, "store_status": False, "timeout": 60},
@@ -487,6 +488,36 @@ class SupportElement:
             result["load"] = await self._start_load(img, ld, user, after=[f"sclproot {dest}" if body.get("assign") else "sclproot NONE"],
                                                     label=f"{name} ({ins})")
             result["assigned"] = bool(body.get("assign"))
+            img.removable = name if body.get("assign") else None
+            await img._emit_status(force=True)
+        elif action == "change_media":
+            # Change Removable Media: put other software of the media library
+            # in the virtual DVD drive of a running image (sclproot), as an
+            # operator changes the disc when the operating system asks for
+            # the next one (the z/VM RSU after the base product), or take
+            # it out.  No load: the guest reads the new media next time.
+            if not img.running or img.state == "activating":
+                return web.json_response({"error": f"Image {img.name} is not active"}, status=409)
+            name = clean(body.get("media", ""), "Media", 100)
+            old = img.removable
+            if not name:
+                await img.command("sclproot NONE")
+                img.removable = None
+                text = f"Removable media {old} removed" if old else "No removable media assigned"
+            else:
+                try:
+                    dest = await self.media.software_dir(name)
+                except ValueError as e:
+                    return web.json_response({"error": str(e)}, status=400)
+                if re.search(r"\s", dest):
+                    return web.json_response({"error": "The path of the media contains blanks, which Hercules cannot use"}, status=400)
+                await img.command(f"sclproot {dest}")
+                img.removable = name
+                text = f"Removable media changed to {name}" + (f" (was {old})" if old and old != name else "")
+            await img._hw("SE0080I", text)
+            self.console.log_event(user, f"{text} for {self.cpc['name']}.{img.name}")
+            await img._emit_status(force=True)
+            result["media"] = img.removable
         elif action == "lp_add":
             r = await self._lp_add(img, profile, body)
             if isinstance(r, web.Response):
@@ -597,6 +628,7 @@ class SupportElement:
         if self.shared_io.client_lines(img.name):
             await self.shared_io.ensure(img.name)
         img.mounted = {}
+        img.removable = None
         img.offline_chpids = set()
         img.osa_debug = set()
         img.osa_disabled = set()
@@ -616,6 +648,7 @@ class SupportElement:
     async def deactivate_image(self, img):
         await self.osa.osc.stop(img)
         await img.deactivate()
+        img.removable = None
 
     async def load_result(self, lid) -> tuple:
         """Wait for a load started by _start_load: (ok, text)."""
@@ -978,6 +1011,10 @@ class SupportElement:
         prof["cpumodel"] = clean(body.get("cpumodel", prof["cpumodel"]), "CPU model", 4)
         prof["lparnum"] = clean(body.get("lparnum", prof["lparnum"]), "Partition number", 2)
         prof["ostailor"] = clean(body.get("ostailor", prof["ostailor"]), "OS tailor", 8)
+        if "pgmprdos" in body:
+            if body["pgmprdos"] not in ("LICENSED", "RESTRICTED"):
+                raise ValueError("Licensed mode is LICENSED or RESTRICTED")
+            prof["pgmprdos"] = body["pgmprdos"]
         for key in ("devices", "statements"):
             if key in body:
                 lines = [clean(l, "Statement") for l in body[key] if str(l).strip()]

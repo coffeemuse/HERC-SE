@@ -53,6 +53,7 @@ TASK_ROLES = {
     "store_status": _SYS, "display": _SYS, "hercules": _SYS,
     "lp_add": _SYS,                         # Logical Processor Add
     "load_media": _SYS,                     # Load from Removable Media or Server
+    "change_media": _SYS,                   # Change Removable Media: swap the media assigned for the OS (sclproot)
     "sioc": _SYS,                           # System Input/Output Configuration Analyzer
     "power_on_reset": _SYS,                 # Power-on reset (CPC Recovery)
     "auto_activation": _SYS,                # Automatic Activation (CPC Operational Customization)
@@ -107,6 +108,7 @@ ACTION_TASK = {
     "mount": "mount_media",
     "lp_add": "lp_add",
     "load_media": "load_media",
+    "change_media": "change_media",
     "configure_chpid": "configure_chpid",
     "osa_trace": "osa_facilities", "osa_mac": "osa_facilities",
     "osa_read_trace": "osa_facilities", "osa_port": "osa_facilities", "osa_diag": "osa_facilities",

@@ -22,6 +22,8 @@ import signal
 import socket
 import subprocess
 import sys
+import tarfile
+import io
 import time
 import urllib.error
 import urllib.request
@@ -232,6 +234,16 @@ def configure(d):
                      {"index": 4, "css": 0, "iid": 2, "device": "0701", "lu": "PRODBTRM", "type": 1}], "validate": True})
     se2("POST", f"{C2}/images/PRODB/actions/osa_activate", {"chpid": "E0"})
     se("POST", f"{C}/images/LINUX01/shadow/0A80/checkpoint")      # a DASD shadow file
+    # Two "discs" of software in the media library, the first in LINUX01's
+    # virtual DVD drive (Change Removable Media), as during an installation.
+    for name, files in (("zvm-base.tar", {"cpbase.ins": b"CPBASE.IMG 0x00000000\n", "CPBASE.IMG": bytes(4096)}),
+                        ("zvm-rsu.tar", {"rsu.ins": b"RSU.IMG 0x00000000\n", "RSU.IMG": bytes(4096)})):
+        with tarfile.open(os.path.join(media, name), "w") as t:
+            for fn, data in files.items():
+                info = tarfile.TarInfo(fn)
+                info.size = len(data)
+                t.addfile(info, io.BytesIO(data))
+    se("POST", f"{C}/images/LINUX01/actions/change_media", {"media": "zvm-base.tar"})
     print(f"doclab: SEs http://127.0.0.1:{SE_PORT}/ (CPC {CPC}) and http://127.0.0.1:{SE2_PORT}/ (CPC {CPC2}), HMC http://127.0.0.1:{HMC_PORT}/; data in {d}")
 
 
