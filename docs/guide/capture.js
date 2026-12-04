@@ -86,6 +86,18 @@ const SHOTS = {
     await p.selectOption(`${last} select`, "zvm-rsu.tar");
     await p.waitForTimeout(300);
   }],
+  "81-ctc-page": [SE, async (p) => {
+    await p.evaluate(`profileWindow(${cpc("03E5DE")}, "LINUX01", false)`);
+    await p.waitForTimeout(1200);
+    await p.click(`${last} .nb-tab >> text=CTC`);
+    await p.waitForTimeout(300);
+  }],
+  "82-ctc-connections": [HMC, async (p) => {
+    await p.evaluate("ctcConnections()");
+    await p.waitForTimeout(1500);
+    await p.click(`${last} tbody tr`);
+    await p.waitForTimeout(200);
+  }],
 };
 
 async function logon(browser, url) {

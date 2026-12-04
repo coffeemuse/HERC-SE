@@ -4017,6 +4017,95 @@ async function sharedDasdServer() {
   return win;
 }
 
+// CTC Connections (HMC, Hercules extension): CTC connections between
+// partitions of different CPCs, carried through the Support Elements' links.
+async function ctcConnections() {
+  const T = "CTC Connections";
+  const edit = can("ctc_connections_change");
+  let data = null, chosen = -1;
+  const body = h("tbody");
+  const strip = (p) => ({ a: p.a, b: p.b, ficon: p.ficon, description: p.description });
+  function show(r) {
+    data = r;
+    chosen = Math.min(chosen, r.pairs.length - 1);
+    body.replaceChildren(...r.pairs.map((p, i) => h("tr", { class: i === chosen ? "sel" : "", onclick: () => { chosen = i; show(data); }, ondblclick: () => edit && dialog(i) },
+      h("td", {}, p.a), h("td", {}, p.b), h("td", {}, p.ficon ? "Yes" : "No"),
+      h("td", {}, p.active.length === 2 ? "Both" : p.active.join(", ") || "None"), h("td", { class: "num" }, String(p.connections)),
+      h("td", {}, p.description || ""))));
+  }
+  const fill = async () => { try { show(await api("GET", "/api/ctc")); } catch (e) { showError(e.message, T); } };
+  async function put(pairs) {
+    try {
+      const r = await api("PUT", "/api/ctc", { pairs });
+      show(r);
+      const bad = Object.entries(r.problems || {});
+      if (bad.length) showError("Some Support Elements did not take the change:\n\n" + bad.map(([c, e]) => `${c}: ${e}`).join("\n"), T);
+      return true;
+    } catch (e) { showError(e.message, T); return false; }
+  }
+  function endPicker(v) {
+    const [c0, i0, d0] = (v || "..").split(".");
+    const cpcSel = h("select"), imgSel = h("select");
+    const dev = h("input", { type: "text", value: d0 || "", maxlength: 4, class: "mono", style: { width: "5em" } });
+    const imgs = () => {
+      const c = data.cpcs.find((x) => x.name === cpcSel.value);
+      const names = [...(c ? c.images : [])];
+      if (i0 && cpcSel.value === c0 && !names.includes(i0)) names.push(i0);
+      imgSel.replaceChildren(...names.map((n) => h("option", { selected: n === i0 }, n)));
+    };
+    const cpcs = data.cpcs.map((c) => c.name);
+    if (c0 && !cpcs.includes(c0)) cpcs.push(c0);
+    cpcSel.replaceChildren(...cpcs.map((n) => h("option", { selected: n === c0 }, n)));
+    cpcSel.onchange = imgs;
+    imgs();
+    return { el: h("span", {}, cpcSel, " ", imgSel, " device ", dev),
+      value: () => `${cpcSel.value}.${imgSel.value}.${dev.value.trim().toUpperCase().padStart(4, "0")}` };
+  }
+  function dialog(i) {
+    const p = i == null ? { a: "", b: "", ficon: true, description: "" } : data.pairs[i];
+    const a = endPicker(p.a), b = endPicker(p.b);
+    const ficon = h("input", { type: "checkbox", checked: !!p.ficon });
+    const desc = h("input", { type: "text", value: p.description || "", maxlength: 64, style: { width: "100%" } });
+    const w = WM.create({
+      title: i == null ? "Add CTC Connection" : "Change CTC Connection", width: 560, height: 260, noMin: true,
+      content: (c) => c.append(h("div", { class: "form" },
+        ...field("End 1", a.el), ...field("End 2", b.el, "a partition of another CPC"),
+        h("div", {}), h("label", {}, ficon, " FICON CTC (FCTC)"), ...field("Description", desc)),
+        h("div", { style: { flex: 1 } }),
+        h("div", { class: "buttons right" },
+          h("button", { class: "default", onclick: async () => {
+            const pairs = data.pairs.map(strip);
+            const np = { a: a.value(), b: b.value(), ficon: ficon.checked, description: desc.value };
+            if (i == null) pairs.push(np); else pairs[i] = np;
+            if (await put(pairs)) w.close();
+          } }, "OK"),
+          h("button", { onclick: () => w.close() }, "Cancel"))),
+    });
+  }
+  async function remove() {
+    const p = data.pairs[chosen];
+    if (!p || await messageBox(T, `Remove the CTC connection ${p.a} - ${p.b}?\n\nActive partitions keep the devices until they are next activated.`, [["Remove", "yes"], ["Cancel", null]]) !== "yes") return;
+    put(data.pairs.filter((_, j) => j !== chosen).map(strip));
+  }
+  let soon = null;
+  const listener = (ev) => {
+    if (ev.type === "ctc" || ev.type === "inventory" || ev.type === "status") { clearTimeout(soon); soon = setTimeout(fill, 1000); }
+  };
+  S.listeners.add(listener);
+  const win = WM.create({
+    title: T, width: 820, height: 420, icon: ICONS.ctc, onClose: () => S.listeners.delete(listener),
+    content: (c) => c.append(h("div", { class: "ext-banner" }, "Hercules extension: this task is not in the operations guides."),
+      h("p", { class: "hint" }, "Channel-to-channel connections between partitions of different CPCs (Hercules CTCE). Each partition gets its CTC device when it is next activated; the traffic goes through the Support Elements' links to this HMC, so no other port is opened. Connections within one CPC are defined on the CTC page of its image profiles, or by its IOCDS."),
+      h("div", { class: "listbox sunken", style: { flex: 1 } }, h("table", { class: "details" },
+        h("thead", {}, h("tr", {}, ...["End 1", "End 2", "FICON", "Active partitions", "Connections", "Description"].map((x) => h("th", {}, x)))), body)),
+      h("div", { class: "buttons" }, ...(edit ? [h("button", { onclick: () => dialog(null) }, "Add..."),
+        h("button", { onclick: () => chosen >= 0 && dialog(chosen) }, "Change..."), h("button", { onclick: remove }, "Remove")] : []),
+        h("div", { style: { flex: 1 } }), h("button", { onclick: fill }, "Refresh"), h("button", { class: "default", onclick: () => win.close() }, "OK"))),
+  });
+  fill();
+  return win;
+}
+
 // Input/Output (I/O) Configuration (SE, CPC Configuration): the IOCDS slots
 // A0-A3 and their IOCP source files (SE guide, CPC Configuration; IOCP User's
 // Guide).  A reset profile that names an IOCDS defines every partition's I/O
@@ -4786,6 +4875,35 @@ async function profileWindow(cpc, name, isNew) {
   f.pmode.onchange = procRows;
   procRows();
   const preview = h("pre", { class: "mono sunken", style: { background: "#fff", padding: "6px", margin: 0, maxHeight: "220px", overflow: "auto", userSelect: "text" } }, prof.generated_config || "(shown after the profile is saved)");
+  // CTC page: the image's CTC connections (CTCE) on this CPC, one row each,
+  // kept once for the CPC and shown in both images' profiles
+  const ctcBody = h("tbody"), ctcRows = [];
+  const imageNames = [...new Set([...(cpc.images || []).map((i) => i.name), name])].sort();
+  function ctcRow(r) {
+    const row = {
+      devnum: T("", r.devnum || "", { maxlength: 4, class: "mono", style: { width: "5em" } }),
+      partner: h("select", {}, imageNames.map((n) => h("option", { selected: n === (r.partner || "") }, n)),
+        r.partner && !imageNames.includes(r.partner) ? h("option", { selected: true }, r.partner) : null),
+      pdev: T("", r.partner_devnum || "", { maxlength: 4, class: "mono", style: { width: "5em" } }),
+      ficon: h("input", { type: "checkbox", checked: !!r.ficon }),
+    };
+    row.tr = h("tr", {}, h("td", {}, row.devnum), h("td", {}, row.partner), h("td", {}, row.pdev), h("td", {}, row.ficon),
+      h("td", {}, h("button", { onclick: () => { ctcRows.splice(ctcRows.indexOf(row), 1); row.tr.remove(); } }, "Remove")));
+    ctcRows.push(row);
+    ctcBody.append(row.tr);
+  }
+  (prof.ctc || []).forEach(ctcRow);
+  const ctcRemote = prof.ctc_remote || [];
+  const ctcPage = h("div", {},
+    h("p", { class: "hint" }, "Channel-to-channel connections of this image with other images of the CPC (Hercules CTCE). Each row is one connection: this image's CTC device and the device at the other end. A connection is shown in both images' profiles; the Support Element chooses the ports. It takes effect when the images are next activated."),
+    prof.ctc_iocp || cpc.iocds ? h("p", { class: "error" }, "IOCP Mode: the active IOCDS connects the CTC devices (FCTC control units, by CUADD and unit address), so these connections are not used.") : null,
+    h("div", { class: "listbox sunken", style: { maxHeight: "200px", overflow: "auto" } }, h("table", { class: "details" },
+      h("thead", {}, h("tr", {}, h("th", {}, "Device"), h("th", {}, "Partner image"), h("th", {}, "Partner device"), h("th", {}, "FICON"), h("th", {}, ""))), ctcBody)),
+    h("div", { class: "buttons" }, h("button", { onclick: () => ctcRow({ partner: imageNames.find((n) => n !== name) || name }) }, "Add Connection")),
+    ctcRemote.length ? h("div", {}, h("p", {}, "Connections to other CPCs (defined on the HMC):"),
+      h("div", { class: "listbox sunken" }, h("table", { class: "details" },
+        h("thead", {}, h("tr", {}, h("th", {}, "Device"), h("th", {}, "Partner"), h("th", {}, "FICON"), h("th", {}, "Defined on"))),
+        h("tbody", {}, ...ctcRemote.map((r) => h("tr", {}, h("td", {}, r.devnum), h("td", {}, r.partner), h("td", {}, r.ficon ? "Yes" : "No"), h("td", {}, r.hmc))))))) : null);
   const nb = notebook([
     { title: "General", el: h("div", { class: "form" }, ...field("Profile name", h("b", {}, name)), ...field("Description", f.desc),
         ...field("Partition number", f.lparnum, "hex, 01-7F"), ...field("Mode", f.pmode, "decides the processor types"),
@@ -4821,6 +4939,7 @@ async function profileWindow(cpc, name, isNew) {
         h("div", { class: "form", style: { marginTop: "8px" } },
           ...field("Integrated ASCII console substitute", f.conAscii, "a 3215 or 1052 (not -C) used while Hercules has no SYSC; blank: the first one"),
           ...field("OSA-ICC 3215 channels", f.osc3215, "CHPIDs whose 3215s are OSC channels in 3215 mode (CHPARM=40), e.g. 0E"))) },
+    { title: "CTC Connections", tab: "CTC", el: ctcPage },
     { title: "Advanced", el: h("div", {}, h("p", { class: "hint" }, "Extra Hercules configuration statements."), f.stmts, h("p", {}, "Generated configuration:"), preview) },
   ]);
   const win = WM.create({
@@ -4845,6 +4964,7 @@ async function profileWindow(cpc, name, isNew) {
       osc3215: f.osc3215.value.replace(/,/g, " ").split(/\s+/).filter(Boolean),
       devices: f.devices.value.split("\n").filter((l) => l.trim() && !l.trim().startsWith("#")),
       statements: f.stmts.value.split("\n").filter((l) => l.trim()),
+      ctc: ctcRows.map((r) => ({ devnum: r.devnum.value.trim(), partner: r.partner.value, partner_devnum: r.pdev.value.trim(), ficon: r.ficon.checked })),
     };
     try {
       await api("PUT", imgPath(cpc.id, name, "profile"), body);
@@ -5682,6 +5802,7 @@ function consoleActions() {
   if (se && can("api_settings")) a.push(["SE API Token", ICONS.key, seToken]);
   if (!se && can("backup_console")) a.push(["Backup Critical Console Data", ICONS.backup, () => backupWindow(null, false)]);
   if (!se && can("shared_dasd")) a.push(["Shared DASD Server", ICONS.sharedDasd, sharedDasdServer]);
+  if (!se && can("ctc_connections")) a.push(["CTC Connections", ICONS.ctc, ctcConnections]);
   if (!se && !S.session.soo && can("emulators")) a.push(["Configure 3270 Emulators", ICONS.console3270, configureEmulators]);
   a.push(["Logoff", ICONS.logoff, logoff]);
   return sortActions(a);

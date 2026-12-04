@@ -74,6 +74,8 @@ TASK_ROLES = {
     "io_config": _SYS,                      # Input/Output (I/O) Configuration: IOCDS (SE, CPC Configuration)
     "shared_dasd": _SYS,                    # HMC Shared DASD Server (Hercules extension): view
     "shared_dasd_change": {_S},             # ... and change, start, stop
+    "ctc_connections": _SYS,                # HMC CTC Connections between CPCs (Hercules extension): view
+    "ctc_connections_change": {_S},         # ... and change
     "shared_io": _OPS,                      # Shared I/O device controller (SE, CPC Configuration)
     "storage_info": _OPS,                   # Storage Information (SE, CPC Configuration)
     "osa_facilities": _SYS,                 # OSA Advanced Facilities

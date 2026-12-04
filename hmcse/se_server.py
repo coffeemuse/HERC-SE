@@ -30,6 +30,7 @@ from .osa import OsaFacilities
 from .reset import ResetProfiles
 from .shared_io import SharedIO
 from .hmc_shared import SEEndpoint
+from .ctc import CtcSE
 from . import iocp
 from .schedule import Scheduler
 from .profile_data import ProfileData
@@ -157,6 +158,7 @@ class SupportElement:
         self.reset = ResetProfiles(self)
         self.shared_io = SharedIO(self)
         self.hmc_shared = SEEndpoint(self)
+        self.ctc = CtcSE(self)
         self.io_config = iocp.IOConfig(self)
         self.schedule = Scheduler(self)
         self.profile_data = ProfileData(self)
@@ -252,7 +254,7 @@ class SupportElement:
             out.append({"id": chpid, "status": status, "devices": devs, "type": ctype})
         return out
 
-    def device_lines(self, name: str) -> tuple[list, list]:
+    def device_lines(self, name: str, choose_ports: bool = False) -> tuple[list, list]:
         """The device statements an image is activated with, and any problems:
         its image profile's I/O page, or in IOCP Mode the active IOCDS's
         devices for the partition (with the device map's files; the SYSG
@@ -281,7 +283,8 @@ class SupportElement:
                 own.add(l.split()[0])
                 lines.append(l)
         problems += self.hmc_shared.problems(name)
-        return lines, problems
+        ctc, more = self.ctc.lines(name, own, choose=choose_ports)    # CTC connections (CTCE)
+        return lines + ctc, problems + more
 
     def image_devices(self, name: str) -> list:
         """An image's devices (profile_devices entries), with the channel path
@@ -334,6 +337,7 @@ class SupportElement:
         self.reset.routes(r)
         self.shared_io.routes(r)
         self.hmc_shared.routes(r)
+        self.ctc.routes(r)
         self.io_config.routes(r)
         self.schedule.routes(r)
         self.profile_data.routes(r)
@@ -623,7 +627,7 @@ class SupportElement:
         cfg = self.io_config.active()
         if cfg is not None and img.name not in cfg["partitions"]:
             raise RuntimeError(f"Partition {img.name} is not defined in the active IOCDS {self.cpc.get('iocds_active')}")
-        lines, problems = self.device_lines(img.name)
+        lines, problems = self.device_lines(img.name, choose_ports=True)
         prof["devices"] = self.shadow.add_sf(img.name, lines)     # DASD shadow files (Hercules extension)
         if self.shared_io.client_lines(img.name):
             await self.shared_io.ensure(img.name)
@@ -639,6 +643,7 @@ class SupportElement:
         if self.hao.rules(img.name):
             await self.hao.apply(img)                              # Automatic Operator (Hercules extension)
         await self.osa.osc.start(img)
+        asyncio.create_task(self.ctc.check_exposed(img, lines))
         ld = profile.get("load", {})
         if load and profile.get("auto_load") and ld.get("address"):
             await asyncio.sleep(1.5)
@@ -971,6 +976,9 @@ class SupportElement:
         out["processors"] = ptypes.of_profile(prof)
         out["processor_types"] = {m: ptypes.allowed(m, self.cpc.get("type", "")) for m in ptypes.MODES}
         out["generated_config"] = build_config(dict(prof, cpuserial=self.cpc.get("serial"), lparname=name))
+        out["ctc"] = self.ctc.rows(name)
+        out["ctc_remote"] = self.ctc.remote_rows(name)
+        out["ctc_iocp"] = self.io_config.active() is not None
         return web.json_response(out)
 
     def build_profile(self, body: dict, base: dict) -> dict:
@@ -1057,10 +1065,13 @@ class SupportElement:
         body = await request.json()
         try:
             prof = self.build_profile(body, self.config.data["images"].get(name, {}))
+            pairs = self.ctc.check_rows(name, body["ctc"], prof.get("devices", [])) if "ctc" in body else None
         except ValueError as e:
             return web.json_response({"error": str(e)}, status=400)
         new = name not in self.config.data["images"]
         self.config.data["images"][name] = prof
+        if pairs is not None:
+            self.ctc.set_pairs(pairs)
         self.config.save()
         if name not in self.images:
             self._make_image(name)
@@ -1188,6 +1199,7 @@ class SupportElement:
         if self.console.configured:
             await self.reset.power_restored()
         await self.hmc_shared.start()
+        self.ctc.start()
         self.schedule.start()
 
     async def shutdown(self, app):
@@ -1200,6 +1212,7 @@ class SupportElement:
                     pass
         await self.shared_io.stop()
         await self.hmc_shared.stop()
+        await self.ctc.stop()
 
 
 def free_port() -> int:

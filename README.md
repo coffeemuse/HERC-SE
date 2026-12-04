@@ -34,7 +34,9 @@ Set `HERCULES_BIN` if Hercules is installed somewhere else. `build-hercules.sh`
 (and the container's Dockerfile) patch three things in Hercules' shared device
 support: the server listens on 127.0.0.1 only, a shared CKD device whose server
 cannot be reached does not crash its partition, and a restarted server numbers
-its clients so that partitions reconnecting to it keep their own identity. The
+its clients so that partitions reconnecting to it keep their own identity. A
+fourth patch makes CTCE devices ([CTC connections](#ctc-connections-hercules-ctce))
+listen on 127.0.0.1 only. The
 HMC needs Hercules too if you use its [Shared DASD Server](#shared-dasd-server-hmc-hercules-extension).
 
 ## Initial setup
@@ -844,7 +846,9 @@ The statements HERC-SE uses:
 * `CNTLUNIT CUNUMBR= PATH= UNIT=` and `IODEVICE ADDRESS=(0A80,4) UNIT=3390B
   CUNUMBR= PARTITION=/NOTPART=`: control units and devices. DASD (3390, 3380,
   FBA), tape, 3270 and 3287 (OSC), 3215, readers, punches and printers, OSA
-  (QETH on OSD paths in groups of three, LCS on OSE in pairs) and CTCs.
+  (QETH on OSD paths in groups of three, LCS on OSE in pairs) and CTCs (FCTC,
+  SCTC, BCTC), which the control units' `CUADD=` pair between partitions (see
+  [CTC connections](#ctc-connections-hercules-ctce)).
 
 Fixed-format input works as in IOCP (column 72 continues a statement, 73-80
 are sequence numbers); a statement also continues after a line ending in a
@@ -855,7 +859,8 @@ out, without failing the build. See `examples/two-partitions.iocp`.
 IOCP does not say which file a device uses, so the **Device Map** menu keeps
 that for the CPC by device number: a DASD's image file (required), a tape or
 card deck (optional), an OSA's Hercules options (`ifname`, `ipaddr` and so on)
-or a CTC's (required). OSA Advanced Facilities' MAC address and OAT changes go
+or a CTC's (only for a CTC to something other than a partition of the CPC: a CTC
+with options in the map is defined with them instead of being paired). OSA Advanced Facilities' MAC address and OAT changes go
 into the map too.
 
 ![Device Map](screenshots/70-iocp-devmap.png)
@@ -873,6 +878,66 @@ rebuilt IOCDS takes effect at the next power-on reset.
 | Reset profile | Channel paths |
 |---|---|
 | ![Reset profile IOCDS](screenshots/71-reset-iocds.png) | ![Channel Path Configuration](screenshots/69-iocds-chpids.png) |
+
+### CTC connections (Hercules CTCE)
+
+A channel-to-channel (CTC) connection joins a CTC device of one partition to a
+CTC device of another, for VTAM, XCF, TCP/IP or RSCS traffic between them. On a
+real CPC the two devices are on FICON (or ESCON) channels through a switch; here
+each partition is its own Hercules process, so the SE defines each end as a
+Hercules CTCE device and joins the pair over TCP. The SE chooses the ports and
+keeps them, so both ends always agree. A connection reaches a partition when it
+is next activated, and an end whose partner is not active yet waits for it.
+
+* **Profile Mode**: the image profile's **CTC** page lists the image's
+  connections, one row each: its device number, the partner image and its device
+  number, and whether the devices are FICON CTCs (FCTC). A connection is kept once
+  for the CPC and appears in both images' profiles; a connection within one image
+  (two of its devices joined) is allowed. A device number the image's I/O page
+  already uses is refused.
+* **IOCP Mode**: the IOCDS pairs the CTC devices, as a FICON CTC through a switch
+  does. Each partition has an FCTC (or SCTC, BCTC) control unit whose `CUADD=` is
+  the MIF image ID of the partition at the other end (two digits, CSS then MIF
+  image ID, for a partition of another CSS), and its devices pair with the
+  partner's devices that have the same unit address (`UNITADD=`, by default the
+  last two digits of the device number) on a control unit whose `CUADD=` names
+  this partition. A device that pairs with nothing is left out, with hardware
+  message SE0064W saying why. See `examples/fctc.iocp`:
+
+  ```
+           CNTLUNIT CUNUMBR=4000,PATH=((CSS(0),40)),UNIT=FCTC,CUADD=2
+           IODEVICE ADDRESS=(4000,4),CUNUMBR=4000,UNIT=FCTC,PART=(PRODA)
+           CNTLUNIT CUNUMBR=4100,PATH=((CSS(0),40)),UNIT=FCTC,CUADD=1
+           IODEVICE ADDRESS=(4100,4),CUNUMBR=4100,UNIT=FCTC,UNITADD=00,PART=(PRODB)
+  ```
+
+  An IOCDS built with an earlier version of HERC-SE has no `CUADD=` values: build
+  it again.
+* **Between CPCs** (HMC, Hercules extension): the HMC's **CTC Connections**
+  (Console Actions; changes by System Programmer, Service Representative can look)
+  names both ends as `CPC.IMAGE.DEVICE`. As with the [Shared DASD
+  Server](#shared-dasd-server-hmc-hercules-extension), the traffic goes through the
+  links the HMC already has to each SE (with their API tokens), and no port is
+  opened on any host. Each SE runs a relay on a loopback address for its end
+  (127.0.0.2 or 127.0.0.3, so the two ends can tell each other apart), listening
+  only while the partition at the other end is active; when its partition connects,
+  the SE asks the HMC, which joins the connection by websockets to the other SE,
+  and that SE connects to its own partition. The window shows which ends are active
+  and the connections each pair has.
+
+| CTC page | CTC Connections (HMC) |
+|---|---|
+| ![CTC page](screenshots/81-ctc-page.png) | ![CTC Connections](screenshots/82-ctc-connections.png) |
+
+Each end of a CTCE pair listens for the other. Stock Hercules listens on every
+interface, with no authentication, so anyone who reaches the port could take the
+connection; `build-hercules.sh` (and the container's Dockerfile) patch it to listen
+on 127.0.0.1 only. After an activation the SE checks where the image's CTC ports
+listen and posts hardware message SE0081W if one is reachable from the network.
+When two partitions' devices have the same device number on one CPC, Hercules
+cannot tell which end wins when both start a command at once; give the two ends
+different device numbers if the operating system uses the CTC in both directions
+at the same time.
 
 ## Testing with Linux
 
@@ -917,6 +982,9 @@ boots under Hercules and runs interactively in Operating System Messages.
   does not), and each SE's listener for it is on 127.0.0.1. As with Shared I/O,
   any local user of the SE or HMC host who can open those ports can reach the
   shared volumes: run them on hosts whose users you trust with the DASD.
+* CTC connections: build Hercules with `build-hercules.sh` (or use the container),
+  so CTCE devices listen on 127.0.0.1 only; the SE warns (SE0081W) when they do
+  not. As with Shared I/O, a local user of the SE host can connect to those ports.
 * An OSC channel's physical ports accept TN3270E clients from anywhere that can
   reach the address they listen on, with no logon of their own: what a client sees
   is the operating system's console or terminal. Use client IP addresses and IP

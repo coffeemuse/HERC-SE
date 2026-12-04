@@ -19,6 +19,12 @@ sed -i 's/^\( *\)dev->ckdcu->name,$/\1dev->ckdcu ? dev->ckdcu->name : "?",/' ckd
 # partition reconnecting after the server restarts does not take another's.
 sed -i 's/^        dev->shrdid += 1;$/        if (!dev->shrdid) dev->shrdid = (time( NULL ) << 4) \& 0xfff0;\n        dev->shrdid += 1;/' shared.c
 grep -q 'if (!dev->shrdid) dev->shrdid' shared.c
+# HERC-SE's CTC connections: make CTCE devices listen for the other end only
+# on the loopback interface (the SE connects them, and relays connections
+# between CPCs); stock Hercules listens on every interface, with no
+# authentication.
+sed -i 's/^    addr.sin_addr.s_addr = htonl( INADDR_ANY );$/    addr.sin_addr.s_addr = htonl( eCTCE_Sok_Use == CTCE_SOK_LIS ? INADDR_LOOPBACK : INADDR_ANY );/' ctcadpt.c
+grep -q 'CTCE_SOK_LIS ? INADDR_LOOPBACK' ctcadpt.c
 ./autogen.sh
 ./configure --prefix=/opt/hercules
 make -j"$(nproc)"

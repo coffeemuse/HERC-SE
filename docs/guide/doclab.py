@@ -10,7 +10,9 @@ there.  The SEs listen on 9950 (CPC 03E5DE, a 2818-M10) and 9951 (CPC 0714C7,
 a 2828-H06), the HMC on 9960; all use the default user IDs and passwords.  The
 HMC's Shared DASD Server gives volume SHR100 to LINUX01 (03E5DE) and PRODA
 (0714C7).  CPC 0714C7 runs in IOCP Mode (examples/shared-osc.iocp): PRODA and
-PRODB share OSA-ICC channel E0, on port 3272.  Run it from the repository root,
+PRODB share OSA-ICC channel E0, on port 3272.  LINUX01 0E40 has a CTC
+connection to TEST02 0E41 (the CTC page of the image profile), and the HMC
+connects LINUX01 0E60 to PRODA 0E60 (CTC Connections).  Run it from the repository root,
 with Hercules in /opt/hercules (or HERCULES_BIN set).  capture.js then takes
 the screenshots.
 """
@@ -140,6 +142,8 @@ def configure(d):
     }
     for name, prof in images.items():
         se("PUT", f"{C}/images/{name}/profile", dict({"archmode": "z/Arch"}, **prof))
+    # A CTC connection between the two images (the CTC page of the profile)
+    se("PUT", f"{C}/images/LINUX01/profile", {"ctc": [{"devnum": "0E40", "partner": "TEST02", "partner_devnum": "0E41", "ficon": True}]})
     se("PUT", C + "/profiles/reset/PRODRST", {
         "description": "Production: both partitions", "partitions": ["LINUX01", "TEST02"], "load_delay": 0, "iocds": None,
         "shared_io": {"port": 3990, "devices": [{"statement": f"0B00 3390 {media}/shared.cckd", "partitions": None}]}})
@@ -214,6 +218,11 @@ def configure(d):
     if r.get("problems"):
         sys.exit(f"doclab: shared DASD: {r['problems']}")
     hmc("POST", "/api/shared-dasd/start")
+    # A CTC connection between partitions of the two CPCs, through the HMC.
+    r = hmc("PUT", "/api/ctc", {"pairs": [{"a": f"{CPC}.LINUX01.0E60", "b": f"{CPC2}.PRODA.0E60", "ficon": True,
+                                           "description": "XCF path between the CPCs"}]})
+    if r.get("problems"):
+        sys.exit(f"doclab: CTC: {r['problems']}")
     # The partitions pick up the device when they are next activated.
     se("POST", f"{C}/images/LINUX01/actions/deactivate", {}, ok=None)
     se("POST", f"{C}/images/LINUX01/actions/activate", {}, ok=None)
