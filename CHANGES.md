@@ -11,6 +11,7 @@ their own version under Console Actions → What's New.
 - Console Messenger: chat with another user logged on to the same console, or broadcast to everyone logged on.
 - View Console Information: the console's code level, host and versions; on the SE its CPC and Hercules build, on the HMC the Support Elements it manages.
 - Network Diagnostic Information: ping another host, and the console's interfaces, addresses, routes, ARP cache and TCP connections.
+- Password Profiles: password rules (length, characters, history, expiry) assigned to user IDs; the default user IDs are exempt.
 - View Security Logs: logons, failed logons, user and password changes and refused requests, with the address each came from.
 - Tip of the Day at logon, and this What's New window.
 - Backup Critical Console Data (HMC) and Configure 3270 Emulators (HMC).
@@ -24,6 +25,7 @@ their own version under Console Actions → What's New.
 - Load: store status and a time-out value; Load from Removable Media or Server.
 - Logical Processor Add, and Stop on CP Address Match in the CP Toolbox.
 - Change Object Definition (HMC): a defined CPC's SE address, API token or name.
+- Storage Information and Global OSA Status on the SE.
 
 ### Channels, I/O and media
 - Channel paths (CHPIDs), Configure Channel Path On/Off and Channel Problem Determination.

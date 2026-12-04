@@ -286,6 +286,17 @@ Every task list also has Hardware Messages and Operating System Messages.
 * **Create Welcome Text** (Console Actions, Access Administrator): a message
   and a classification label (for example *INTERNAL USE ONLY*) shown on the
   logon window, the label at its top and bottom.
+* **Password Profiles** (Console Actions, Access Administrator): the password
+  rules assigned to user IDs in User Profiles: minimum and maximum length,
+  digits, special characters and upper- and lowercase letters required, the
+  most repeated characters in a row, previous passwords not to reuse, and
+  expiration in days. Three rules are predefined, *basic* (6 characters, no
+  expiry; the default for new user IDs), *standard* and *strict* (the guide
+  names them but does not give their values; these are HERC-SE's). Copy one
+  under a new name to make your own; *Verify* checks a password against the
+  properties shown. A password is checked against its user's rule when it is
+  set or changed; an expired password must be changed at the logon window. The
+  five default user IDs are exempt (their passwords need 6 characters).
 
 * **Console Messenger** (Console Actions, all users): chat with another user
   logged on to the same console (a chat window opens on both sides), or
@@ -325,6 +336,7 @@ Every task list also has Hardware Messages and Operating System Messages.
   | ![Console Messenger](screenshots/56-console-messenger.png) | ![View Console Information](screenshots/57-console-info.png) |
   | ![Network Diagnostic Information](screenshots/58-network-diag.png) | ![View Security Logs](screenshots/59-security-logs.png) |
   | ![Tip of the Day](screenshots/60-tip-of-the-day.png) | ![What's New](screenshots/61-whats-new.png) |
+  | ![Password Profiles](screenshots/64-password-profiles.png) | |
 * You cannot log off while task windows are open. Closing the workplace window
   logs off too, back to the logon window.
 * **Window List** (Ctrl+Esc, or Window List on any window's system menu), as on
@@ -348,7 +360,7 @@ setup creates five default user IDs, each with the user role of the same name:
 | OPERATOR | PASSWORD | Operator | Messages, Activate, Deactivate, Reset Normal/Clear, Load, Mount Media, Storage Information, integrated consoles, view activation profiles |
 | ADVANCED | PASSWORD | Advanced Operator | Operator tasks, plus Start/Stop All, PSW Restart, Interrupt, CP Start/Stop, Object Locking Settings |
 | SYSPROG | PASSWORD | System Programmer | Advanced Operator tasks, plus Customize/Delete Activation Profiles (with the partition time offset), Media Library, Store Status, Power-on Reset, Automatic Activation, Customize Scheduled Operations, Export/Import Profile Data, Backup Critical Data (and Console Data, HMC), Alter/Display, Stop on CP Address Match, Logical Processor Add, Load from Removable Media or Server, System I/O Configuration Analyzer, Hercules commands, OSA Advanced Facilities (with OSA/SF and OSA-ICC), Grouping, SE API token, View Security Logs, Configure 3270 Emulators (HMC) |
-| ACSADMIN | PASSWORD | Access Administrator | User Profiles, Create Welcome Text, View Security Logs, Add/Change/Remove Object Definition, Grouping, SE API token. It cannot operate the hardware. |
+| ACSADMIN | PASSWORD | Access Administrator | User Profiles, Password Profiles, Create Welcome Text, View Security Logs, Add/Change/Remove Object Definition, Grouping, SE API token. It cannot operate the hardware. |
 | SERVICE | SERVMODE | Service Representative | Hardware tasks as the system programmer, except customizing profiles and Grouping; Add and Change Object Definition, Restore Critical Data, View Security Logs |
 
 Everyone can view messages, details, console events and System Activity, use

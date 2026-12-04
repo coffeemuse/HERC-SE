@@ -34,7 +34,7 @@ async function api(method, path, body) {
   let data = null;
   try { data = await resp.json(); } catch { data = {}; }
   if (resp.status === 401 && S.workplace) { location.reload(); throw new Error("Not logged on"); }
-  if (!resp.ok) throw new Error((data && data.error) || `Request failed (HTTP ${resp.status})`);
+  if (!resp.ok) throw Object.assign(new Error((data && data.error) || `Request failed (HTTP ${resp.status})`), { data });
   return data;
 }
 
@@ -368,7 +368,10 @@ function logonWindow(product) {
   const go = async () => {
     err.textContent = "";
     try { await api("POST", "/api/logon", { user: user.value, password: pw.value }); location.reload(); }
-    catch (e) { err.textContent = e.message; pw.value = ""; pw.focus(); }
+    catch (e) {
+      if (e.data?.expired) return expiredPassword(user.value, pw.value);
+      err.textContent = e.message; pw.value = ""; pw.focus();
+    }
   };
   pw.addEventListener("keydown", (e) => e.key === "Enter" && go());
   user.addEventListener("keydown", (e) => e.key === "Enter" && pw.focus());
@@ -4814,6 +4817,7 @@ function consoleActions() {
   if (can("whats_new")) a.push(["Tip of the Day", ICONS.tip, () => tipOfTheDay(false)], ["What's New", ICONS.whatsNew, whatsNew]);
   if (!S.session.soo) a.push(["Change Password", ICONS.key, changePassword]);
   if (can("user_profiles")) a.push(["User Profiles", ICONS.users, users]);
+  if (can("password_profiles")) a.push(["Password Profiles", ICONS.passwordRules, passwordProfiles]);
   if (settingsActions().length) a.push([settingsFolderName(), ICONS.settings, () => { S.consoleFolder = "settings"; render(); }]);
   if (se && can("api_settings")) a.push(["SE API Token", ICONS.key, seToken]);
   if (!se && can("backup_console")) a.push(["Backup Critical Console Data", ICONS.backup, () => backupWindow(null, false)]);
@@ -5173,25 +5177,33 @@ async function users() {
   const uid = h("input", { id: "us-id", type: "text", maxlength: 16 });
   const pw = h("input", { id: "us-pw", type: "password" });
   const boxes = data.roles.map((r) => [r.id, h("input", { type: "checkbox", id: "us-role-" + r.id })]);
+  const rule = h("select", { id: "us-rule" });
+  const DEFAULT_IDS = ["OPERATOR", "ADVANCED", "SYSPROG", "ACSADMIN", "SERVICE"];
+  const setRules = () => rule.replaceChildren(...data.password_rules.map((r) => h("option", { value: r }, r)));
+  const syncRule = () => { const ex = DEFAULT_IDS.includes(uid.value.trim().toUpperCase()); rule.disabled = ex; rule.title = ex ? "The default user IDs are exempt from password rules" : ""; };
+  uid.addEventListener("input", syncRule);
   const pick = (u) => {
     uid.value = u.user; pw.value = "";
     for (const [id, b] of boxes) b.checked = u.roles.includes(id);
+    rule.value = u.password_rule || "basic"; syncRule();
   };
-  const fill = () => body.replaceChildren(...data.users.map((u) => h("tr", { onclick: () => pick(u) },
-    h("td", {}, u.user), h("td", {}, u.roles.map((r) => roleName[r]).join(", ")))));
+  const fill = () => { setRules(); body.replaceChildren(...data.users.map((u) => h("tr", { onclick: () => pick(u) },
+    h("td", {}, u.user), h("td", {}, u.roles.map((r) => roleName[r]).join(", ")), h("td", {}, u.password_rule || "Exempt"),
+    h("td", {}, u.expires ? fmtTime(u.expires) : "-")))); };
   const reload = async () => { data = await api("GET", "/api/users"); fill(); };
   const save = async () => {
     try {
-      await api("POST", "/api/users", { user: uid.value, password: pw.value, roles: boxes.filter(([, b]) => b.checked).map(([id]) => id) });
+      await api("POST", "/api/users", { user: uid.value, password: pw.value, roles: boxes.filter(([, b]) => b.checked).map(([id]) => id),
+        password_rule: rule.disabled ? "" : rule.value });
       pw.value = ""; reload();
     } catch (e) { showError(e.message, "User Profiles"); }
   };
   const win = WM.create({
-    title: "User Profiles", width: 600, height: 520, icon: ICONS.users,
+    title: "User Profiles", width: 720, height: 560, icon: ICONS.users,
     content: (c) => c.append(
-      h("div", { class: "listbox sunken" }, h("table", { class: "details" }, h("thead", {}, h("tr", {}, h("th", {}, "User ID"), h("th", {}, "User roles"))), body)),
+      h("div", { class: "listbox sunken" }, h("table", { class: "details" }, h("thead", {}, h("tr", {}, h("th", {}, "User ID"), h("th", {}, "User roles"), h("th", {}, "Password rule"), h("th", {}, "Password expires"))), body)),
       h("fieldset", {}, h("legend", {}, "Add or change a user"),
-        h("div", { class: "form" }, ...field("User ID", uid), ...field("Password", pw, "blank keeps the current one")),
+        h("div", { class: "form" }, ...field("User ID", uid), ...field("Password", pw, "blank keeps the current one"), ...field("Password rule", rule, "see Password Profiles")),
         h("div", { class: "rolebox" }, h("b", {}, "User roles"),
           ...boxes.map(([id, b]) => h("div", {}, h("label", {}, b, roleName[id]))))),
       h("div", { class: "buttons right" },
@@ -5200,6 +5212,93 @@ async function users() {
         h("button", { class: "default", onclick: () => win.close() }, "Close"))),
   });
   fill();
+}
+
+// An expired password, changed before logging on.
+function expiredPassword(userId, oldPw) {
+  const pw = h("input", { type: "password" }), pw2 = h("input", { type: "password" });
+  const err = h("div", { class: "error" });
+  const ok = async () => {
+    err.textContent = "";
+    if (pw.value !== pw2.value) { err.textContent = "The new passwords do not match."; return; }
+    try {
+      await api("POST", "/api/password/expired", { user: userId, old: oldPw, new: pw.value });
+      await api("POST", "/api/logon", { user: userId, password: pw.value });
+      location.reload();
+    } catch (e) { err.textContent = e.message; }
+  };
+  pw2.addEventListener("keydown", (e) => e.key === "Enter" && ok());
+  const win = WM.create({
+    title: "Password Expired", width: 460, height: 260, icon: ICONS.key, noMin: true,
+    content: (c) => c.append(
+      h("p", {}, `The password of ${userId.toUpperCase()} has expired. Enter a new password to log on.`),
+      h("div", { class: "form" }, ...field("New password", pw), ...field("Confirm new password", pw2)),
+      err, h("div", { style: { flex: 1 } }),
+      h("div", { class: "buttons right" }, h("button", { class: "default", onclick: ok }, "OK"), h("button", { onclick: () => win.close() }, "Cancel"))),
+  });
+  pw.focus();
+}
+
+// Password Profiles (access administrator): the password rules.
+async function passwordProfiles() {
+  const T = "Password Profiles";
+  let data, cur = null;
+  const body = h("tbody"), err = h("div", { class: "error" }), result = h("span");
+  const name = h("input", { type: "text", maxlength: 32, style: { width: "160px" } });
+  const desc = h("input", { type: "text", maxlength: 200, style: { width: "100%" } });
+  const nums = {};
+  const test = h("input", { type: "password", style: { width: "160px" } });
+  const load = async () => {
+    try { data = await api("GET", "/api/password-rules"); } catch (e) { return showError(e.message, T); }
+    if (!cur || !data.rules[cur]) cur = Object.keys(data.rules)[0];
+    draw(); pick(cur);
+  };
+  const draw = () => body.replaceChildren(...Object.entries(data.rules).map(([k, r]) => h("tr", { class: k === cur ? "sel" : "", onclick: () => pick(k) },
+    h("td", {}, k), h("td", {}, r.builtin ? "Predefined" : "Defined here"), h("td", {}, (data.used[k] || []).join(", ") || "-"))));
+  const pick = (k) => {
+    cur = k; const r = data.rules[k]; err.textContent = ""; result.textContent = "";
+    name.value = k; desc.value = r.description || "";
+    for (const [f] of data.fields) nums[f].value = r[f];
+    draw();
+  };
+  const form = () => Object.fromEntries([["description", desc.value], ...Object.entries(nums).map(([f, el]) => [f, el.value])]);
+  const save = async () => {
+    err.textContent = "";
+    const n = name.value.trim().toLowerCase();
+    if (!n) { err.textContent = "Enter a rule name."; return; }
+    try { await api("PUT", "/api/password-rules/" + encodeURIComponent(n), form()); cur = n; await load(); result.textContent = `Rule ${n} saved.`; }
+    catch (e) { err.textContent = e.message; }
+  };
+  const del = async () => {
+    err.textContent = "";
+    if (!(await messageBox(T, `Delete the password rule ${cur}?`, [["Yes", true], ["No", false]]))) return;
+    try { await api("DELETE", "/api/password-rules/" + encodeURIComponent(cur)); cur = null; await load(); } catch (e) { err.textContent = e.message; }
+  };
+  const verify = async () => {
+    err.textContent = ""; result.textContent = "";
+    try {
+      const r = await api("POST", "/api/password-rules/verify", { rule: form(), password: test.value });
+      result.textContent = r.ok ? "The password meets the rule." : "The rule needs " + r.missing.join(", ") + ".";
+    } catch (e) { err.textContent = e.message; }
+  };
+  try { data = await api("GET", "/api/password-rules"); } catch (e) { return showError(e.message, T); }
+  for (const [f, , lo, hi] of data.fields) nums[f] = h("input", { type: "number", min: lo, max: hi, style: { width: "70px" } });
+  const win = WM.create({
+    title: T, width: 760, height: 700, icon: ICONS.passwordRules,
+    content: (c) => c.append(
+      h("p", { style: { margin: "0 0 6px" } }, "Password rules for the user IDs defined in User Profiles. The default user IDs (OPERATOR, ADVANCED, SYSPROG, ACSADMIN, SERVICE) are exempt; their passwords need 6 characters."),
+      h("div", { class: "listbox sunken", style: { height: "150px", flex: "none" } }, h("table", { class: "details" },
+        h("thead", {}, h("tr", {}, h("th", {}, "Rule"), h("th", {}, "Kind"), h("th", {}, "Assigned to"))), body)),
+      h("fieldset", {}, h("legend", {}, "Properties"),
+        h("div", { class: "form" }, ...field("Rule name", name, "a predefined rule is saved as a copy under a new name"), ...field("Description", desc),
+          ...data.fields.flatMap(([f, label]) => field(label, nums[f])))),
+      h("div", { style: { display: "flex", gap: "8px", alignItems: "center", margin: "6px 0" } },
+        h("label", {}, "Verify a password against these properties: "), test, h("button", { onclick: verify }, "Verify")),
+      result, err, h("div", { style: { flex: 1 } }),
+      h("div", { class: "buttons right" }, h("button", { onclick: save }, "Save"), h("button", { onclick: del }, "Delete"),
+        h("button", { class: "default", onclick: () => win.close() }, "Close"))),
+  });
+  load();
 }
 
 // Change Password: your own user ID's password.

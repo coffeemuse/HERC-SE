@@ -68,6 +68,7 @@ TASK_ROLES = {
     "configure_chpid": {_A, _S},           # Configure Channel Path On/Off
     "chpid_pd": _ALL,                       # Channel Problem Determination (view)
     "system_info": _ALL,                    # System Information
+    "password_profiles": {_AC},             # Password Profiles (console action)
     "global_osa": _SYS,                     # Global OSA Status (SE, Service)
     "storage_info": _OPS,                   # Storage Information (SE, CPC Configuration)
     "osa_facilities": _SYS,                 # OSA Advanced Facilities
@@ -401,6 +402,10 @@ class Console:
             if not roles:
                 self.log_security(name, "logon_failed", "Logon failed: the user ID has no roles", request)
                 return web.json_response({"error": "This user ID has no user roles. Ask the access administrator."}, status=403)
+            from . import passwords
+            if passwords.expired(self.config, name):
+                self.log_security(name, "logon_failed", "Logon refused: the password has expired", request)
+                return web.json_response({"error": "Your password has expired. Change it to log on.", "expired": True}, status=403)
             now = time.time()
             self.sessions[sid] = {"user": name, "roles": roles, "expires": now + 8 * 3600,
                                   "id": secrets.token_hex(4), "since": now, "last": now,
@@ -421,10 +426,14 @@ class Console:
 
         async def list_users(request):
             self.require(request, "user_profiles")
+            from . import passwords
             return web.json_response({
                 "roles": [{"id": r, "name": ROLE_NAMES[r]} for r in ROLES],
-                "users": [{"user": k, "roles": user_roles(v)}
-                          for k, v in sorted(self.config.data.get("users", {}).items())]})
+                "users": [{"user": k, "roles": user_roles(v),
+                           "password_rule": None if passwords.exempt(k) else (v.get("password_rule") or passwords.DEFAULT_RULE),
+                           "expires": passwords.expires(self.config, k)}
+                          for k, v in sorted(self.config.data.get("users", {}).items())],
+                "password_rules": sorted(passwords.rules(self.config))})
 
         async def put_user(request):
             admin, _ = self.require(request, "user_profiles")
@@ -440,11 +449,31 @@ class Console:
             users = self.config.data.setdefault("users", {})
             old_users = set(users)
             entry = users.get(name, {})
+            from . import passwords
+            rule = str(body.get("password_rule") or "").strip().lower()
+            prev_rule = entry.get("password_rule")
+            if rule and not passwords.exempt(name):
+                if rule not in passwords.rules(self.config):
+                    return web.json_response({"error": f"No password rule {rule}"}, status=400)
+                entry["password_rule"] = rule
+            elif not passwords.exempt(name):
+                entry.setdefault("password_rule", passwords.DEFAULT_RULE)
+            users[name] = entry
             if body.get("password"):
-                entry["password"] = hash_password(body["password"])
-                entry.pop("caseless", None)
-            elif name not in users:
+                why = passwords.check_new(self.config, name, str(body["password"]), False)
+                if why:
+                    if name not in old_users:
+                        del users[name]
+                    elif prev_rule is None:
+                        entry.pop("password_rule", None)
+                    else:
+                        entry["password_rule"] = prev_rule
+                    return web.json_response({"error": why}, status=400)
+                passwords.set_password(self.config, name, str(body["password"]))
+            elif name not in old_users:
+                del users[name]
                 return web.json_response({"error": "A password is needed for a new user"}, status=400)
+            entry.setdefault("password_changed", time.time())
             entry.pop("role", None)
             entry["roles"] = roles
             users[name] = entry
@@ -453,7 +482,8 @@ class Console:
                 if s["user"] == name:
                     s["roles"] = roles
             self.log_security(admin, "user", f"User {name} {'changed' if name in old_users else 'defined'}: roles "
-                              f"{', '.join(ROLE_NAMES[r] for r in roles)}" + (", password set" if body.get("password") else ""), request)
+                              f"{', '.join(ROLE_NAMES[r] for r in roles)}" + (f", password rule {entry['password_rule']}" if entry.get("password_rule") else "")
+                              + (", password set" if body.get("password") else ""), request)
             return web.json_response({"ok": True})
 
         async def change_password(request):
@@ -468,10 +498,11 @@ class Console:
                 self.log_security(user, "password", "Password not changed: the current password is not correct", request)
                 return web.json_response({"error": "The current password is not correct"}, status=400)
             new = str(body.get("new", ""))
-            if len(new) < 6:
-                return web.json_response({"error": "Use a password of at least 6 characters"}, status=400)
-            u["password"] = hash_password(new)
-            u.pop("caseless", None)
+            from . import passwords
+            why = passwords.check_new(self.config, user, new, True)
+            if why:
+                return web.json_response({"error": why}, status=400)
+            passwords.set_password(self.config, user, new)
             self.config.save()
             self.log_security(user, "password", "Password changed", request)
             return web.json_response({"ok": True})
@@ -667,6 +698,8 @@ class Console:
         app.router.add_get("/api/console-events", console_events)
         app.router.add_get("/api/security-log", security_log)
         app.router.add_get("/api/whats-new", get_whats_new)
+        from . import passwords
+        passwords.routes_for(self, app.router)
         app.router.add_get("/api/users-tasks", users_tasks)
         app.router.add_put("/api/welcome-text", put_welcome)
         app.router.add_post("/api/messenger", messenger)
