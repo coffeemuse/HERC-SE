@@ -33,6 +33,8 @@ their own version under Console Actions → What's New.
 - Channel paths (CHPIDs), Configure Channel Path On/Off and Channel Problem Determination.
 - OSA Advanced Facilities, OSA/SF and OSC (OSA-ICC) channels, with 3215 mode.
 - Shared OSC (OSA-ICC) channels in IOCP Mode: one configuration and one port for a channel the partitions share, each session going to the partition its CSS and MIFID name.
+- Shared OSA-Express (OSD, OSE) channels in IOCP Mode: the partitions' interfaces are joined on a host bridge, the channel's port (layer-3 QDIO interfaces are routed); one OSA/SF configuration for a shared OSE channel; Shared port settings for the host's address on the port and an uplink interface. Needs CAP_NET_ADMIN in the SE (SE0083W warns when it is missing). A fifth Hercules patch (tuntap.c) keeps a Hercules that runs as a normal user from failing to open its network interfaces.
+- Serially shared tape: a tape file is used by one partition of the CPC at a time. Activation and Configure Channel Path On attach a drive whose file another partition holds with no tape (SE0084W); Mount Media refuses it, names the partition that has it, and can mount a drive's configured file (image profile or IOCDS device map).
 - The Media Library, Mount Media and Add Device.
 - DASD Shadow Files (Hercules extension): checkpoint a compressed DASD volume, then back the changes out or commit them.
 - Automatic Operator (Hercules extension): rules in the image profile that answer operating system and Hercules messages with a reply, a priority message or a Hercules command.
@@ -42,6 +44,7 @@ their own version under Console Actions → What's New.
 - IOCP Mode: Input/Output (I/O) Configuration with IOCDSs A0-A3 built from IOCP statements, a device map, and the IOCDS chosen in the reset profile defining every partition's I/O.
 - Shared I/O: DASD shared by several partitions through a device controller (a Hercules shared device server), from the reset profile's Shared I/O page.
 - Shared DASD Server (HMC, Hercules extension): volumes kept by the HMC and shared by partitions of different CPCs, reached through each SE's existing link (API token), with no new network port.
+- CTC connections between partitions (Hercules CTCE): the image profile's CTC page in Profile Mode, FCTC control units paired by CUADD and unit address in IOCP Mode, and CTC Connections (HMC) between partitions of different CPCs, carried through each SE's link. A fourth Hercules patch makes CTCE listen on 127.0.0.1 only (SE0081W warns when it does not).
 
 ### Workplace
 - The classic style interface of the SE and HMC operations guides: Views, Work and Tasks areas, task ring, Books and Help.

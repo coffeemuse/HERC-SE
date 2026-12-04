@@ -378,7 +378,10 @@ def _cntlunit(kw, cfg, line, msg):
                 if key not in cfg["chpids"]:
                     raise IocpError(f"channel path {key} is not defined by a CHPID statement")
                 paths.append(key)
-    cfg["cus"][cu] = {"unit": str(kw["UNIT"]).upper(), "paths": paths, "line": line}
+    cuadd = None
+    if "CUADD" in kw:
+        cuadd = _hex(kw["CUADD"], 2, "Control unit address")
+    cfg["cus"][cu] = {"unit": str(kw["UNIT"]).upper(), "paths": paths, "line": line, "cuadd": cuadd}
     for k in set(kw) - {"CUNUMBR", "PATH", "UNIT", "UNITADD", "CUADD", "LINK", "SHARED", "PROTOCL", "DESC"}:
         msg(line, "I", f"CNTLUNIT: the keyword {k} is not used here")
 
@@ -419,8 +422,14 @@ def _iodevice(kw, cfg, line, msg):
     if unit not in UNIT_MAP:
         msg(line, "W", f"IODEVICE {addr[0]}: the device type {unit} is not emulated; the devices are not defined")
         return
+    unitadd = None
+    if "UNITADD" in kw:
+        unitadd = int(_hex(kw["UNITADD"], 2, "Unit address"), 16)
+        if unitadd + count > 0x100:
+            raise IocpError("UNITADD= and the number of devices go past unit address FF")
     for i in range(count):
         cfg["devices"].append({"devnum": f"{first + i:04X}", "unit": unit, "cus": cus,
+                               "unitadd": f"{unitadd + i:02X}" if unitadd is not None else f"{(first + i) & 0xFF:02X}",
                                "only": only, "never": never, "model": str(kw.get("MODEL", "")), "line": line})
     for k in set(kw) - {"ADDRESS", "UNIT", "CUNUMBR", "PART", "PARTITION", "NOTPART", "MODEL", "UNITADD", "STADET",
                         "TIMEOUT", "PATH", "SCHSET", "PREFERRED", "FEATURE", "DESC"}:
@@ -495,7 +504,10 @@ def partition_devices(cfg: dict, name: str, devmap: dict) -> tuple[list, list]:
             i += 1
             continue
         if cls == "ctc" and not opts:
-            problems.append(f"Device {d['devnum']} (CTC) has no options in the device map; not defined")
+            # paired with a CTC device of another partition (ctc_partners);
+            # the SE writes the statement, with the ports of the pair
+            out.append({"devnum": d["devnum"], "type": "CTCE", "chpid": chpid, "statement": None,
+                        "shared": False, "ctc": True})
             i += 1
             continue
         if cls == "tape":
@@ -507,6 +519,66 @@ def partition_devices(cfg: dict, name: str, devmap: dict) -> tuple[list, list]:
         stmt = None if shared else " ".join(x for x in (d["devnum"], htype, arg, opts) if x)
         out.append({"devnum": d["devnum"], "type": htype, "chpid": chpid, "statement": stmt, "shared": shared})
         i += 1
+    return out, problems
+
+
+def ctc_partners(cfg: dict, name: str, mif_of, devmap: dict | None = None) -> tuple[dict, list]:
+    """The CTC connections of a partition's CTC devices, as a FICON (or
+    ESCON) CTC through a switch pairs them: the control unit's CUADD is the
+    MIF image ID of the partition at the other end (two digits: its CSS,
+    then its MIF image ID, for a partition of another CSS), and the device
+    there has the same unit address on a control unit whose CUADD names this
+    partition.  mif_of(partition) gives a partition's MIF image ID when
+    RESOURCE does not.  Returns ({devnum: {partner, partner_devnum, ficon}},
+    [problems]); a device the device map gives options keeps them instead."""
+    devmap = devmap or {}
+
+    def mif(p):
+        m = cfg["partitions"][p].get("mif")
+        return int(m, 16) if m else mif_of(p)
+
+    def target(p, cuadd):
+        """The partition a control unit of partition p addresses."""
+        v = int(cuadd, 16)
+        css = cfg["partitions"][p]["css"] if v <= 0xF else v >> 4
+        return next((q for q in sorted(cfg["partitions"])
+                     if cfg["partitions"][q]["css"] == css and mif(q) == v & 0xF), None)
+
+    def cu_of(d):
+        return cfg["cus"][d["cus"][0]]
+
+    def ua(d):
+        return d.get("unitadd") or d["devnum"][-2:]
+
+    out, problems = {}, []
+    for d in sorted(cfg["devices"], key=lambda d: d["devnum"]):
+        if name not in d["partitions"] or herc_class(d) != "ctc" or devmap.get(d["devnum"], {}).get("options"):
+            continue
+        cuadd = cu_of(d).get("cuadd")
+        if cuadd is None:
+            problems.append(f"CTC device {d['devnum']}: its control unit {d['cus'][0]} has no CUADD= naming the "
+                            "partition at the other end; not defined")
+            continue
+        q = target(name, cuadd)
+        if q is None or q == name:
+            problems.append(f"CTC device {d['devnum']}: CUADD={cuadd} of control unit {d['cus'][0]} "
+                            + ("is this partition's own MIF image ID" if q == name else "names no partition of the IOCDS")
+                            + "; not defined")
+            continue
+        partner = [e for e in cfg["devices"] if q in e["partitions"] and herc_class(e) == "ctc"
+                   and ua(e) == ua(d) and cu_of(e).get("cuadd") is not None
+                   and target(q, cu_of(e)["cuadd"]) == name]
+        if not partner:
+            problems.append(f"CTC device {d['devnum']}: partition {q} has no CTC device at unit address {ua(d)} "
+                            f"on a control unit whose CUADD names {name}; not defined")
+            continue
+        e = partner[0]
+        if devmap.get(e["devnum"], {}).get("options"):
+            problems.append(f"CTC device {d['devnum']}: its partner {q} {e['devnum']} is given options in the device map; "
+                            "not defined")
+            continue
+        ficon = "FCTC" in (d["unit"], cu_of(d)["unit"]) or d.get("chpid_type") in ("FC", "FCTC")
+        out[d["devnum"]] = {"partner": q, "partner_devnum": e["devnum"], "ficon": ficon}
     return out, problems
 
 

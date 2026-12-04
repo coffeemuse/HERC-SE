@@ -48,6 +48,7 @@ CONSOLE_ACTIONS = [
     ("Backup Critical Console Data", "backup_console", "HMC", "Back up the HMC's configuration, users and SE definitions."),
     ("Configure 3270 Emulators", "emulators", "HMC", "3270 sessions to hosts, opened in the browser."),
     ("Shared DASD Server", "shared_dasd", "HMC", "Hercules extension: volumes the HMC shares among partitions of several CPCs (changes: System Programmer)."),
+    ("CTC Connections", "ctc_connections", "HMC", "Hercules extension: CTC connections between partitions of different CPCs (changes: System Programmer)."),
     ("Logoff", None, "SE, HMC", "End the session."),
 ]
 

@@ -166,7 +166,9 @@ def entry_name(e):
 
 def validate(cfg: dict, ctx: dict) -> list:
     """Check a configuration for this image's card.  ctx: {iid, uas: {ua:
-    devnum}, first: no configuration activated yet}."""
+    devnum}, first: no configuration activated yet, parts: {(css, iid):
+    {name, uas}} of every partition that can use the channel}."""
+    parts = ctx.get("parts") or {(ctx.get("css", 0), ctx["iid"]): {"name": "", "uas": ctx["uas"]}}
     out = []
     entries = cfg.get("entries", [])
     if ctx.get("first"):
@@ -228,14 +230,15 @@ def validate(cfg: dict, ctx: dict) -> list:
             if key in used:
                 out.append(msg(3010, w, f"(unit address {u:02X} is also in {used[key]})"))
             used[key] = w
-        # does the entry fit this image's I/O definition?
-        if e["css"] != 0:
+        # does the entry fit the channel's I/O definition?
+        part = parts.get((e["css"], e["iid"]))
+        if not any(c == e["css"] for c, _ in parts):
             out.append(msg(506, w))
-        elif e["iid"] != ctx["iid"]:
+        elif part is None:
             out.append(msg(507, w))
-        elif f"{ua:02X}" not in ctx["uas"]:
+        elif f"{ua:02X}" not in part["uas"]:
             out.append(msg(508, w))
-        elif e["type"] == "TCPIP" and f"{ua + 1:02X}" not in ctx["uas"]:
+        elif e["type"] == "TCPIP" and f"{ua + 1:02X}" not in part["uas"]:
             out.append(msg(3178, w, f"Unit address {ua + 1:02X} is not a device of this channel."))
         if e["type"] == "SNA" and str(e["port"]) not in cfg.get("ports", {}):
             out.append(msg(320, w))
@@ -244,11 +247,13 @@ def validate(cfg: dict, ctx: dict) -> list:
         if p not in ("0", "1"):
             out.append(msg(3312, w)); continue
         out += check_timers(t, w)
-    # Hercules: every device of the group in exactly one entry of this image
-    mine = {f"{u:02X}" for (css, iid, u) in used if css == 0 and iid == ctx["iid"]}
-    missing = sorted(set(ctx["uas"]) - mine)
-    if entries and missing:
-        out.append(msg(3990, "", "Not in any entry: " + ", ".join(ctx["uas"][u] for u in missing) + "."))
+    # Hercules: every device of the group in exactly one entry of its image
+    for (pcss, piid), part in sorted(parts.items()):
+        mine = {f"{u:02X}" for (css, iid, u) in used if css == pcss and iid == piid}
+        missing = sorted(set(part["uas"]) - mine)
+        if entries and missing:
+            who = f" ({part['name']})" if len(parts) > 1 else ""
+            out.append(msg(3990, "", f"Not in any entry{who}: " + ", ".join(part["uas"][u] for u in missing) + "."))
     return out
 
 
@@ -621,7 +626,7 @@ def hercules_oat(cfg: dict, ctx: dict, title: str) -> str:
     L = [f"* OSA Address Table for {title}", "* Activated by OSA/SF on the Hercules SE/HMC console.", "*"]
     L += [f"ROUTE {r['port']:02d} {r['net']} {r['mask']}" for r in cfg.get("routes", [])]
     for e in sorted(cfg["entries"], key=lambda x: int(x["ua"], 16)):
-        if e["css"] != 0 or e["iid"] != ctx["iid"] or e["ua"] not in ctx["uas"]:
+        if e["css"] != ctx.get("css", 0) or e["iid"] != ctx["iid"] or e["ua"] not in ctx["uas"]:
             continue
         dev = ctx["uas"][e["ua"]]
         if e["type"] == "TCPIP":
@@ -637,7 +642,7 @@ def from_hercules_oat(text: str, ctx: dict) -> dict:
     o = parse_oat(text)
     cfg = empty_config()
     for e in o["entries"]:
-        cfg["entries"].append({"css": 0, "iid": ctx["iid"], "ua": e["devnum"][-2:], "port": e["port"],
+        cfg["entries"].append({"css": ctx.get("css", 0), "iid": ctx["iid"], "ua": e["devnum"][-2:], "port": e["port"],
                                "type": "TCPIP" if e["mode"] == "IP" else "SNA",
                                "router": {"PRI": "PRIMARY", "SEC": "SECONDARY"}.get(e["type"], "NONE") if e["mode"] == "IP" else "",
                                "ips": [e["ip"]] if e["ip"] else []})
@@ -684,6 +689,7 @@ class OsaFacilities:
         r.add_put(base + "/source", self.put_source)
         r.add_get(base + "/clients", self.clients)
         r.add_get(base + "/active", self.active)
+        r.add_get(base + "/shared", self.shared_port)
         r.add_get("/api/cpcs/{cpc}/osa-status", self.global_status)
         r.add_get("/api/cpcs/{cpc}/osa-status/{image}/{chpid}", self.global_details)
 
@@ -736,7 +742,10 @@ class OsaFacilities:
                 iface = self.iface(devs, live)
                 mac = self.netstat(iface)["mac"]
             local = (lcs_options(devs[0]["args"]).get("mac") if lcs else option(devs[0]["args"], "hwaddr")) or ""
-            rows.append({"pchid": self.pchid(profile, chpid), "status": status, "css_chpid": f"0.{chpid}", "chpid": chpid,
+            sh = self.share(img, chpid)
+            rows.append({"pchid": f"F{sh['css']:X}{chpid}" if sh else self.pchid(profile, chpid), "status": status,
+                         "css_chpid": f"{sh['css'] if sh else 0}.{chpid}", "chpid": chpid,
+                         "shared": len(sh["parts"]) if sh else 0,
                          "partition": img.name, "type": "OSE" if lcs else "OSD",
                          "card": "OSA-Express Ethernet (Hercules " + ("LCS)" if lcs else "QETH)"),
                          "devices": f"{devs[0]['devnum']}-{devs[-1]['devnum']}" if len(devs) > 1 else devs[0]["devnum"],
@@ -753,7 +762,8 @@ class OsaFacilities:
             return bad(404, f"Channel path {chpid} of {img.name} is not a networking OSA channel")
         devs, profile = found
         status = self.channel_status(img, chpid)
-        out = {"pchid": self.pchid(profile, chpid), "partition": img.name, "status": status}
+        sh = self.share(img, chpid)
+        out = {"pchid": f"F{sh['css']:X}{chpid}" if sh else self.pchid(profile, chpid), "partition": img.name, "status": status}
         if status == "Operating":
             out.update(await self.card_data(img, chpid, devs, profile))
         else:
@@ -780,13 +790,25 @@ class OsaFacilities:
         return chpid, devs, profile
 
     def ctx(self, img, devs, store=None):
-        profile = self.se.config.data["images"][img.name]
-        try:
-            iid = int(str(profile.get("lparnum", "01")), 16)
-        except ValueError:
-            iid = 1
-        return {"iid": iid, "uas": {d["devnum"][-2:]: d["devnum"] for d in devs},
-                "first": store is not None and store.get("active") is None}
+        """{css, iid, uas {ua: devnum}} of this image on the channel, first (no
+        configuration activated yet), share (osaport.share) and parts
+        {(css, iid): {name, uas}} of every partition that can use it."""
+        first = store is not None and store.get("active") is None
+        uas = {d["devnum"][-2:]: d["devnum"] for d in devs}
+        sh = self.se.osaport.share(img.name, devs[0]["chpid"]) if devs else None
+        if sh is None:
+            iid = self.se.osa.osc.lparnum(img.name)
+            return {"iid": iid, "css": 0, "uas": uas, "first": first, "share": None,
+                    "parts": {(0, iid): {"name": img.name, "uas": uas}}}
+        parts = {}
+        for n, mif in sh["parts"].items():
+            own = devs if n == img.name else [d for d in self.se.image_devices(n)
+                                              if d["chpid"] == sh["chpid"] and d["type"].upper() in OSA_TYPES]
+            parts[(sh["css"], mif)] = {"name": n, "uas": {d["devnum"][-2:]: d["devnum"] for d in own}}
+        return {"iid": sh["parts"][img.name], "css": sh["css"], "uas": uas, "first": first, "share": sh, "parts": parts}
+
+    def share(self, img, chpid):
+        return self.se.osaport.share(img.name, chpid)
 
     @staticmethod
     def is_osc(devs):
@@ -804,10 +826,12 @@ class OsaFacilities:
 
     # ------------------------------------------------------------ the store
     def store_path(self, img, chpid):
-        return os.path.join(self.se.data_dir, "oat", f"{img.name}-{chpid}.json")
+        sh = self.share(img, chpid)
+        return os.path.join(self.se.data_dir, "oat", f"shared-{sh['key']}.json" if sh else f"{img.name}-{chpid}.json")
 
     def oat_path(self, img, chpid):
-        return os.path.join(self.se.data_dir, "oat", f"{img.name}-{chpid}.oat")
+        sh = self.share(img, chpid)
+        return os.path.join(self.se.data_dir, "oat", f"shared-{sh['key']}-{img.name}.oat" if sh else f"{img.name}-{chpid}.oat")
 
     def load(self, img, chpid, devs):
         try:
@@ -819,6 +843,8 @@ class OsaFacilities:
         # configuration, from the Hercules OAT file the statement names, or
         # the single TCP/IP entry Hercules builds without one.
         ctx = self.ctx(img, devs)
+        if ctx["share"]:
+            return dict(self.empty_store(), panel=self.shared_default(ctx))
         o = lcs_options(devs[0]["args"])
         cfg = None
         if o.get("oat") and os.path.isfile(o["oat"]):
@@ -832,9 +858,39 @@ class OsaFacilities:
             ip = o.get("ip", "")
             cfg["entries"].append({"css": 0, "iid": ctx["iid"], "ua": devs[0]["devnum"][-2:], "port": 0, "type": "TCPIP",
                                    "router": "NONE" if ip else "PRIMARY", "ips": [ip] if ip else []})
-        return {"panel": cfg, "panel_messages": None, "source": None, "source_messages": None,
+        return dict(self.empty_store(), panel=cfg)
+
+    @staticmethod
+    def empty_store():
+        return {"panel": empty_config(), "panel_messages": None, "source": None, "source_messages": None,
                 "validated": None, "validated_from": "", "active": None, "default": True,
                 "activate_errors": [], "activated": 0}
+
+    def shared_default(self, ctx):
+        """A shared OSE channel never configured here: each partition's
+        entries, from the OAT file or the guest IP address its device
+        statement named."""
+        cfg = empty_config()
+        for (css, iid), part in sorted(ctx["parts"].items()):
+            if not part["uas"]:
+                continue
+            first = sorted(part["uas"].values())[0]
+            o = self.se.osaport._orig.get((part["name"], first), {})
+            sub = None
+            if o.get("oat") and os.path.isfile(o["oat"]):
+                try:
+                    with open(o["oat"], encoding="utf-8", errors="replace") as f:
+                        sub = from_hercules_oat(f.read(), {"css": css, "iid": iid})
+                except OSError:
+                    sub = None
+            if sub and sub["entries"]:
+                cfg["entries"] += sub["entries"]
+                cfg["routes"] += [r for r in sub["routes"] if r not in cfg["routes"]]
+            else:
+                ip = o.get("ip", "")
+                cfg["entries"].append({"css": css, "iid": iid, "ua": first[-2:], "port": 0, "type": "TCPIP",
+                                       "router": "NONE", "ips": [ip] if ip else []})
+        return cfg
 
     def save(self, img, chpid, store):
         path = self.store_path(img, chpid)
@@ -843,7 +899,12 @@ class OsaFacilities:
             json.dump(store, f, indent=1)
         os.replace(path + ".part", path)
 
-    def card_settings(self, profile, chpid):
+    def card_settings(self, profile, chpid, img=None):
+        """The card's settings (mode, SE control): the image profile's, or for
+        a shared channel the channel's."""
+        sh = self.share(img, chpid) if img is not None else None
+        if sh:
+            return self.se.osaport.settings(sh["key"])
         return profile.setdefault("osa", {}).setdefault(chpid, {})
 
     # ----------------------------------------------------------- live state
@@ -901,7 +962,8 @@ class OsaFacilities:
         lcs = self.lcs(devs)
         name = self.iface(devs, live)
         net = self.netstat(name)
-        st = self.card_settings(profile, chpid)
+        st = self.card_settings(profile, chpid, img)
+        sh = self.share(img, chpid)
         local = (lcs_options(devs[0]["args"]).get("mac") if lcs else option(devs[0]["args"], "hwaddr")) or ""
         if not hasattr(self.se, "_hercules_version"):
             await self.se._load_hercules_version()
@@ -910,7 +972,9 @@ class OsaFacilities:
         return {
             "chpid": chpid, "type": "OSE" if lcs else "OSD", "devices": [d["devnum"] for d in devs],
             "description": "OSA-Express Ethernet (Hercules " + ("LCS)" if lcs else "QETH)"),
-            "lan_port_type": "Ethernet (host interface " + (name or "not started") + ")",
+            "lan_port_type": "Ethernet (host interface " + (name or "not started") + ")"
+                             + (f", shared port {sh['bridge']}" if sh else ""),
+            "shared": {"key": sh["key"], "bridge": sh["bridge"], "partitions": sorted(sh["parts"])} if sh else None,
             "code_level": self.se._hercules_version[:2], "started": started,
             "hercules": [live[d["devnum"]]["info"] for d in devs if d["devnum"] in live],
             "trace": chpid in img.osa_debug,
@@ -926,7 +990,8 @@ class OsaFacilities:
                        "tx_packets": net["rx_packets"], "rx_packets": net["tx_packets"],
                        "tx_octets": net["rx_bytes"], "rx_octets": net["tx_bytes"],
                        "iface": name or "", "statement": " ".join([devs[0]["devnum"], devs[0]["type"], *devs[0]["args"]])},
-            "mac_override": local.upper(), "card_mode": st.get("mode", "Auto negotiate"), "card_modes": CARD_MODES}
+            "mac_override": (self.se.osaport.settings(sh["key"]).get("macs", {}).get(img.name, "") if sh else local).upper(),
+            "card_mode": st.get("mode", "Auto negotiate"), "card_modes": CARD_MODES}
 
     async def ports(self, request):
         img, chpid, devs, profile = self.req(request)
@@ -952,41 +1017,55 @@ class OsaFacilities:
 
     async def display_oat(self, request):
         """Display OAT Entries (OSD, OSE): rows with an S (defined) or SIU
-        (defined, and started by the operating system) entry state."""
+        (defined, and started by the operating system) entry state.  A shared
+        channel's table has the entries of every partition that uses it."""
         img, chpid, devs, profile = self.req(request)
         if self.is_osc(devs):
             return bad(409, f"Channel {chpid} is an OSC channel: it has no OAT. Use Display client connections.")
-        live = await self.live(img, devs)
         ctx = self.ctx(img, devs)
+        lives = {}
+        for part in ctx["parts"].values():
+            other = img if part["name"] == img.name else self.se.images.get(part["name"])
+            lives[part["name"]] = {}
+            if other is not None and other.running and part["uas"]:
+                for dev in sorted(part["uas"].values()):
+                    lives[part["name"]].update(await self.live(other, [{"devnum": dev}]))
+        siu = lambda name, dev: "SIU" if (lives.get(name, {}).get(dev) or {}).get("io") else "S"
         rows = []
-        siu = lambda dev: "SIU" if (live.get(dev) or {}).get("io") else "S"
         if self.lcs(devs):
             store = self.load(img, chpid, devs)
             cfg = store.get("active") or store["panel"]
             for e in sorted(cfg["entries"], key=lambda x: (x["css"], x["iid"], int(x["ua"], 16))):
                 u = int(e["ua"], 16)
                 uas = [f"{u:02X}", f"{u + 1:02X}"] if e["type"] == "TCPIP" else [f"{u:02X}"]
-                mine = e["css"] == 0 and e["iid"] == ctx["iid"]
-                devices = [ctx["uas"].get(x, "----") for x in uas] if mine else ["----"]
+                part = ctx["parts"].get((e["css"], e["iid"]))
+                devices = [part["uas"].get(x, "----") for x in uas] if part else ["----"]
                 ips = e.get("ips", [])
+                name = part["name"] if part else ""
                 rows.append({"css": f"{e['css']:02X}", "iid": f"{e['iid']:02X}", "ua": ", ".join(uas),
-                             "device": ", ".join(devices), "lpar": img.name if mine else "UNKNOWN", "port": e["port"],
+                             "device": ", ".join(devices), "lpar": name or "UNKNOWN", "port": e["port"],
                              "session": e["type"], "ip": "N/A" if e["type"] == "SNA" else ("NONE" if not ips else ips[0] if len(ips) == 1 else "MULTIPLE"),
                              "ips": ips, "vmacs": [],
                              "router": "N/A" if e["type"] == "SNA" else {"PRIMARY": "PRI", "SECONDARY": "SEC"}.get(e.get("router"), "NONE"),
-                             "entry": siu(devices[0]) if mine and devices[0] in live else "S"})
+                             "entry": siu(name, devices[0]) if part else "S"})
         else:
-            regs = await self.registered(img, devs)
-            ips = [r["address"] for r in regs if r["type"] == "IP"]
-            macs = [r["address"] for r in regs if r["type"] == "MAC"]
-            for i, d in enumerate(devs):
-                data = i >= 2
-                rows.append({"css": "00", "iid": f"{ctx['iid']:02X}", "ua": d["devnum"][-2:], "device": d["devnum"],
-                             "lpar": img.name, "port": 0, "session": "QDIO DATA" if data else "QDIO CONTROL",
-                             "ip": ("NONE" if not ips else ips[0] if len(ips) == 1 else "MULTIPLE") if data else "NONE",
-                             "ips": ips if data else [], "vmacs": macs if data else [], "router": "NONE",
-                             "entry": siu(d["devnum"])})
-        return web.json_response({"chpid": chpid, "type": "OSE" if self.lcs(devs) else "OSD", "rows": rows})
+            for (css, iid), part in sorted(ctx["parts"].items()):
+                other = img if part["name"] == img.name else self.se.images.get(part["name"])
+                if other is None or not other.running or not part["uas"]:
+                    continue
+                pdevs = [{"devnum": d, "type": "QETH"} for d in sorted(part["uas"].values())]
+                regs = await self.registered(other, pdevs)
+                ips = [r["address"] for r in regs if r["type"] == "IP"]
+                macs = [r["address"] for r in regs if r["type"] == "MAC"]
+                for i, d in enumerate(pdevs):
+                    data = i >= 2
+                    rows.append({"css": f"{css:02X}", "iid": f"{iid:02X}", "ua": d["devnum"][-2:], "device": d["devnum"],
+                                 "lpar": part["name"], "port": 0, "session": "QDIO DATA" if data else "QDIO CONTROL",
+                                 "ip": ("NONE" if not ips else ips[0] if len(ips) == 1 else "MULTIPLE") if data else "NONE",
+                                 "ips": ips if data else [], "vmacs": macs if data else [], "router": "NONE",
+                                 "entry": siu(part["name"], d["devnum"])})
+        return web.json_response({"chpid": chpid, "type": "OSE" if self.lcs(devs) else "OSD", "rows": rows,
+                                  "shared": bool(ctx["share"])})
 
     # ---------------------------------------- panel and manual configuration
     def ose(self, request, online=False):
@@ -1004,8 +1083,12 @@ class OsaFacilities:
         store = self.load(img, chpid, devs)
         ctx = self.ctx(img, devs, store)
         return web.json_response({
-            "chpid": chpid, "iid": f"{ctx['iid']:02X}", "lpar": img.name, "css": "00",
+            "chpid": chpid, "iid": f"{ctx['iid']:02X}", "lpar": img.name, "css": f"{ctx['css']:02X}",
             "units": [{"ua": ua, "device": dev} for ua, dev in sorted(ctx["uas"].items())],
+            "shared": bool(ctx["share"]),
+            "parts": [{"css": css, "iid": iid, "lpar": p["name"],
+                       "units": [{"ua": ua, "device": dev} for ua, dev in sorted(p["uas"].items())]}
+                      for (css, iid), p in sorted(ctx["parts"].items())],
             "panel": store["panel"], "panel_messages": store["panel_messages"],
             "validated_from": store["validated_from"] if store["validated"] else "",
             "active": store["active"], "default": store.get("default", False),
@@ -1048,9 +1131,16 @@ class OsaFacilities:
         store = self.load(img, chpid, devs)
         text = store["source"]
         if text is None:
-            text = to_source(store.get("active") or store["panel"], f"{self.se.cpc['name']}.{img.name} channel {chpid}")
+            text = to_source(store.get("active") or store["panel"], self.where(img, chpid))
+        sh = self.share(img, chpid)
         return web.json_response({"text": text, "messages": store["source_messages"],
-                                  "file": f"{img.name}-{chpid}-ose.txt"})
+                                  "file": f"shared-{sh['css']}-{chpid}-ose.txt" if sh else f"{img.name}-{chpid}-ose.txt"})
+
+    def where(self, img, chpid):
+        sh = self.share(img, chpid)
+        if sh:
+            return f"{self.se.cpc['name']} shared channel {sh['css']}.{chpid} ({', '.join(sorted(sh['parts']))})"
+        return f"{self.se.cpc['name']}.{img.name} channel {chpid}"
 
     async def put_source(self, request):
         """Edit source file (save the text), Import source file (the same with
@@ -1091,9 +1181,10 @@ class OsaFacilities:
     async def action(self, user, img, profile, action, body):
         """osa_* image actions; returns a dict for the response, or a Response."""
         se = self.se
-        chpid, devs, _ = self.channel(img, body.get("chpid", ""), online=action not in ("osa_activate", "osa_reset"))
+        chpid, devs, _ = self.channel(img, body.get("chpid", ""), online=action not in ("osa_activate", "osa_reset", "osa_shared"))
         where = f"{se.cpc['name']}.{img.name} channel {chpid}"
-        st = self.card_settings(profile, chpid)
+        st = self.card_settings(profile, chpid, img)
+        sh = None if self.is_osc(devs) else self.share(img, chpid)
         if self.is_osc(devs) and action != "osa_read_trace":
             return await self.osc.action(user, img, profile, action, chpid, devs, body)
         if action == "osa_trace":
@@ -1121,6 +1212,16 @@ class OsaFacilities:
             mac = str(body.get("hwaddr", "")).strip().upper().replace("-", ":")
             if mac and mac_error(mac):
                 return bad(400, mac_error(mac))
+            if sh:
+                # each partition of a shared port has its own MAC address
+                macs = self.se.osaport.settings(sh["key"]).setdefault("macs", {})
+                other = next((n for n, m in macs.items() if n != img.name and m and m == mac), None)
+                if other:
+                    return bad(409, f"{mac} is the MAC address of {other} on this shared port; give each partition its own.")
+                macs[img.name] = mac
+                se.config.save()
+                se.console.log_event(user, f"OSA Advanced Facilities: {where}: MAC address set to {mac or 'the default'}")
+                return {"mac": mac}
             self.set_statement(profile, devs, mac=mac)
             se.config.save()
             se.console.log_event(user, f"OSA Advanced Facilities: {where}: MAC address set to {mac or 'the default'}")
@@ -1130,6 +1231,26 @@ class OsaFacilities:
             if ctl is not None:
                 st["se_control"] = bool(ctl)
                 se.config.save()
+            if enable is not None and sh:
+                # the port is the channel's: every partition using it is affected
+                changed = []
+                for n in sorted(sh["parts"]):
+                    other = se.images.get(n)
+                    if other is None or not other.running or chpid in other.offline_chpids \
+                            or bool(enable) == (chpid not in other.osa_disabled):
+                        continue
+                    odevs = self.channel(other, chpid, online=False)[1]
+                    await se._configure(other, chpid, odevs, bool(enable), track=False)
+                    (other.osa_disabled.discard if enable else other.osa_disabled.add)(chpid)
+                    await other._hw("SE0022I", f"OSA channel {chpid} port 0 {'enabled' if enable else 'disabled'} "
+                                               f"(shared port, from {img.name})")
+                    changed.append(n)
+                se.osaport.poke()
+                if not changed:
+                    return {"unchanged": True}
+                se.console.log_event(user, f"OSA Advanced Facilities: {where}: shared port 0 {'enabled' if enable else 'disabled'} "
+                                           f"in {', '.join(changed)}")
+                return {"disabled": not enable, "partitions": changed}
             if enable is not None:
                 if bool(enable) == (chpid not in img.osa_disabled):
                     return {"unchanged": True}
@@ -1169,6 +1290,8 @@ class OsaFacilities:
                                 "options) or the source file (Manual configuration options) first.")
             cfg = store["validated"]
             ctx = self.ctx(img, devs, store)
+            if sh:
+                return await self.activate_shared(user, img, chpid, sh, store, cfg, ctx)
             path = self.oat_path(img, chpid)
             os.makedirs(os.path.dirname(path), exist_ok=True)
             with open(path + ".part", "w") as f:
@@ -1195,6 +1318,41 @@ class OsaFacilities:
                           + ("" if not store["activate_errors"] else ", with errors"))
             se.console.log_event(user, f"OSA/SF: {where}: configuration activated")
             return {"restarted": restarted, "errors": store["activate_errors"]}
+        if action == "osa_reset" and sh:
+            # the whole channel: its OAT, each partition's MAC address, the mode
+            sset = self.se.osaport.settings(sh["key"])
+            for k in ("macs", "oats", "mode", "se_control"):
+                sset.pop(k, None)
+            se.config.save()
+            paths = [self.store_path(img, chpid)] + [
+                os.path.join(se.data_dir, "oat", f"shared-{sh['key']}-{n}.oat") for n in sh["parts"]]
+            for p in paths:
+                try:
+                    os.remove(p)
+                except OSError:
+                    pass
+            for n in sorted(sh["parts"]):
+                other = se.images.get(n)
+                if other is not None and other.running and chpid not in other.offline_chpids:
+                    odevs = self.channel(other, chpid, online=False)[1]
+                    await se._configure(other, chpid, odevs, False, track=False)
+                    await se._configure(other, chpid, odevs, True, track=False)
+                    other.osa_disabled.discard(chpid)
+                    other.osa_debug.discard(chpid)
+            se.console.log_event(user, f"OSA Advanced Facilities: {self.where(img, chpid)}: reset to defaults")
+            return {"reset": True}
+        if action == "osa_shared":
+            if not sh:
+                return bad(409, f"Channel {chpid} is not shared: only a channel that more than one partition uses "
+                                "(IOCP Mode, CHPID ... SHARED) has a shared port.")
+            try:
+                se.osaport.set_settings(sh, ip=body.get("ip"), uplink=body.get("uplink"))
+            except ValueError as e:
+                return bad(400, str(e))
+            sset = se.osaport.settings(sh["key"])
+            se.console.log_event(user, f"OSA Advanced Facilities: {self.where(img, chpid)}: shared port settings: "
+                                       f"host address {sset.get('ip') or 'none'}, uplink {sset.get('uplink') or 'none'}")
+            return await se.osaport.status(sh)
         if action == "osa_reset":
             # Reset to defaults: the card's own default configuration (no OAT
             # file: one TCP/IP entry), no MAC override, auto-negotiate.
@@ -1215,6 +1373,57 @@ class OsaFacilities:
             se.console.log_event(user, f"OSA Advanced Facilities: {where}: reset to defaults")
             return {"reset": True}
         return bad(404, f"Unknown task {action}")
+
+    async def activate_shared(self, user, img, chpid, sh, store, cfg, ctx):
+        """Activate configuration on a shared OSE channel: each partition's
+        part of the OAT goes to its own Hercules OAT file, and the card is
+        restarted in every partition that uses it."""
+        se = self.se
+        oats = se.osaport.settings(sh["key"]).setdefault("oats", {})
+        for (css, iid), part in sorted(ctx["parts"].items()):
+            path = os.path.join(se.data_dir, "oat", f"shared-{sh['key']}-{part['name']}.oat")
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path + ".part", "w") as f:
+                f.write(hercules_oat(cfg, {"css": css, "iid": iid, "uas": part["uas"]},
+                                     f"{se.cpc['name']}.{part['name']} shared channel {sh['key']}"))
+            os.replace(path + ".part", path)
+            oats[part["name"]] = path
+        se.config.save()
+        store.update(active=copy.deepcopy(cfg), default=False, panel=copy.deepcopy(cfg), panel_messages=None,
+                     source=to_source(cfg, self.where(img, chpid)), source_messages=None, activate_errors=[],
+                     activated=time.time())
+        restarted = []
+        for n in sorted(sh["parts"]):
+            other = se.images.get(n)
+            if other is None or not other.running or chpid in other.offline_chpids or chpid in other.osa_disabled:
+                continue
+            mark = other.hw_messages[-1]["seq"] if other.hw_messages else 0
+            odevs = self.channel(other, chpid, online=False)[1]
+            await se._configure(other, chpid, odevs, False, track=False)
+            await se._configure(other, chpid, odevs, True, track=False)
+            restarted.append(n)
+            if not await self.started(other, odevs):
+                await asyncio.sleep(0.5)
+                store["activate_errors"] += [f"{n}: {m['id']} {m['text']}" for m in list(other.hw_messages)
+                                             if m["seq"] > mark and m["severity"] in "EW"] or \
+                                            [f"{n}: the card did not start. See the Hardware Messages of {n}."]
+        self.save(img, chpid, store)
+        for n in restarted:
+            await se.images[n]._hw("SE0021I", f"OSA/SF: configuration of shared channel {chpid} activated "
+                                              f"({len(cfg['entries'])} OAT entries, from {img.name})"
+                                              + ("" if not store["activate_errors"] else ", with errors"))
+        se.console.log_event(user, f"OSA/SF: {self.where(img, chpid)}: configuration activated")
+        return {"restarted": bool(restarted), "partitions": restarted, "errors": store["activate_errors"]}
+
+    async def shared_port(self, request):
+        """Shared port settings: the port (a host bridge), its settings and
+        each partition's interface on it."""
+        img, chpid, devs, profile = self.req(request, online=False)
+        sh = None if self.is_osc(devs) else self.share(img, chpid)
+        if not sh:
+            return bad(409, f"Channel {chpid} is not shared: only a channel that more than one partition uses "
+                            "(IOCP Mode, CHPID ... SHARED) has a shared port.")
+        return web.json_response(await self.se.osaport.status(sh))
 
     def set_statement(self, profile, devs, mac=None, oat=None):
         """Change the MAC address (mac) or OAT file (oat) options of a card's

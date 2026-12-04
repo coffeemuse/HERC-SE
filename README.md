@@ -34,8 +34,25 @@ Set `HERCULES_BIN` if Hercules is installed somewhere else. `build-hercules.sh`
 (and the container's Dockerfile) patch three things in Hercules' shared device
 support: the server listens on 127.0.0.1 only, a shared CKD device whose server
 cannot be reached does not crash its partition, and a restarted server numbers
-its clients so that partitions reconnecting to it keep their own identity. The
+its clients so that partitions reconnecting to it keep their own identity. A
+fourth patch makes CTCE devices ([CTC connections](#ctc-connections-hercules-ctce))
+listen on 127.0.0.1 only, and a fifth lets a Hercules that runs as a normal user
+create its network interfaces reliably (the wait for `hercifc` no longer fails when
+a signal interrupts it). The
 HMC needs Hercules too if you use its [Shared DASD Server](#shared-dasd-server-hmc-hercules-extension).
+
+Shared OSA-Express channels (IOCP Mode) join the partitions' interfaces on a
+host bridge, which needs `ip` (iproute2) and the CAP_NET_ADMIN capability in
+the SE. The container gives it to the SE as an ambient capability; on a host
+of your own, start the SE with it (it drops the capability for the Hercules
+processes it starts), for example:
+
+```sh
+sudo setpriv --reuid="$USER" --regid="$(id -g)" --init-groups \
+     --inh-caps=+net_admin --ambient-caps=+net_admin ./se.sh
+```
+
+or with `AmbientCapabilities=CAP_NET_ADMIN` in a systemd unit.
 
 ## Initial setup
 
@@ -617,6 +634,59 @@ Programmer to operate the hardware.
   |---|---|
   | ![Shared OSC channel: Edit sessions configuration](screenshots/78-shared-osc-sessions.png) | ![Shared OSC channel: Display client connections](screenshots/79-shared-osc-clients.png) |
 
+* **Shared OSA-Express channels (IOCP Mode).** An OSD or OSE channel path that
+  more than one partition of its channel subsystem can use
+  (`CHPID PATH=(CSS(0),D0),SHARED,TYPE=OSE`) has one port for all of them, as
+  on a real machine: each partition reaches the LAN through it, and the
+  partitions reach each other through it. Each partition here is its own
+  Hercules process with its own host interface, so the SE joins them:
+  * **The port** is a Linux bridge on the SE host (`hsb...`), made while at
+    least one of the partitions is active with the channel online and the port
+    enabled, and removed after. A layer-2 interface joins it: an LCS (OSE)
+    card's tap, and a QETH (OSD) card's tap when the operating system chooses
+    layer 2. A layer-3 QETH interface (a tun) cannot join a bridge: the SE
+    routes the IP addresses the operating system registers on the card to it,
+    and answers ARP for them on the port, which needs IP forwarding on in the
+    host (`net.ipv4.ip_forward=1`).
+  * **Device statements.** The SE names each partition's QETH interface
+    (`ifname hso...`) and takes the host-side options (`ipaddr`, `netmask`,
+    `hwaddr`, `ifname`) out of the statement: the port has the host's address.
+    Hercules names an LCS card's tap itself (it takes `-x` for a preconfigured
+    tap, which rules out the OAT and MAC address options); the SE finds the
+    name in Hercules' messages, and takes out the host routes LCS gives the
+    tap, as the port has the address.
+  * **Shared port settings** (a new function of the card-specific Advanced
+    Facilities window of a shared channel): the partitions with their host
+    interface, layer, state and registered IP addresses; the host's IP address
+    on the port (by default the `ipaddr`/`netmask` of the channel's device map
+    entry), and an uplink: a host interface joined to the port, to reach a LAN.
+    The interface that carries the host's default route is refused, as joining
+    it would cut the host off: use a second interface, or a veth or macvlan
+    made for this.
+  * **OSA/SF (OSE).** The channel has one configuration, as a shared OSA-ICC
+    channel has: Edit OAT entries lists the unit addresses of every partition
+    (by CSS and image ID), validation checks each entry against the partition
+    its CSS and IID name (506, 507, 508), and Activate configuration writes
+    each partition's part to its own Hercules OAT file and restarts the card
+    in every partition that uses it. Display OAT entries lists every
+    partition's entries, for OSD too (with the addresses each registered).
+  * **Per partition and per channel.** Each partition has its own MAC address
+    (Display or alter MAC address refuses one another partition has). Enable
+    or disable ports, Set card mode and Reset to defaults act on the channel,
+    in every partition that uses it. Global OSA Status gives a shared channel
+    one PCHID (F, its CSS and the CHPID) in every partition.
+  * Changing the host's network needs the CAP_NET_ADMIN capability (the
+    container gives it to the SE; see [Install](#install)). Without it each
+    partition keeps its own unconnected interface and the SE says so
+    (SE0083W). In profile mode (no IOCDS) each image's OSA channels stay its
+    own. The example `examples/shared-osa.iocp` defines partitions PRODA and
+    PRODB sharing OSA-ICC channel E0, OSE channel D0 and OSD channel D1, and
+    tape drives 0580-0581 on channel 06.
+
+  | | |
+  |---|---|
+  | ![Shared port settings](screenshots/83-shared-osa-port.png) | ![Shared OSE channel: Edit OAT entries](screenshots/84-shared-osa-oat.png) |
+
 * **System I/O Configuration Analyzer** (System Programmer, Service; CPC
   Configuration): the I/O configuration of the CPC's active images as a table,
   with the guide's views: PCHID Control Unit, PCHID Partition, Control Unit, Link
@@ -677,7 +747,28 @@ The HMC passes everything through to the right SE, streaming large files.
   mounted on each. Select a device and a file, then **Mount**; **Unload** empties a
   tape drive. Options are passed to Hercules (e.g. `ro`, or `ascii eof` for a card
   reader). This uses Hercules' `devinit`, so the operating system sees the volume
-  change as it would on real hardware.
+  change as it would on real hardware. For a tape drive whose own file is not
+  in the media library, the Media list also offers *the device's configured
+  file* (from its image profile or the IOCDS's device map).
+* **Serially shared tape.** A tape file is used by one partition at a time, as a
+  tape drive on a shared channel is assigned to one partition at a time on a real
+  machine (Hercules' ASSIGN works only inside one Hercules process, and two that
+  write one tape file damage it). The SE asks the active images which files
+  their tape drives hold now:
+  * Activation and Configure Channel Path On attach a tape drive whose file
+    another image holds with no tape, and say so (SE0084W). In IOCP Mode, give a
+    tape drive on a shared channel a file in the device map: the first partition
+    activated has it.
+  * Mount Media refuses a tape file another partition's drive holds, and names
+    the partition and device; its *In use elsewhere* column shows them too.
+  * The tape is free again once it is unloaded: by Mount Media, by the operating
+    system rewinding and unloading it (Hercules then closes the file), or by
+    deactivating the partition. Then mount it in the other partition.
+
+  This covers the partitions of one CPC; a tape file kept where two SEs can
+  reach it is not locked between them.
+
+  ![Mount Media: a tape drive whose file another partition holds](screenshots/85-shared-tape.png)
 
 * **Load from Removable Media or Server** (System Programmer, Service; Recovery,
   on an active image): the guide's task for loading an operating system or
@@ -844,7 +935,9 @@ The statements HERC-SE uses:
 * `CNTLUNIT CUNUMBR= PATH= UNIT=` and `IODEVICE ADDRESS=(0A80,4) UNIT=3390B
   CUNUMBR= PARTITION=/NOTPART=`: control units and devices. DASD (3390, 3380,
   FBA), tape, 3270 and 3287 (OSC), 3215, readers, punches and printers, OSA
-  (QETH on OSD paths in groups of three, LCS on OSE in pairs) and CTCs.
+  (QETH on OSD paths in groups of three, LCS on OSE in pairs) and CTCs (FCTC,
+  SCTC, BCTC), which the control units' `CUADD=` pair between partitions (see
+  [CTC connections](#ctc-connections-hercules-ctce)).
 
 Fixed-format input works as in IOCP (column 72 continues a statement, 73-80
 are sequence numbers); a statement also continues after a line ending in a
@@ -855,8 +948,10 @@ out, without failing the build. See `examples/two-partitions.iocp`.
 IOCP does not say which file a device uses, so the **Device Map** menu keeps
 that for the CPC by device number: a DASD's image file (required), a tape or
 card deck (optional), an OSA's Hercules options (`ifname`, `ipaddr` and so on)
-or a CTC's (required). OSA Advanced Facilities' MAC address and OAT changes go
-into the map too.
+or a CTC's (only for a CTC to something other than a partition of the CPC: a CTC
+with options in the map is defined with them instead of being paired). OSA Advanced Facilities' MAC address and OAT changes go
+into the map too, except on a [shared OSD or OSE channel](#channels-and-hardware), whose partitions
+share the map's entry: those are kept for each partition.
 
 ![Device Map](screenshots/70-iocp-devmap.png)
 
@@ -873,6 +968,66 @@ rebuilt IOCDS takes effect at the next power-on reset.
 | Reset profile | Channel paths |
 |---|---|
 | ![Reset profile IOCDS](screenshots/71-reset-iocds.png) | ![Channel Path Configuration](screenshots/69-iocds-chpids.png) |
+
+### CTC connections (Hercules CTCE)
+
+A channel-to-channel (CTC) connection joins a CTC device of one partition to a
+CTC device of another, for VTAM, XCF, TCP/IP or RSCS traffic between them. On a
+real CPC the two devices are on FICON (or ESCON) channels through a switch; here
+each partition is its own Hercules process, so the SE defines each end as a
+Hercules CTCE device and joins the pair over TCP. The SE chooses the ports and
+keeps them, so both ends always agree. A connection reaches a partition when it
+is next activated, and an end whose partner is not active yet waits for it.
+
+* **Profile Mode**: the image profile's **CTC** page lists the image's
+  connections, one row each: its device number, the partner image and its device
+  number, and whether the devices are FICON CTCs (FCTC). A connection is kept once
+  for the CPC and appears in both images' profiles; a connection within one image
+  (two of its devices joined) is allowed. A device number the image's I/O page
+  already uses is refused.
+* **IOCP Mode**: the IOCDS pairs the CTC devices, as a FICON CTC through a switch
+  does. Each partition has an FCTC (or SCTC, BCTC) control unit whose `CUADD=` is
+  the MIF image ID of the partition at the other end (two digits, CSS then MIF
+  image ID, for a partition of another CSS), and its devices pair with the
+  partner's devices that have the same unit address (`UNITADD=`, by default the
+  last two digits of the device number) on a control unit whose `CUADD=` names
+  this partition. A device that pairs with nothing is left out, with hardware
+  message SE0064W saying why. See `examples/fctc.iocp`:
+
+  ```
+           CNTLUNIT CUNUMBR=4000,PATH=((CSS(0),40)),UNIT=FCTC,CUADD=2
+           IODEVICE ADDRESS=(4000,4),CUNUMBR=4000,UNIT=FCTC,PART=(PRODA)
+           CNTLUNIT CUNUMBR=4100,PATH=((CSS(0),40)),UNIT=FCTC,CUADD=1
+           IODEVICE ADDRESS=(4100,4),CUNUMBR=4100,UNIT=FCTC,UNITADD=00,PART=(PRODB)
+  ```
+
+  An IOCDS built with an earlier version of HERC-SE has no `CUADD=` values: build
+  it again.
+* **Between CPCs** (HMC, Hercules extension): the HMC's **CTC Connections**
+  (Console Actions; changes by System Programmer, Service Representative can look)
+  names both ends as `CPC.IMAGE.DEVICE`. As with the [Shared DASD
+  Server](#shared-dasd-server-hmc-hercules-extension), the traffic goes through the
+  links the HMC already has to each SE (with their API tokens), and no port is
+  opened on any host. Each SE runs a relay on a loopback address for its end
+  (127.0.0.2 or 127.0.0.3, so the two ends can tell each other apart), listening
+  only while the partition at the other end is active; when its partition connects,
+  the SE asks the HMC, which joins the connection by websockets to the other SE,
+  and that SE connects to its own partition. The window shows which ends are active
+  and the connections each pair has.
+
+| CTC page | CTC Connections (HMC) |
+|---|---|
+| ![CTC page](screenshots/81-ctc-page.png) | ![CTC Connections](screenshots/82-ctc-connections.png) |
+
+Each end of a CTCE pair listens for the other. Stock Hercules listens on every
+interface, with no authentication, so anyone who reaches the port could take the
+connection; `build-hercules.sh` (and the container's Dockerfile) patch it to listen
+on 127.0.0.1 only. After an activation the SE checks where the image's CTC ports
+listen and posts hardware message SE0081W if one is reachable from the network.
+When two partitions' devices have the same device number on one CPC, Hercules
+cannot tell which end wins when both start a command at once; give the two ends
+different device numbers if the operating system uses the CTC in both directions
+at the same time.
 
 ## Testing with Linux
 
@@ -917,6 +1072,15 @@ boots under Hercules and runs interactively in Operating System Messages.
   does not), and each SE's listener for it is on 127.0.0.1. As with Shared I/O,
   any local user of the SE or HMC host who can open those ports can reach the
   shared volumes: run them on hosts whose users you trust with the DASD.
+* CTC connections: build Hercules with `build-hercules.sh` (or use the container),
+  so CTCE devices listen on 127.0.0.1 only; the SE warns (SE0081W) when they do
+  not. As with Shared I/O, a local user of the SE host can connect to those ports.
+* Shared OSA-Express ports: the SE with CAP_NET_ADMIN can change the host's
+  network. It changes only its own bridges (`hsb...`) and the interfaces of
+  the channel's partitions, plus the uplink a system programmer names in
+  Shared port settings; give the System Programmer and Service roles only to
+  people you would trust with the host's network. An uplink puts the
+  partitions on that LAN, with no filtering between them and it.
 * An OSC channel's physical ports accept TN3270E clients from anywhere that can
   reach the address they listen on, with no logon of their own: what a client sees
   is the operating system's console or terminal. Use client IP addresses and IP

@@ -9,8 +9,13 @@ DIR must be new (or empty): the consoles keep their configuration and data
 there.  The SEs listen on 9950 (CPC 03E5DE, a 2818-M10) and 9951 (CPC 0714C7,
 a 2828-H06), the HMC on 9960; all use the default user IDs and passwords.  The
 HMC's Shared DASD Server gives volume SHR100 to LINUX01 (03E5DE) and PRODA
-(0714C7).  CPC 0714C7 runs in IOCP Mode (examples/shared-osc.iocp): PRODA and
-PRODB share OSA-ICC channel E0, on port 3272.  Run it from the repository root,
+(0714C7).  CPC 0714C7 runs in IOCP Mode (examples/shared-osa.iocp): PRODA and
+PRODB share OSA-ICC channel E0, on port 3272, and OSA-Express channels D0
+(OSE) and D1 (OSD), whose shared ports are host bridges (this needs the
+CAP_NET_ADMIN capability), and tape drives 0580-0581 on channel 06: PRODA has
+the device map's tape, backup.aws, and PRODB's 0580 waits for it.  LINUX01 0E40 has a CTC
+connection to TEST02 0E41 (the CTC page of the image profile), and the HMC
+connects LINUX01 0E60 to PRODA 0E60 (CTC Connections).  Run it from the repository root,
 with Hercules in /opt/hercules (or HERCULES_BIN set).  capture.js then takes
 the screenshots.
 """
@@ -140,6 +145,8 @@ def configure(d):
     }
     for name, prof in images.items():
         se("PUT", f"{C}/images/{name}/profile", dict({"archmode": "z/Arch"}, **prof))
+    # A CTC connection between the two images (the CTC page of the profile)
+    se("PUT", f"{C}/images/LINUX01/profile", {"ctc": [{"devnum": "0E40", "partner": "TEST02", "partner_devnum": "0E41", "ficon": True}]})
     se("PUT", C + "/profiles/reset/PRODRST", {
         "description": "Production: both partitions", "partitions": ["LINUX01", "TEST02"], "load_delay": 0, "iocds": None,
         "shared_io": {"port": 3990, "devices": [{"statement": f"0B00 3390 {media}/shared.cckd", "partitions": None}]}})
@@ -185,9 +192,15 @@ def configure(d):
                                               "mainsize": 512, "numcpu": 1, "devices": ["0009 3215", "0FFF SYSG"]})
     se2("PUT", f"{C2}/images/PRODB/profile", {"archmode": "z/Arch", "description": "Production B", "lparnum": "02",
                                               "mainsize": 256, "numcpu": 1, "devices": ["0009 3215", "0FFF SYSG"]})
-    # IOCP Mode: the two partitions share OSA-ICC channel E0.
-    se2("PUT", C2 + "/iocds/A0/source", {"source": open(os.path.join(ROOT, "examples", "shared-osc.iocp")).read()})
+    # IOCP Mode: the two partitions share OSA-ICC channel E0 and OSA-Express
+    # channels D0 (OSE) and D1 (OSD).
+    se2("PUT", C2 + "/iocds/A0/source", {"source": open(os.path.join(ROOT, "examples", "shared-osa.iocp")).read()})
     se2("POST", C2 + "/iocds/A0/build")
+    # Tape drive 0580 on shared channel 06: one tape file, used by one partition at a time.
+    se2("POST", C2 + "/media", {"type": "tape", "name": "backup.aws", "volser": "BKP001", "labels": True})
+    se2("PUT", C2 + "/iocp-devmap", {"map": {"0580": {"file": d + "/se2/data/media/backup.aws", "options": ""},
+                                            "0D00": {"file": "", "options": "-n /dev/net/tun"},
+                                            "0D10": {"file": "", "options": "ipaddr 192.168.200.1 netmask 255.255.255.0"}}})
     se2("PUT", C2 + "/profiles/reset/SHRICC", {"description": "Both partitions, IOCDS A0", "partitions": ["PRODA", "PRODB"],
                                                   "load_delay": 0, "iocds": "A0"})
     se2("POST", C2 + "/profiles/assign", {"name": "SHRICC"})
@@ -214,6 +227,11 @@ def configure(d):
     if r.get("problems"):
         sys.exit(f"doclab: shared DASD: {r['problems']}")
     hmc("POST", "/api/shared-dasd/start")
+    # A CTC connection between partitions of the two CPCs, through the HMC.
+    r = hmc("PUT", "/api/ctc", {"pairs": [{"a": f"{CPC}.LINUX01.0E60", "b": f"{CPC2}.PRODA.0E60", "ficon": True,
+                                           "description": "XCF path between the CPCs"}]})
+    if r.get("problems"):
+        sys.exit(f"doclab: CTC: {r['problems']}")
     # The partitions pick up the device when they are next activated.
     se("POST", f"{C}/images/LINUX01/actions/deactivate", {}, ok=None)
     se("POST", f"{C}/images/LINUX01/actions/activate", {}, ok=None)
@@ -233,6 +251,13 @@ def configure(d):
                      {"index": 3, "css": 0, "iid": 2, "device": "0700", "lu": "PRODBCON", "type": 2, "dhd": 60},
                      {"index": 4, "css": 0, "iid": 2, "device": "0701", "lu": "PRODBTRM", "type": 1}], "validate": True})
     se2("POST", f"{C2}/images/PRODB/actions/osa_activate", {"chpid": "E0"})
+    # The shared OSE port: one OAT for both partitions, the host's address on the port.
+    se2("PUT", f"{C2}/images/PRODA/osa/D0/config", {"entries": [
+        {"css": 0, "iid": 1, "ua": "00", "port": 0, "type": "TCPIP", "router": "PRIMARY", "ips": ["192.168.201.2"]},
+        {"css": 0, "iid": 2, "ua": "00", "port": 0, "type": "TCPIP", "router": "SECONDARY", "ips": ["192.168.201.3"]}],
+        "validate": True})
+    se2("POST", f"{C2}/images/PRODA/actions/osa_activate", {"chpid": "D0"})
+    se2("POST", f"{C2}/images/PRODA/actions/osa_shared", {"chpid": "D0", "ip": "192.168.201.1/24", "uplink": ""}, ok=None)
     se("POST", f"{C}/images/LINUX01/shadow/0A80/checkpoint")      # a DASD shadow file
     # Two "discs" of software in the media library, the first in LINUX01's
     # virtual DVD drive (Change Removable Media), as during an installation.

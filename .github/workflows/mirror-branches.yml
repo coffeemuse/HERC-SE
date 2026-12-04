@@ -1,0 +1,37 @@
+# Keep the Docker branches in step with the branches they mirror:
+#   main -> docker      (main plus the container/ build files)
+#   dev  -> docker-dev  (dev plus the container/ build files)
+# A push to main or dev is merged into its Docker branch.  The merge is
+# pushed with the workflow's own token, which starts no other workflow.
+name: Mirror to the Docker branches
+
+on:
+  push:
+    branches: [main, dev]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: mirror-to-${{ github.ref_name == 'main' && 'docker' || 'docker-dev' }}
+  cancel-in-progress: false
+
+jobs:
+  merge:
+    if: github.ref_name == 'main' || github.ref_name == 'dev'
+    runs-on: ubuntu-latest
+    env:
+      SOURCE: ${{ github.ref_name }}
+      TARGET: ${{ github.ref_name == 'main' && 'docker' || 'docker-dev' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Merge the branch into its Docker branch
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
+          git checkout "$TARGET"
+          git merge --no-edit -m "Merge $SOURCE into $TARGET" "origin/$SOURCE"
+          git push origin "$TARGET"

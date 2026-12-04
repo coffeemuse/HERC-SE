@@ -30,6 +30,9 @@ from .osa import OsaFacilities
 from .reset import ResetProfiles
 from .shared_io import SharedIO
 from .hmc_shared import SEEndpoint
+from .ctc import CtcSE
+from .osaport import OsaPorts
+from .tapelock import TapeLock
 from . import iocp
 from .schedule import Scheduler
 from .profile_data import ProfileData
@@ -154,9 +157,12 @@ class SupportElement:
             self._make_image(name)
         self.media = MediaLibrary(self)
         self.osa = OsaFacilities(self)
+        self.osaport = OsaPorts(self)
+        self.tapelock = TapeLock(self)
         self.reset = ResetProfiles(self)
         self.shared_io = SharedIO(self)
         self.hmc_shared = SEEndpoint(self)
+        self.ctc = CtcSE(self)
         self.io_config = iocp.IOConfig(self)
         self.schedule = Scheduler(self)
         self.profile_data = ProfileData(self)
@@ -252,7 +258,7 @@ class SupportElement:
             out.append({"id": chpid, "status": status, "devices": devs, "type": ctype})
         return out
 
-    def device_lines(self, name: str) -> tuple[list, list]:
+    def device_lines(self, name: str, choose_ports: bool = False) -> tuple[list, list]:
         """The device statements an image is activated with, and any problems:
         its image profile's I/O page, or in IOCP Mode the active IOCDS's
         devices for the partition (with the device map's files; the SYSG
@@ -268,7 +274,7 @@ class SupportElement:
             problems.append(f"Partition {name} is not defined in the active IOCDS {self.cpc.get('iocds_active')}")
         else:
             devs, problems = iocp.partition_devices(cfg, name, self.io_config.devmap)
-            lines = [d["statement"] for d in devs if d["statement"]]
+            lines = self.osaport.member_lines(name, [d["statement"] for d in devs if d["statement"]])
             lines += [l for l in prof.get("devices", []) if len(l.split()) > 1 and l.split()[1].upper() == "SYSG"]
         own = {d["devnum"] for d in profile_devices(lines)}
         lines += [l for l in self.shared_io.client_lines(name) if l.split()[0] not in own]
@@ -281,7 +287,8 @@ class SupportElement:
                 own.add(l.split()[0])
                 lines.append(l)
         problems += self.hmc_shared.problems(name)
-        return lines, problems
+        ctc, more = self.ctc.lines(name, own, choose=choose_ports)    # CTC connections (CTCE)
+        return lines + ctc, problems + more
 
     def image_devices(self, name: str) -> list:
         """An image's devices (profile_devices entries), with the channel path
@@ -334,6 +341,7 @@ class SupportElement:
         self.reset.routes(r)
         self.shared_io.routes(r)
         self.hmc_shared.routes(r)
+        self.ctc.routes(r)
         self.io_config.routes(r)
         self.schedule.routes(r)
         self.profile_data.routes(r)
@@ -436,12 +444,33 @@ class SupportElement:
             if bad:
                 return web.json_response({"error": f"Option not allowed: {bad[0]}"}, status=400)
             name = str(body.get("media", "")).strip()
-            if name:
-                path = self.media.path(name)
-                if not os.path.isfile(path):
-                    return web.json_response({"error": f"{name} is not in the media library"}, status=400)
-                await img.command(" ".join(["devinit", devnum, path, *options]))
-                img.mounted[devnum] = path
+            if name or body.get("configured"):
+                if name:
+                    path = self.media.path(name)
+                    if not os.path.isfile(path):
+                        return web.json_response({"error": f"{name} is not in the media library"}, status=400)
+                else:
+                    # the device's own file (image profile, or the IOCDS's device map)
+                    path = devs[devnum]["file"]
+                    if not path:
+                        return web.json_response({"error": f"Device {devnum} has no file in its configuration"}, status=400)
+                    if not os.path.isfile(path):
+                        return web.json_response({"error": f"{path} does not exist"}, status=400)
+                    name = os.path.basename(path)
+                async with self.tapelock.lock:
+                    if cls == "tape":
+                        h = await self.tapelock.holder(path, img.name, devnum)
+                        if h and h[0] == img.name:
+                            return web.json_response({"error": f"{name} is already mounted on device {h[1]} of this "
+                                                      "partition. Unload it there first."}, status=409)
+                        if h:
+                            return web.json_response({"error": f"{name} is mounted on {h[0]} {h[1]}. A tape file is used by one "
+                                                      f"partition at a time: unload it on {h[0]} first (Mount Media, or "
+                                                      "the operating system's rewind and unload)."}, status=409)
+                    await img.command(" ".join(["devinit", devnum, path, *options]))
+                    img.mounted[devnum] = path
+                    if cls == "tape":
+                        await img.query(f"devlist {devnum}", limit=1.5)
                 self.console.log_event(user, f"Mounted {name} on {self.cpc['name']}.{img.name} {devnum}")
             else:
                 if cls != "tape":
@@ -462,7 +491,8 @@ class SupportElement:
                 return web.json_response({"error": f"The image has no channel path {chpid}"}, status=400)
             if online == (chpid not in img.offline_chpids):
                 return web.json_response({"ok": True, "unchanged": True})
-            await self._configure(img, chpid, devs, online)
+            async with self.tapelock.lock:     # serially shared tape
+                await self._configure(img, chpid, devs, online)
             await img._hw("SE0020I", f"Channel path {chpid} configured {'on' if online else 'off'} ({len(devs)} device(s))")
             self.console.log_event(user, f"Configured channel path {chpid} of {self.cpc['name']}.{img.name} {'on' if online else 'off'}")
             await self._emit({"type": "inventory"})
@@ -623,22 +653,29 @@ class SupportElement:
         cfg = self.io_config.active()
         if cfg is not None and img.name not in cfg["partitions"]:
             raise RuntimeError(f"Partition {img.name} is not defined in the active IOCDS {self.cpc.get('iocds_active')}")
-        lines, problems = self.device_lines(img.name)
-        prof["devices"] = self.shadow.add_sf(img.name, lines)     # DASD shadow files (Hercules extension)
+        lines, problems = self.device_lines(img.name, choose_ports=True)
         if self.shared_io.client_lines(img.name):
             await self.shared_io.ensure(img.name)
-        img.mounted = {}
         img.removable = None
         img.offline_chpids = set()
         img.osa_debug = set()
         img.osa_disabled = set()
         await self.osa.osc.stop(img)      # cards left from an image that ended on its own
-        await img.activate(prof)
+        async with self.tapelock.lock:    # serially shared tape: one image per tape file
+            lines, busy, empty = await self.tapelock.activation_lines(img.name, lines)
+            prof["devices"] = self.shadow.add_sf(img.name, lines)     # DASD shadow files (Hercules extension)
+            img.mounted = dict(empty)
+            await img.activate(prof)
+            await img.query("devlist 0000", limit=1.5)    # the configuration is read before the lock goes
         for text in problems:
             await img._hw("SE0064W", f"I/O configuration: {text}")
+        for text in busy:
+            await img._hw("SE0084W", text)
         if self.hao.rules(img.name):
             await self.hao.apply(img)                              # Automatic Operator (Hercules extension)
         await self.osa.osc.start(img)
+        self.osaport.poke()
+        asyncio.create_task(self.ctc.check_exposed(img, lines))
         ld = profile.get("load", {})
         if load and profile.get("auto_load") and ld.get("address"):
             await asyncio.sleep(1.5)
@@ -649,6 +686,7 @@ class SupportElement:
         await self.osa.osc.stop(img)
         await img.deactivate()
         img.removable = None
+        self.osaport.poke()
 
     async def load_result(self, lid) -> tuple:
         """Wait for a load started by _start_load: (ok, text)."""
@@ -793,21 +831,41 @@ class SupportElement:
             d["options"] = configured.get(d["devnum"], {}).get("options", "")
             d["media"] = os.path.basename(d["file"]) if d["file"].startswith(self.media.dir + os.sep) else ""
             d["shared"] = bool(configured.get(d["devnum"], {}).get("shared"))
+            d["configured"] = configured.get(d["devnum"], {}).get("file", "")
+        if live and request.query.get("holders"):
+            # serially shared tape: which other image holds a drive's configured file
+            held = await self.tapelock.held(skip=img.name)
+            for d in devs:
+                h = held.get(os.path.realpath(d["configured"])) if d["class"] == "tape" and d["configured"] else None
+                if h:
+                    d["held_by"] = f"{h[0]} {h[1]}"
         return web.json_response({"live": live, "devices": sorted(devs, key=lambda d: d["devnum"])})
 
     async def _configure(self, img, chpid, devs, online, track=True):
         """Configure a channel path's devices off (detach) or on (attach from
         the profile, with any media mounted since)."""
+        held = await self.tapelock.held(skip=img.name) if online and any(
+            device_class(d["type"]) == "tape" for d in devs) else {}
         for d in devs:
             if online:
                 args = list(d["args"])
                 if d["devnum"] in img.mounted:
                     m = img.mounted[d["devnum"]] or "*"
                     args = [m] + (args[1:] if args and (args[0].startswith("/") or args[0] == "*") else args)
+                if device_class(d["type"]) == "tape" and args and args[0].startswith("/") \
+                        and os.path.realpath(args[0]) in held:
+                    other, odev = held[os.path.realpath(args[0])]
+                    await img._hw("SE0084W", f"Tape device {d['devnum']}: {os.path.basename(args[0])} is mounted on "
+                                             f"{other} {odev}; the device is attached with no tape")
+                    args = ["*"] + args[1:]
+                    img.mounted[d["devnum"]] = ""
                 await img.command(" ".join(["attach", d["devnum"], d["type"], *args]))
             elif parse_devlist(await img.query(f"devlist {d['devnum']}")):
                 # detaching one device of a group can take its partners with it
                 await img.command(f"detach {d['devnum']}")
+            if not online:
+                img.ifaces.pop(d["devnum"], None)
+        self.osaport.poke()
         if not track:
             return
         img.osa_disabled.discard(chpid)
@@ -971,6 +1029,9 @@ class SupportElement:
         out["processors"] = ptypes.of_profile(prof)
         out["processor_types"] = {m: ptypes.allowed(m, self.cpc.get("type", "")) for m in ptypes.MODES}
         out["generated_config"] = build_config(dict(prof, cpuserial=self.cpc.get("serial"), lparname=name))
+        out["ctc"] = self.ctc.rows(name)
+        out["ctc_remote"] = self.ctc.remote_rows(name)
+        out["ctc_iocp"] = self.io_config.active() is not None
         return web.json_response(out)
 
     def build_profile(self, body: dict, base: dict) -> dict:
@@ -1057,10 +1118,13 @@ class SupportElement:
         body = await request.json()
         try:
             prof = self.build_profile(body, self.config.data["images"].get(name, {}))
+            pairs = self.ctc.check_rows(name, body["ctc"], prof.get("devices", [])) if "ctc" in body else None
         except ValueError as e:
             return web.json_response({"error": str(e)}, status=400)
         new = name not in self.config.data["images"]
         self.config.data["images"][name] = prof
+        if pairs is not None:
+            self.ctc.set_pairs(pairs)
         self.config.save()
         if name not in self.images:
             self._make_image(name)
@@ -1188,10 +1252,16 @@ class SupportElement:
         if self.console.configured:
             await self.reset.power_restored()
         await self.hmc_shared.start()
+        self.ctc.start()
+        self.osaport.start()
         self.schedule.start()
 
     async def shutdown(self, app):
         await self.schedule.stop()
+        try:
+            await self.osaport.stop()        # the shared OSA ports' bridges
+        except Exception:
+            pass
         for img in self.images.values():
             if img.running:
                 try:
@@ -1200,6 +1270,7 @@ class SupportElement:
                     pass
         await self.shared_io.stop()
         await self.hmc_shared.stop()
+        await self.ctc.stop()
 
 
 def free_port() -> int:

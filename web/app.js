@@ -2024,7 +2024,48 @@ function osaCardSpecific(o, r) {
     ] : []),
     { label: "Debug utilities...", disabled: NOT_EMULATED },
     { label: "Display OAT entries...", run: () => osaDisplayOat(o) },
+    ...(r.shared ? [{ label: "Shared port settings...", run: () => osaSharedPort(o) }] : []),
   ], { keep: true });
+}
+
+// Shared port settings (a HERC-SE extension): the port of an OSD or OSE
+// channel that several partitions share is a bridge on the host, with each
+// partition's interface on it.
+async function osaSharedPort(o) {
+  const title = osaTitle("Shared Port Settings", o);
+  let r;
+  try { r = await api("GET", osaPath(o, "/shared")); } catch (e) { return showError(e.message, title); }
+  const ip = h("input", { type: "text", value: r.ip, placeholder: "192.168.200.1/24", style: { width: "14em" } });
+  const up = h("input", { type: "text", value: r.uplink, placeholder: "none", style: { width: "10em" } });
+  const body = h("tbody"), info = h("div"), probs = h("div", { class: "error" }), err = h("div", { class: "error" });
+  const n = (v) => (v == null ? "-" : String(v));
+  function draw() {
+    info.replaceChildren(kv([["Channel ID:", `${r.css}.${r.chpid} (${r.type}), shared`], ["Port:", `host bridge ${r.bridge} (${r.up ? "up" : "not made: no partition uses the port"})`],
+      ["Packets through the port:", `${n(r.stats.rx_packets)} received, ${n(r.stats.tx_packets)} sent by the host`]]));
+    body.replaceChildren(...r.rows.map((x) => h("tr", {}, h("td", {}, x.partition), h("td", {}, x.mif), h("td", {}, x.iface || "-"),
+      h("td", {}, x.layer ? `Layer ${x.layer}` : "-"), h("td", {}, x.state), h("td", {}, x.ips.join(", ") || "-"))));
+    probs.replaceChildren(...r.problems.map((p) => h("div", {}, p)));
+  }
+  const win = WM.create({
+    title, width: 720, height: 530, icon: ICONS.osa,
+    content: (c) => c.append(h("div", { class: "ext-banner" }, "Hercules extension: this task is not in the operations guides."), info,
+      h("div", { class: "listbox sunken", style: { flex: 1, minHeight: "7em" } }, h("table", { class: "details" },
+        h("thead", {}, h("tr", {}, ...["Partition", "MIF ID", "Host interface", "Mode", "State", "Registered IP addresses"].map((t) => h("th", {}, t)))), body)),
+      probs,
+      h("div", { class: "form" }, ...field("Host IP address", ip, "the host's address on the port, with the prefix length; empty: none"),
+        ...field("Uplink interface", up, "a host interface joined to the port, to reach a LAN; empty: none")),
+      h("p", { class: "hint" }, "A layer-2 interface (LCS, or QDIO when the operating system chooses layer 2) joins the port. A layer-3 QDIO interface cannot: " +
+        "the host routes the addresses the operating system registers to it. The settings are kept for the channel and used by every partition that shares it."),
+      err,
+      h("div", { class: "buttons" }, h("button", { class: "default", onclick: apply }, "Apply"), h("button", { onclick: refresh }, "Refresh"),
+        h("button", { onclick: () => win.close() }, "Close"))),
+  });
+  draw();
+  async function refresh() { try { r = await api("GET", osaPath(o, "/shared")); err.textContent = ""; draw(); } catch (e) { err.textContent = e.message; } }
+  async function apply() {
+    try { r = await osaAction(o, "osa_shared", { ip: ip.value.trim(), uplink: up.value.trim() }); err.textContent = ""; draw(); }
+    catch (e) { err.textContent = e.message; }
+  }
 }
 
 async function osaPortStatus(o) {
@@ -2090,9 +2131,10 @@ async function osaEnablePorts(o) {
       h("div", { class: "buttons" }, h("button", { class: "default", onclick: go }, "OK"), h("button", { onclick: () => win.close() }, "Cancel"))),
   });
   function go() {
-    osaAction(o, "osa_port", { enable: en.checked, se_control: con.checked }).then(() => { win.close();
-      messageBox(title, `Port 0 of channel ${osaChan(o)} is ${en.checked ? "enabled" : "disabled"}.` +
-        (dis.checked ? " The card's devices are detached from the image until the port is enabled." : ""), [["OK"]], { width: 460, height: 200 }); })
+    osaAction(o, "osa_port", { enable: en.checked, se_control: con.checked }).then((x) => { win.close();
+      messageBox(title, `Port 0 of channel ${osaChan(o)} is ${en.checked ? "enabled" : "disabled"}` +
+        (x.partitions ? ` in ${x.partitions.join(", ")} (a shared port).` : ".") +
+        (dis.checked ? ` The card's devices are detached ${x.partitions ? "from those partitions" : "from the image"} until the port is enabled.` : ""), [["OK"]], { width: 460, height: 210 }); })
       .catch(osaFail(title));
   }
 }
@@ -2144,30 +2186,34 @@ async function osaEditOat(o) {
   const title = osaTitle("Edit OAT Entries", o);
   const cfg = await osaConfig(o, title); if (!cfg) return;
   let entries = cfg.panel.entries.map((e) => ({ ...e, ips: [...(e.ips || [])] }));
-  const iid = parseInt(cfg.iid, 16);
+  // a shared channel lists the unit addresses of every partition that uses it
+  const parts = cfg.parts || [{ css: parseInt(cfg.css, 16), iid: parseInt(cfg.iid, 16), lpar: cfg.lpar, units: cfg.units }];
+  const partOf = (e) => parts.find((p) => p.css === e.css && p.iid === e.iid && p.units.some((u) => u.ua === e.ua));
   const body = h("tbody"), name = "oat-" + Math.random().toString(36).slice(2);
   let rows = [], cur = 0;
-  const devOf = (ua) => cfg.units.find((u) => u.ua === ua)?.device;
+  const devOf = (p, ua) => p.units.find((u) => u.ua === ua)?.device;
   const ua2 = (ua) => (parseInt(ua, 16) + 1).toString(16).toUpperCase().padStart(2, "0");
   function build() {
     rows = [];
-    const covered = new Set();
-    for (const u of cfg.units) {
-      if (covered.has(u.ua)) continue;
-      const e = entries.find((x) => x.css === 0 && x.iid === iid && x.ua === u.ua);
-      if (e && e.type === "TCPIP") covered.add(ua2(u.ua));
-      rows.push({ ua: u.ua, css: 0, iid, e });
+    for (const p of parts) {
+      const covered = new Set();
+      for (const u of p.units) {
+        if (covered.has(u.ua)) continue;
+        const e = entries.find((x) => x.css === p.css && x.iid === p.iid && x.ua === u.ua);
+        if (e && e.type === "TCPIP") covered.add(ua2(u.ua));
+        rows.push({ ua: u.ua, css: p.css, iid: p.iid, e, part: p });
+      }
     }
-    for (const e of entries) if (!(e.css === 0 && e.iid === iid && cfg.units.some((u) => u.ua === e.ua))) rows.push({ ua: e.ua, css: e.css, iid: e.iid, e });
+    for (const e of entries) if (!partOf(e)) rows.push({ ua: e.ua, css: e.css, iid: e.iid, e });
     cur = Math.min(cur, rows.length - 1);
     body.replaceChildren(...rows.map((r, i) => {
-      const e = r.e, mine = r.css === 0 && r.iid === iid;
+      const e = r.e, mine = !!r.part;
       const uas = e?.type === "TCPIP" ? `${r.ua}, ${ua2(r.ua)}` : r.ua;
-      const devs = mine ? (e?.type === "TCPIP" ? [devOf(r.ua), devOf(ua2(r.ua)) || "----"] : [devOf(r.ua)]).join(", ") : "----";
+      const devs = mine ? (e?.type === "TCPIP" ? [devOf(r.part, r.ua), devOf(r.part, ua2(r.ua)) || "----"] : [devOf(r.part, r.ua)]).join(", ") : "----";
       const radio = h("input", { type: "radio", name, checked: i === cur, onchange: () => { cur = i; } });
       return h("tr", { onclick: () => { cur = i; radio.checked = true; } },
         h("td", {}, radio), h("td", {}, r.css.toString(16).toUpperCase().padStart(2, "0")), h("td", {}, r.iid.toString(16).toUpperCase().padStart(2, "0")),
-        h("td", {}, uas), h("td", {}, devs), h("td", {}, mine ? cfg.lpar : "UNKNOWN"), h("td", {}, e ? String(e.port) : ""),
+        h("td", {}, uas), h("td", {}, devs), h("td", {}, mine ? r.part.lpar : "UNKNOWN"), h("td", {}, e ? String(e.port) : ""),
         h("td", {}, e ? (e.type === "TCPIP" ? "TCP/IP" : "SNA") : ""),
         h("td", {}, !e ? "" : e.type === "SNA" ? "N/A" : !e.ips.length ? "NONE" : e.ips.length === 1 ? e.ips[0] : "MULTIPLE"),
         h("td", {}, !e ? "" : e.type === "SNA" ? "N/A" : ROUTER_LABEL[e.router] || "None"));
@@ -2215,7 +2261,7 @@ function osaEditEntry(o, cfg, row, type, done) {
   const port = h("input", { type: "number", min: 0, max: 1, value: e ? e.port : 0, style: { width: "4em" } });
   const css = h("select", {}, ...[0, 1, 2, 3].map((n) => h("option", { value: n, selected: n === row.css }, hex2(n))));
   const iid = h("select", {}, ...[...Array(16).keys()].map((n) => h("option", { value: n, selected: n === row.iid }, hex2(n))));
-  const uas = [...new Set([...cfg.units.map((u) => u.ua), row.ua])].sort();
+  const uas = [...new Set([...(row.part || cfg).units.map((u) => u.ua), row.ua])].sort();
   const ua = h("select", {}, ...uas.map((u) => h("option", { selected: u === row.ua }, u)));
   const fields = [...field("Port Number", port), ...field("CSS", css), ...field("Image Number", iid), ...field("Unit Address", ua)];
   let router, ips = [];
@@ -2419,7 +2465,7 @@ async function osaActivate(o) {
   try {
     const r = await osaAction(o, "osa_activate");
     const b = await messageBox(title, r.errors.length ? `The configuration was activated, but the card did not start. Select Display activate configuration errors.`
-      : `The configuration of channel ${osaChan(o)} is active.${r.restarted ? "" : " The card uses it when the image is activated or the channel is configured on."}`,
+      : `The configuration of channel ${osaChan(o)} is active.${r.partitions?.length ? ` The card was restarted in ${r.partitions.join(", ")}.` : r.restarted ? "" : " The card uses it when the image is activated or the channel is configured on."}`,
       r.errors.length ? [["OK", false], ["Display Errors", true]] : [["OK", false]], { width: 480, height: 210, error: r.errors.length > 0 });
     if (b) osaActivateErrors(o);
   } catch (e) { showError(e.message, title); }
@@ -3009,7 +3055,7 @@ async function globalOsaStatus(sel) {
     const body = h("tbody"), err = h("div", { class: "error" });
     let rows = [], cur = null;
     const COLS = [["PCHID", "pchid"], ["Status", "status"], ["CSS.CHPID", "css_chpid"], ["Partition", "partition"], ["Type", "type"],
-      ["Card", "card"], ["Devices", "devices"], ["Port 0", "port"], ["MAC address", "mac"]];
+      ["Card", "card"], ["Devices", "devices"], ["Port 0", "port"], ["MAC address", "mac"], ["Shared", "shared_by"]];
     const draw = () => body.replaceChildren(...(rows.length ? rows.map((r) => {
       const tr = h("tr", { class: cur === r ? "sel" : "", onclick: () => { cur = r; draw(); }, ondblclick: () => { cur = r; details(); } },
         ...COLS.map(([, k]) => h("td", {}, r[k] || "-")));
@@ -3017,6 +3063,7 @@ async function globalOsaStatus(sel) {
     }) : [h("tr", {}, h("td", { colspan: COLS.length }, "This CPC has no networking OSA channels."))]));
     const fill = async () => {
       try { rows = (await api("GET", `/api/cpcs/${encodeURIComponent(cpc.id)}/osa-status`)).rows; } catch (e) { return showError(e.message, T); }
+      for (const r of rows) r.shared_by = r.shared ? `${r.shared} partitions` : "No";
       cur = rows.find((r) => cur && r.partition === cur.partition && r.chpid === cur.chpid) || rows[0] || null;
       draw();
     };
@@ -3026,7 +3073,7 @@ async function globalOsaStatus(sel) {
       let d;
       try { d = await api("GET", `/api/cpcs/${encodeURIComponent(cpc.id)}/osa-status/${encodeURIComponent(cur.partition)}/${cur.chpid}`); }
       catch (e) { err.textContent = e.message; return; }
-      const kvs = [["PCHID", d.pchid], ["CSS.CHPID", `0.${d.chpid}`], ["Partition", d.partition], ["Channel status", d.status],
+      const kvs = [["PCHID", d.pchid], ["CSS.CHPID", `${cur.css_chpid || "0." + d.chpid}`], ["Partition", d.partition], ["Channel status", d.status],
         ["Type", d.type], ["Devices", d.devices.join(", ")]];
       if (d.port) {
         kvs.push(["Card description", d.description], ["LAN port type", d.lan_port_type], ["Code level", [].concat(d.code_level || [])[0] || "-"],
@@ -3034,6 +3081,7 @@ async function globalOsaStatus(sel) {
           ["Universal MAC address", d.params.universal_mac], ["Active speed/mode", d.params.active_mode],
           ["Packets transmitted", String(d.params.tx_packets ?? "-")], ["Packets received", String(d.params.rx_packets ?? "-")],
           ["Device statement", d.params.statement]);
+        if (d.shared) kvs.push(["Shared port", `host bridge ${d.shared.bridge}, for ${d.shared.partitions.join(", ")}`]);
       } else kvs.push(["Device statement", d.statement], ["Note", "More is shown while the channel is operating."]);
       const dw = WM.create({
         title: `Global OSA Status Details - ${d.partition} CHPID ${d.chpid}`, width: 680, height: d.port ? 520 : 320, icon: ICONS.globalOsa,
@@ -3044,7 +3092,7 @@ async function globalOsaStatus(sel) {
     const win = WM.create({
       title: T, width: 900, height: 420, icon: ICONS.globalOsa,
       content: (c) => c.append(
-        h("p", { class: "hint", style: { margin: "0 0 6px" } }, "PCHIDs are numbered from the partition number and the CHPID, as in the I/O Configuration Analyzer."),
+        h("p", { class: "hint", style: { margin: "0 0 6px" } }, "PCHIDs are numbered from the partition number and the CHPID, as in the I/O Configuration Analyzer; a shared channel's PCHID is F, its CSS and the CHPID, the same in every partition."),
         h("div", { class: "listbox sunken", style: { flex: 1 } }, h("table", { class: "details" },
           h("thead", {}, h("tr", {}, ...COLS.map(([t]) => h("th", {}, t)))), body)), err,
         h("div", { class: "buttons right" }, h("button", { onclick: details }, "Details..."), h("button", { onclick: fill }, "Refresh"),
@@ -4017,6 +4065,95 @@ async function sharedDasdServer() {
   return win;
 }
 
+// CTC Connections (HMC, Hercules extension): CTC connections between
+// partitions of different CPCs, carried through the Support Elements' links.
+async function ctcConnections() {
+  const T = "CTC Connections";
+  const edit = can("ctc_connections_change");
+  let data = null, chosen = -1;
+  const body = h("tbody");
+  const strip = (p) => ({ a: p.a, b: p.b, ficon: p.ficon, description: p.description });
+  function show(r) {
+    data = r;
+    chosen = Math.min(chosen, r.pairs.length - 1);
+    body.replaceChildren(...r.pairs.map((p, i) => h("tr", { class: i === chosen ? "sel" : "", onclick: () => { chosen = i; show(data); }, ondblclick: () => edit && dialog(i) },
+      h("td", {}, p.a), h("td", {}, p.b), h("td", {}, p.ficon ? "Yes" : "No"),
+      h("td", {}, p.active.length === 2 ? "Both" : p.active.join(", ") || "None"), h("td", { class: "num" }, String(p.connections)),
+      h("td", {}, p.description || ""))));
+  }
+  const fill = async () => { try { show(await api("GET", "/api/ctc")); } catch (e) { showError(e.message, T); } };
+  async function put(pairs) {
+    try {
+      const r = await api("PUT", "/api/ctc", { pairs });
+      show(r);
+      const bad = Object.entries(r.problems || {});
+      if (bad.length) showError("Some Support Elements did not take the change:\n\n" + bad.map(([c, e]) => `${c}: ${e}`).join("\n"), T);
+      return true;
+    } catch (e) { showError(e.message, T); return false; }
+  }
+  function endPicker(v) {
+    const [c0, i0, d0] = (v || "..").split(".");
+    const cpcSel = h("select"), imgSel = h("select");
+    const dev = h("input", { type: "text", value: d0 || "", maxlength: 4, class: "mono", style: { width: "5em" } });
+    const imgs = () => {
+      const c = data.cpcs.find((x) => x.name === cpcSel.value);
+      const names = [...(c ? c.images : [])];
+      if (i0 && cpcSel.value === c0 && !names.includes(i0)) names.push(i0);
+      imgSel.replaceChildren(...names.map((n) => h("option", { selected: n === i0 }, n)));
+    };
+    const cpcs = data.cpcs.map((c) => c.name);
+    if (c0 && !cpcs.includes(c0)) cpcs.push(c0);
+    cpcSel.replaceChildren(...cpcs.map((n) => h("option", { selected: n === c0 }, n)));
+    cpcSel.onchange = imgs;
+    imgs();
+    return { el: h("span", {}, cpcSel, " ", imgSel, " device ", dev),
+      value: () => `${cpcSel.value}.${imgSel.value}.${dev.value.trim().toUpperCase().padStart(4, "0")}` };
+  }
+  function dialog(i) {
+    const p = i == null ? { a: "", b: "", ficon: true, description: "" } : data.pairs[i];
+    const a = endPicker(p.a), b = endPicker(p.b);
+    const ficon = h("input", { type: "checkbox", checked: !!p.ficon });
+    const desc = h("input", { type: "text", value: p.description || "", maxlength: 64, style: { width: "100%" } });
+    const w = WM.create({
+      title: i == null ? "Add CTC Connection" : "Change CTC Connection", width: 560, height: 260, noMin: true,
+      content: (c) => c.append(h("div", { class: "form" },
+        ...field("End 1", a.el), ...field("End 2", b.el, "a partition of another CPC"),
+        h("div", {}), h("label", {}, ficon, " FICON CTC (FCTC)"), ...field("Description", desc)),
+        h("div", { style: { flex: 1 } }),
+        h("div", { class: "buttons right" },
+          h("button", { class: "default", onclick: async () => {
+            const pairs = data.pairs.map(strip);
+            const np = { a: a.value(), b: b.value(), ficon: ficon.checked, description: desc.value };
+            if (i == null) pairs.push(np); else pairs[i] = np;
+            if (await put(pairs)) w.close();
+          } }, "OK"),
+          h("button", { onclick: () => w.close() }, "Cancel"))),
+    });
+  }
+  async function remove() {
+    const p = data.pairs[chosen];
+    if (!p || await messageBox(T, `Remove the CTC connection ${p.a} - ${p.b}?\n\nActive partitions keep the devices until they are next activated.`, [["Remove", "yes"], ["Cancel", null]]) !== "yes") return;
+    put(data.pairs.filter((_, j) => j !== chosen).map(strip));
+  }
+  let soon = null;
+  const listener = (ev) => {
+    if (ev.type === "ctc" || ev.type === "inventory" || ev.type === "status") { clearTimeout(soon); soon = setTimeout(fill, 1000); }
+  };
+  S.listeners.add(listener);
+  const win = WM.create({
+    title: T, width: 820, height: 420, icon: ICONS.ctc, onClose: () => S.listeners.delete(listener),
+    content: (c) => c.append(h("div", { class: "ext-banner" }, "Hercules extension: this task is not in the operations guides."),
+      h("p", { class: "hint" }, "Channel-to-channel connections between partitions of different CPCs (Hercules CTCE). Each partition gets its CTC device when it is next activated; the traffic goes through the Support Elements' links to this HMC, so no other port is opened. Connections within one CPC are defined on the CTC page of its image profiles, or by its IOCDS."),
+      h("div", { class: "listbox sunken", style: { flex: 1 } }, h("table", { class: "details" },
+        h("thead", {}, h("tr", {}, ...["End 1", "End 2", "FICON", "Active partitions", "Connections", "Description"].map((x) => h("th", {}, x)))), body)),
+      h("div", { class: "buttons" }, ...(edit ? [h("button", { onclick: () => dialog(null) }, "Add..."),
+        h("button", { onclick: () => chosen >= 0 && dialog(chosen) }, "Change..."), h("button", { onclick: remove }, "Remove")] : []),
+        h("div", { style: { flex: 1 } }), h("button", { onclick: fill }, "Refresh"), h("button", { class: "default", onclick: () => win.close() }, "OK"))),
+  });
+  fill();
+  return win;
+}
+
 // Input/Output (I/O) Configuration (SE, CPC Configuration): the IOCDS slots
 // A0-A3 and their IOCP source files (SE guide, CPC Configuration; IOCP User's
 // Guide).  A reset profile that names an IOCDS defines every partition's I/O
@@ -4786,6 +4923,35 @@ async function profileWindow(cpc, name, isNew) {
   f.pmode.onchange = procRows;
   procRows();
   const preview = h("pre", { class: "mono sunken", style: { background: "#fff", padding: "6px", margin: 0, maxHeight: "220px", overflow: "auto", userSelect: "text" } }, prof.generated_config || "(shown after the profile is saved)");
+  // CTC page: the image's CTC connections (CTCE) on this CPC, one row each,
+  // kept once for the CPC and shown in both images' profiles
+  const ctcBody = h("tbody"), ctcRows = [];
+  const imageNames = [...new Set([...(cpc.images || []).map((i) => i.name), name])].sort();
+  function ctcRow(r) {
+    const row = {
+      devnum: T("", r.devnum || "", { maxlength: 4, class: "mono", style: { width: "5em" } }),
+      partner: h("select", {}, imageNames.map((n) => h("option", { selected: n === (r.partner || "") }, n)),
+        r.partner && !imageNames.includes(r.partner) ? h("option", { selected: true }, r.partner) : null),
+      pdev: T("", r.partner_devnum || "", { maxlength: 4, class: "mono", style: { width: "5em" } }),
+      ficon: h("input", { type: "checkbox", checked: !!r.ficon }),
+    };
+    row.tr = h("tr", {}, h("td", {}, row.devnum), h("td", {}, row.partner), h("td", {}, row.pdev), h("td", {}, row.ficon),
+      h("td", {}, h("button", { onclick: () => { ctcRows.splice(ctcRows.indexOf(row), 1); row.tr.remove(); } }, "Remove")));
+    ctcRows.push(row);
+    ctcBody.append(row.tr);
+  }
+  (prof.ctc || []).forEach(ctcRow);
+  const ctcRemote = prof.ctc_remote || [];
+  const ctcPage = h("div", {},
+    h("p", { class: "hint" }, "Channel-to-channel connections of this image with other images of the CPC (Hercules CTCE). Each row is one connection: this image's CTC device and the device at the other end. A connection is shown in both images' profiles; the Support Element chooses the ports. It takes effect when the images are next activated."),
+    prof.ctc_iocp || cpc.iocds ? h("p", { class: "error" }, "IOCP Mode: the active IOCDS connects the CTC devices (FCTC control units, by CUADD and unit address), so these connections are not used.") : null,
+    h("div", { class: "listbox sunken", style: { maxHeight: "200px", overflow: "auto" } }, h("table", { class: "details" },
+      h("thead", {}, h("tr", {}, h("th", {}, "Device"), h("th", {}, "Partner image"), h("th", {}, "Partner device"), h("th", {}, "FICON"), h("th", {}, ""))), ctcBody)),
+    h("div", { class: "buttons" }, h("button", { onclick: () => ctcRow({ partner: imageNames.find((n) => n !== name) || name }) }, "Add Connection")),
+    ctcRemote.length ? h("div", {}, h("p", {}, "Connections to other CPCs (defined on the HMC):"),
+      h("div", { class: "listbox sunken" }, h("table", { class: "details" },
+        h("thead", {}, h("tr", {}, h("th", {}, "Device"), h("th", {}, "Partner"), h("th", {}, "FICON"), h("th", {}, "Defined on"))),
+        h("tbody", {}, ...ctcRemote.map((r) => h("tr", {}, h("td", {}, r.devnum), h("td", {}, r.partner), h("td", {}, r.ficon ? "Yes" : "No"), h("td", {}, r.hmc))))))) : null);
   const nb = notebook([
     { title: "General", el: h("div", { class: "form" }, ...field("Profile name", h("b", {}, name)), ...field("Description", f.desc),
         ...field("Partition number", f.lparnum, "hex, 01-7F"), ...field("Mode", f.pmode, "decides the processor types"),
@@ -4821,6 +4987,7 @@ async function profileWindow(cpc, name, isNew) {
         h("div", { class: "form", style: { marginTop: "8px" } },
           ...field("Integrated ASCII console substitute", f.conAscii, "a 3215 or 1052 (not -C) used while Hercules has no SYSC; blank: the first one"),
           ...field("OSA-ICC 3215 channels", f.osc3215, "CHPIDs whose 3215s are OSC channels in 3215 mode (CHPARM=40), e.g. 0E"))) },
+    { title: "CTC Connections", tab: "CTC", el: ctcPage },
     { title: "Advanced", el: h("div", {}, h("p", { class: "hint" }, "Extra Hercules configuration statements."), f.stmts, h("p", {}, "Generated configuration:"), preview) },
   ]);
   const win = WM.create({
@@ -4845,6 +5012,7 @@ async function profileWindow(cpc, name, isNew) {
       osc3215: f.osc3215.value.replace(/,/g, " ").split(/\s+/).filter(Boolean),
       devices: f.devices.value.split("\n").filter((l) => l.trim() && !l.trim().startsWith("#")),
       statements: f.stmts.value.split("\n").filter((l) => l.trim()),
+      ctc: ctcRows.map((r) => ({ devnum: r.devnum.value.trim(), partner: r.partner.value, partner_devnum: r.pdev.value.trim(), ficon: r.ficon.checked })),
     };
     try {
       await api("PUT", imgPath(cpc.id, name, "profile"), body);
@@ -5026,6 +5194,7 @@ function mountMedia(sel) {
   for (const o of imgs) mountWindow(o);
 }
 
+const CONFIGURED = "\u0000configured";
 function mountWindow(o) {
   let devs = [], lib = { files: [] }, sel = null;
   const body = h("tbody");
@@ -5035,17 +5204,21 @@ function mountWindow(o) {
     body.replaceChildren(...devs.filter((d) => d.class !== "other").map((d) => h("tr", {
       class: d.devnum === sel?.devnum ? "sel" : "", onclick: () => { sel = d; fill(); fillMedia(); },
     }, h("td", {}, d.devnum), h("td", {}, d.type), h("td", {}, KIND_NAMES[d.class]),
-      h("td", {}, d.media || (d.file ? d.file : d.class === "tape" ? "(no tape)" : "")))));
+      h("td", {}, d.media || (d.file ? d.file : d.class === "tape" ? "(no tape)" : "")),
+      h("td", {}, d.held_by ? `${d.configured.split("/").pop()} on ${d.held_by}` : ""))));
   };
   const fillMedia = () => {
     const kind = sel?.class;
     const files = lib.files.filter((m) => !kind || m.kind === kind || m.kind === "other");
-    media.replaceChildren(...files.map((m) => h("option", { value: m.name, selected: m.name === sel?.media }, `${m.name}  (${fmtSize(m.size)})`)));
+    // A tape's own file (image profile or IOCDS device map) when it is not in the library.
+    const own = kind === "tape" && sel.configured && !lib.files.some((m) => m.path === sel.configured)
+      ? [h("option", { value: CONFIGURED, selected: sel.file === sel.configured }, `${sel.configured.split("/").pop()}  (the device's configured file)`)] : [];
+    media.replaceChildren(...own, ...files.map((m) => h("option", { value: m.name, selected: m.name === sel?.media }, `${m.name}  (${fmtSize(m.size)})`)));
     options.value = sel?.options || "";
   };
   const reload = async () => {
     try {
-      [{ devices: devs }, lib] = await Promise.all([api("GET", imgPath(o.cpc.id, o.image.name, "devices")), api("GET", mediaPath(o.cpc))]);
+      [{ devices: devs }, lib] = await Promise.all([api("GET", imgPath(o.cpc.id, o.image.name, "devices?holders=1")), api("GET", mediaPath(o.cpc))]);
     } catch (e) { return showError(e.message, "Mount Media"); }
     sel = devs.find((d) => d.devnum === sel?.devnum) || devs.find((d) => d.class === "tape") || null;
     fill(); fillMedia();
@@ -5055,7 +5228,8 @@ function mountWindow(o) {
     if (!unload && !media.value) return showError("The media library has no file for this device. Use the Media Library task to upload or create one.", "Mount Media");
     try {
       await api("POST", imgPath(o.cpc.id, o.image.name, "actions/mount"),
-        unload ? { devnum: sel.devnum } : { devnum: sel.devnum, media: media.value, options: options.value });
+        unload ? { devnum: sel.devnum } : media.value === CONFIGURED ? { devnum: sel.devnum, configured: true, options: options.value }
+          : { devnum: sel.devnum, media: media.value, options: options.value });
       setTimeout(reload, 600);
     } catch (e) { showError(e.message, "Mount Media"); }
   };
@@ -5063,8 +5237,9 @@ function mountWindow(o) {
     title: `Mount Media - ${o.cpc.name}.${o.image.name}`, width: 640, height: 440, icon: ICONS.mount,
     content: (c) => c.append(
       h("div", { class: "listbox sunken" }, h("table", { class: "details" },
-        h("thead", {}, h("tr", {}, h("th", {}, "Device"), h("th", {}, "Type"), h("th", {}, "Class"), h("th", {}, "Mounted"))), body)),
+        h("thead", {}, h("tr", {}, h("th", {}, "Device"), h("th", {}, "Type"), h("th", {}, "Class"), h("th", {}, "Mounted"), h("th", {}, "In use elsewhere"))), body)),
       h("div", { class: "form", style: { marginTop: "8px" } }, ...field("Media", media), ...field("Options", options, "Hercules device options")),
+      h("p", { class: "hint" }, "A tape file is used by one partition at a time: one that another partition's drive holds cannot be mounted until it is unloaded there."),
       h("div", { class: "buttons right" },
         h("button", { class: "default", onclick: () => act(false) }, "Mount"),
         h("button", { onclick: () => act(true) }, "Unload"),
@@ -5682,6 +5857,7 @@ function consoleActions() {
   if (se && can("api_settings")) a.push(["SE API Token", ICONS.key, seToken]);
   if (!se && can("backup_console")) a.push(["Backup Critical Console Data", ICONS.backup, () => backupWindow(null, false)]);
   if (!se && can("shared_dasd")) a.push(["Shared DASD Server", ICONS.sharedDasd, sharedDasdServer]);
+  if (!se && can("ctc_connections")) a.push(["CTC Connections", ICONS.ctc, ctcConnections]);
   if (!se && !S.session.soo && can("emulators")) a.push(["Configure 3270 Emulators", ICONS.console3270, configureEmulators]);
   a.push(["Logoff", ICONS.logoff, logoff]);
   return sortActions(a);

@@ -1,0 +1,41 @@
+# The container/ build files are kept on the docker branch.  When they change
+# there, copy them to docker-dev, so the development branch's Docker twin
+# builds with the same files.  The commit is pushed with the workflow's own
+# token, which starts no other workflow.
+name: Mirror the Docker files to docker-dev
+
+on:
+  push:
+    branches: [docker]
+    paths: ['container/**']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: mirror-to-docker-dev
+  cancel-in-progress: false
+
+jobs:
+  copy:
+    if: github.ref_name == 'docker'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Copy container/ from docker to docker-dev
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
+          git checkout docker-dev
+          git rm -r -q --ignore-unmatch container
+          git checkout "$GITHUB_SHA" -- container
+          git add -A container
+          if git diff --cached --quiet; then
+            echo "container/ is already the same on docker-dev"
+            exit 0
+          fi
+          git commit -m "Mirror container/ from docker (${GITHUB_SHA::7})"
+          git push origin docker-dev
