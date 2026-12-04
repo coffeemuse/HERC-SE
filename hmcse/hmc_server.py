@@ -6,6 +6,7 @@ import argparse
 import asyncio
 import json
 import os
+import sys
 import re
 import time
 import uuid
@@ -13,8 +14,12 @@ import uuid
 import aiohttp
 from aiohttp import web
 
-from . import common
-from .common import ACTION_ROLE, Console, ConfigFile
+from . import backup, common, netdiag
+from .common import ACTION_TASK, Console, ConfigFile
+from .console import TelnetConsole
+from .hmc_shared import SharedDasdServer
+
+HOST_RE = re.compile(r"^(?=.{1,253}$)[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$")
 
 
 class SELink:
@@ -27,6 +32,7 @@ class SELink:
         self.last_error = ""
         self.cpcs: list[dict] = []
         self.task = None
+        self.lost = False       # a hardware message was logged for the lost link
 
     @property
     def base(self) -> str:
@@ -68,16 +74,29 @@ class SELink:
                 async with self.hmc.http.ws_connect(ws_url, headers=self.headers(), heartbeat=30) as ws:
                     await self.refresh()
                     await self.hmc.publish_inventory()
+                    asyncio.create_task(self.hmc.shared.push(self))
+                    if self.lost:
+                        self.lost = False
+                        await self.hmc.console.console_message(
+                            "HMC0002I", f"Communication with the Support Element {self.d['name']} ({self.base}) is restored")
                     delay = 2
                     async for msg in ws:
                         if msg.type != aiohttp.WSMsgType.TEXT:
                             continue
                         event = json.loads(msg.data)
+                        if event.get("type") == "messenger":
+                            continue        # Console Messenger stays on its console
+                        if event.get("type") == "hmc_shared_tunnel":
+                            asyncio.create_task(self.hmc.shared.tunnel(self, event))
+                            continue
                         event["se"] = self.d["id"]
                         if event.get("type") in ("status", "inventory"):
                             self._apply(event)
                         if event.get("type") == "inventory":
+                            names = {c["name"] for c in self.cpcs}
                             await self.refresh()
+                            if {c["name"] for c in self.cpcs} != names:
+                                asyncio.create_task(self.hmc.shared.push(self))
                         await self.hmc.console.hub.publish(event)
             except asyncio.CancelledError:
                 raise
@@ -87,6 +106,11 @@ class SELink:
             self.reachable = False
             if was:
                 await self.hmc.publish_inventory()
+            if not self.lost:
+                self.lost = True
+                await self.hmc.console.console_message(
+                    "HMC0001E", f"Communication with the Support Element {self.d['name']} ({self.base}) is not active"
+                    + (f": {self.last_error}" if self.last_error else ""))
             await asyncio.sleep(delay)
             delay = min(delay * 2, 30)
 
@@ -97,7 +121,7 @@ class SELink:
             if cpc["name"] == event.get("cpc"):
                 for i, img in enumerate(cpc["images"]):
                     if img["name"] == event["image"]:
-                        keep = {k: img.get(k) for k in ("description", "numcpu", "mainsize", "archmode")}
+                        keep = {k: img.get(k) for k in ("description", "numcpu", "maxcpu", "mainsize", "archmode", "processors", "mode")}
                         cpc["images"][i] = dict(event["summary"], **keep)
 
 
@@ -106,8 +130,10 @@ class HMC:
         self.config = ConfigFile(config_path, {})
         self.config.data.setdefault("se_definitions", [])
         self.console = Console(self.config, "hmc", background)
+        self.backup = backup.ConsoleBackup(self)
         self.links: dict[str, SELink] = {}
         self.http: aiohttp.ClientSession | None = None
+        self.shared = SharedDasdServer(self)
 
     def cpc_list(self) -> list[dict]:
         out = []
@@ -156,10 +182,36 @@ class HMC:
         r = app.router
         r.add_post("/api/setup", self.setup)
         r.add_get("/api/cpcs", self.list_cpcs)
+        r.add_get("/api/cpcs/{cpc}/images/{image}/console/{kind}", self.console_ws)
         r.add_route("*", "/api/cpcs/{cpc}/images/{image}/{rest:.*}", self.forward)
+        r.add_get("/api/cpcs/{cpc}/sysinfo", self.sysinfo)
+        r.add_get("/api/console-info", self.console_info)
+        netdiag.routes_for(self.console, r)
+        r.add_get("/api/cpcs/{cpc}/sioc", self.sioc)
+        r.add_route("*", "/api/cpcs/{cpc}/profiles{rest:(/.*)?}", self.cpc_forward)
+        r.add_post("/api/cpcs/{cpc}/actions/{action}", self.cpc_forward)
+        r.add_route("*", "/api/cpcs/{cpc}/auto_activation", self.cpc_forward)
+        r.add_route("*", "/api/cpcs/{cpc}/iocds{rest:(/.*)?}", self.cpc_forward)
+        r.add_route("*", "/api/cpcs/{cpc}/schedule{rest:(/.*)?}", self.cpc_forward)
+        r.add_route("*", "/api/cpcs/{cpc}/profile_data{rest:(/.*)?}", self.cpc_forward)
+        r.add_route("*", "/api/cpcs/{cpc}/activity_profiles{rest:(/.*)?}", self.cpc_forward)
+        r.add_get("/api/cpcs/{cpc}/maxrates", self.cpc_forward)
+        r.add_route("*", "/api/cpcs/{cpc}/backups{rest:(/.*)?}", self.cpc_backup)
+        r.add_post("/api/cpcs/{cpc}/restore", self.cpc_backup)
+        self.backup.routes(r)
+        self.shared.routes(r)
+        r.add_route("*", "/api/cpcs/{cpc}/media", self.media)
+        r.add_route("*", "/api/cpcs/{cpc}/media/{name}", self.media)
+        r.add_get("/api/cpcs/{cpc}/media/{name}/ins", self.media_ins)
+        r.add_get("/soo/{se}", self.soo_redirect)
+        r.add_route("*", "/soo/{se}/{path:.*}", self.soo)
         r.add_get("/api/se-definitions", self.list_defs)
         r.add_post("/api/se-definitions", self.add_def)
         r.add_delete("/api/se-definitions/{id}", self.remove_def)
+        r.add_put("/api/se-definitions/{id}", self.change_def)
+        r.add_get("/api/emulators", self.get_emulators)
+        r.add_put("/api/emulators", self.put_emulators)
+        r.add_get("/api/emulators/{index}/session", self.emulator_ws)
         app.on_startup.append(self.startup)
         app.on_cleanup.append(self.cleanup)
         return app
@@ -168,10 +220,16 @@ class HMC:
         self.http = aiohttp.ClientSession()
         for d in self.config.data["se_definitions"]:
             self.start_link(d)
+        if self.shared.cfg["autostart"] and self.shared.cfg["devices"]:
+            try:
+                await self.shared.start()
+            except RuntimeError as e:
+                await self.console.console_message("HMC0012E", f"The Shared DASD Server did not start: {e}")
 
     async def cleanup(self, app):
         for link in self.links.values():
             link.task.cancel()
+        await self.shared.stop()
         await self.http.close()
 
     async def setup(self, request):
@@ -179,7 +237,7 @@ class HMC:
             return web.json_response({"error": "This console is already set up"}, status=409)
         body = await request.json()
         common.check_setup_key(body)
-        common.first_admin(self.config, body.get("admin_user"), body.get("admin_password"))
+        common.default_users(self.config, body.get("password", ""))
         self.config.data["console_name"] = str(body.get("console_name") or "HMC1").upper()[:16]
         self.config.save()
         self.console.log_event("SETUP", "Hardware Management Console set up")
@@ -191,15 +249,25 @@ class HMC:
 
     async def forward(self, request):
         """Forward an image task to the SE that owns the CPC, after checking
-        the HMC user's own role."""
+        the HMC user's own roles."""
         rest = request.match_info["rest"]
         if rest.startswith("actions/"):
-            needed = ACTION_ROLE.get(rest[8:], "admin")
-        elif rest == "profile" and request.method in ("PUT", "DELETE"):
-            needed = "sysprog"
+            task = ACTION_TASK.get(rest[8:])
+            if not task:
+                return web.json_response({"error": f"Unknown task {rest[8:]}"}, status=404)
+        elif rest == "profile":
+            task = "profiles" if request.method == "GET" else "customize_profiles"
+        elif rest.startswith("osa/"):
+            task = "osa_facilities"
+        elif rest == "shadow" or rest.startswith("shadow/"):
+            task = "shadow_files"
+        elif rest == "hao":
+            task = "osmsg" if request.method == "GET" else "automatic_operator"
+        elif rest.startswith("messages"):
+            task = "osmsg" if request.query.get("kind") == "os" else "hwmsg"
         else:
-            needed = "operator"
-        user, _ = self.console.require(request, needed)
+            task = "details"
+        user, _ = self.console.require(request, task)
         link, cpc_name = self.link_for(request.match_info["cpc"])
         path = f"/api/cpcs/{cpc_name}/images/{request.match_info['image']}/{rest}"
         kw = {"params": dict(request.query)}
@@ -210,8 +278,307 @@ class HMC:
             self.console.log_event(user, f"{request.method} {rest} on {cpc_name}.{request.match_info['image']}")
         return web.json_response(data, status=status)
 
+    async def console_ws(self, request):
+        """Integrated 3270 / ASCII console: the browser talks to this HMC, which
+        relays to the SE that owns the image, which relays to Hercules."""
+        kind = request.match_info["kind"]
+        if kind not in ("3270", "ascii"):
+            raise web.HTTPNotFound()
+        user, _ = self.console.require(request, "console3270" if kind == "3270" else "consoleAscii")
+        link, cpc_name = self.link_for(request.match_info["cpc"])
+        image = request.match_info["image"]
+        ws = web.WebSocketResponse(heartbeat=30, max_msg_size=1 << 20)
+        await ws.prepare(request)
+        url = re.sub(r"^http", "ws", link.base) + f"/api/cpcs/{cpc_name}/images/{image}/console/{kind}"
+        try:
+            se_ws = await self.http.ws_connect(url, headers=link.headers(user), heartbeat=30, max_msg_size=1 << 20)
+        except Exception as e:
+            await ws.send_json({"type": "error", "text": f"Could not reach the Support Element: {e}"})
+            await ws.close()
+            return ws
+
+        async def from_se():
+            async for msg in se_ws:
+                if msg.type == aiohttp.WSMsgType.BINARY:
+                    await ws.send_bytes(msg.data)
+                elif msg.type == aiohttp.WSMsgType.TEXT:
+                    await ws.send_str(msg.data)
+            if not ws.closed:
+                await ws.close()
+
+        pump = asyncio.create_task(from_se())
+        try:
+            async for msg in ws:
+                if msg.type == web.WSMsgType.BINARY:
+                    await se_ws.send_bytes(msg.data)
+        finally:
+            pump.cancel()
+            await se_ws.close()
+        return ws
+
+    # --------------------------------------------- configure 3270 emulators
+    # The HMC Operations Guide: "This task configures the Hardware Management
+    # Console to automatically start one or more 3270 emulator sessions when
+    # the Hardware Management Console application starts.  ... When
+    # configuring a 3270 emulator, you must specify the TCP/IP address of the
+    # target system."  The HMC is the TN3270 client; the browser shows the
+    # screen, as for the integrated 3270 console.  Only the configured host
+    # addresses can be reached.
+
+    def emulators(self) -> list:
+        return self.config.data.setdefault("emulators", [])
+
+    async def get_emulators(self, request):
+        self.console.require(request, "emulators")
+        return web.json_response({"emulators": self.emulators()})
+
+    async def put_emulators(self, request):
+        user, _ = self.console.require(request, "emulators")
+        body = await request.json()
+        out = []
+        for e in body.get("emulators") or []:
+            host = str(e.get("host", "")).strip()
+            if not HOST_RE.match(host):
+                return web.json_response({"error": f"{host or '(blank)'} is not a TCP/IP address or host name"}, status=400)
+            try:
+                port = int(e.get("port") or 23)
+            except (TypeError, ValueError):
+                port = 0
+            if not 1 <= port <= 65535:
+                return web.json_response({"error": f"The TCP port of {host} must be 1 to 65535"}, status=400)
+            if any(x["host"].lower() == host.lower() and x["port"] == port for x in out):
+                return web.json_response({"error": f"{host} port {port} is already in the list"}, status=400)
+            out.append({"host": host, "port": port, "auto": bool(e.get("auto"))})
+        if len(out) > 32:
+            return web.json_response({"error": "At most 32 host addresses can be configured"}, status=400)
+        self.config.data["emulators"] = out
+        self.config.save()
+        self.console.log_event(user, f"Configure 3270 Emulators: {len(out)} host address(es) saved")
+        return web.json_response({"ok": True})
+
+    async def emulator_ws(self, request):
+        user, _ = self.console.require(request, "emulators")
+        try:
+            e = self.emulators()[int(request.match_info["index"])]
+        except (ValueError, IndexError):
+            raise web.HTTPNotFound(text='{"error":"No such 3270 emulator host"}', content_type="application/json")
+        ws = web.WebSocketResponse(heartbeat=30, max_msg_size=1 << 20)
+        await ws.prepare(request)
+        tel = TelnetConsole(e["port"], "3270", "", host=e["host"])
+        try:
+            await tel.connect()
+        except Exception as ex:
+            await ws.send_json({"type": "error", "text": f"Could not connect to {e['host']} port {e['port']}: {ex}"})
+            await ws.close()
+            return ws
+        self.console.log_event(user, f"3270 emulator session started to {e['host']} port {e['port']}")
+        await ws.send_json({"type": "connected", "host": e["host"], "port": e["port"]})
+
+        async def from_host():
+            try:
+                async for data in tel.read():
+                    await ws.send_bytes(data)
+            except (ConnectionError, OSError):
+                pass
+            if not ws.closed:
+                await ws.send_json({"type": "closed", "text": f"The host {e['host']} ended the session."})
+                await ws.close()
+
+        pump = asyncio.create_task(from_host())
+        try:
+            async for msg in ws:
+                if msg.type == web.WSMsgType.BINARY:
+                    await tel.send(msg.data)
+        except (ConnectionError, OSError):
+            pass
+        finally:
+            pump.cancel()
+            tel.close()
+        return ws
+
+    # ------------------------------------------------ single object operations
+
+    async def soo_redirect(self, request):
+        raise web.HTTPFound(f"/soo/{request.match_info['se']}/")
+
+    async def soo(self, request):
+        """Single Object Operations: the HMC relays a Support Element's own
+        workplace to its logged-on user.  The SE sees the HMC's API token and
+        treats the session as that HMC user, with the user's HMC role; the
+        browser talks only to the HMC, and no SE password is needed."""
+        user, roles = self.console.identify(request)
+        if not user:
+            raise web.HTTPUnauthorized(text="Log on to the Hardware Management Console first.")
+        if not common.permits(roles, "single_object"):
+            raise web.HTTPForbidden(text="Your user ID is not authorized for Single Object Operations.")
+        link = self.links.get(request.match_info["se"])
+        if not link:
+            raise web.HTTPNotFound(text="No such Support Element.")
+        if not link.reachable:
+            raise web.HTTPServiceUnavailable(text=f"No communication with the Support Element {link.d['name']}: {link.last_error}")
+        path = "/" + request.match_info["path"]
+        headers = link.headers(user)
+        headers["X-SOO-Role"] = ",".join(roles)
+        if request.headers.get("Upgrade", "").lower() == "websocket":
+            return await self._soo_ws(request, link, path, headers)
+        if path == "/":
+            self.console.log_event(user, f"Single Object Operations started on {link.d.get('cpc_name') or link.d['name']}")
+        # The HMC's own cookies are not passed on to the SE.
+        return await self._relay(request, link.base + path, headers)
+
+    async def _relay(self, request, url, headers):
+        """Pass a request to an SE and its answer back, streaming both ways so
+        that large media files are not held in memory."""
+        if request.content_type and request.can_read_body:
+            headers["Content-Type"] = request.content_type
+        if request.content_length is not None:
+            headers["Content-Length"] = str(request.content_length)
+        body = request.content if request.can_read_body else None
+        async with self.http.request(request.method, url, params=dict(request.query), headers=headers,
+                                     data=body, allow_redirects=False,
+                                     timeout=aiohttp.ClientTimeout(total=None, sock_connect=30, sock_read=600)) as resp:
+            out = web.StreamResponse(status=resp.status)
+            for h in ("Content-Type", "Content-Length", "Content-Disposition", "Cache-Control", "Last-Modified", "ETag"):
+                if h in resp.headers:
+                    out.headers[h] = resp.headers[h]
+            await out.prepare(request)
+            async for chunk in resp.content.iter_chunked(1 << 20):
+                await out.write(chunk)
+            await out.write_eof()
+            return out
+
+    async def console_info(self, request):
+        """View Console Information: this HMC's code level, and the Support
+        Elements it manages with theirs."""
+        self.console.require(request, "console_info")
+        info = common.console_info(self.console)
+
+        async def se(d):
+            link = self.links.get(d["id"])
+            row = {"name": d["name"], "cpc": d.get("cpc_name", ""), "url": d["url"],
+                   "communicating": bool(link and link.reachable), "version": ""}
+            if row["communicating"]:
+                try:
+                    async with self.http.get(link.base + "/api/session", timeout=aiohttp.ClientTimeout(total=3)) as r:
+                        row["version"] = (await r.json()).get("version", "")
+                except Exception:
+                    pass
+            return row
+        info["support_elements"] = list(await asyncio.gather(*(se(d) for d in self.config.data["se_definitions"])))
+        return web.json_response(info)
+
+    async def sysinfo(self, request):
+        """System Information for a CPC, from its SE."""
+        user, _ = self.console.require(request, "system_info")
+        link, cpc_name = self.link_for(request.match_info["cpc"])
+        return await self._relay(request, link.base + f"/api/cpcs/{cpc_name}/sysinfo", link.headers(user))
+
+    async def cpc_forward(self, request):
+        """CPC tasks on the SE that owns the CPC: reset profiles, the CPC's
+        activation profile, Activate, Deactivate and Power-on reset of the
+        CPC, its Automatic Activation setting, its scheduled operations,
+        Export/Import Profile Data, its system activity profiles and the
+        partitions' peak rates."""
+        if "action" in request.match_info:
+            action = request.match_info["action"]
+            task = {"activate": "activate", "deactivate": "deactivate", "power_on_reset": "power_on_reset"}.get(action)
+            if not task:
+                return web.json_response({"error": f"Unknown task {action}"}, status=404)
+            rest = "actions/" + action
+        elif request.path.endswith("/auto_activation"):
+            task, rest = "auto_activation", "auto_activation"
+        elif re.match(r"^/api/cpcs/[^/]+/schedule(/|$)", request.path):
+            task, rest = "scheduled_operations", "schedule" + request.match_info.get("rest", "")
+        elif re.match(r"^/api/cpcs/[^/]+/iocds(/|$)", request.path):
+            task, rest = "io_config", "iocds" + request.match_info.get("rest", "")
+        elif re.match(r"^/api/cpcs/[^/]+/profile_data(/|$)", request.path):
+            task, rest = "profile_data", "profile_data" + request.match_info.get("rest", "")
+        elif re.match(r"^/api/cpcs/[^/]+/activity_profiles(/|$)", request.path):
+            task = "activity" if request.method == "GET" else "customize_profiles"
+            rest = "activity_profiles" + request.match_info.get("rest", "")
+        elif request.path.endswith("/maxrates"):
+            task, rest = "activity", "maxrates"
+        else:
+            task = "profiles" if request.method == "GET" else "customize_profiles"
+            rest = "profiles" + request.match_info.get("rest", "")
+        user, _ = self.console.require(request, task)
+        link, cpc_name = self.link_for(request.match_info["cpc"])
+        kw = {}
+        if request.can_read_body:
+            kw["json"] = await request.json()
+        status, data = await link.request(request.method, f"/api/cpcs/{cpc_name}/{rest}", user=user, **kw)
+        if request.method != "GET" and status < 300:
+            self.console.log_event(user, f"{request.method} {rest} on {cpc_name}")
+        return web.json_response(data, status=status)
+
+    async def cpc_backup(self, request):
+        """Backup Critical Data and Restore Critical Data of a CPC: the SE
+        keeps the backups; downloads and uploads are streamed through."""
+        restore = request.path.endswith("/restore")
+        user, _ = self.console.require(request, "restore_critical" if restore else "backup_critical")
+        link, cpc_name = self.link_for(request.match_info["cpc"])
+        path = f"/api/cpcs/{cpc_name}/" + ("restore" if restore else "backups" + request.match_info.get("rest", ""))
+        if request.method != "GET":
+            self.console.log_event(user, f"{request.method} {path.split('/', 4)[-1]} on {cpc_name}")
+        return await self._relay(request, link.base + path, link.headers(user))
+
+    async def sioc(self, request):
+        """System Input/Output Configuration Analyzer data for a CPC, from its SE."""
+        user, _ = self.console.require(request, "sioc")
+        link, cpc_name = self.link_for(request.match_info["cpc"])
+        return await self._relay(request, link.base + f"/api/cpcs/{cpc_name}/sioc", link.headers(user))
+
+    async def media(self, request):
+        """A CPC's media library, kept on its SE: list, upload, download,
+        create and delete files there."""
+        if request.method == "GET" and "name" not in request.match_info:
+            user, roles = self.console.require(request)
+            if not (common.permits(roles, "media_library") or common.permits(roles, "mount_media")):
+                raise web.HTTPForbidden(text='{"error":"Your user ID is not authorized for the media library"}',
+                                        content_type="application/json")
+        else:
+            user, _ = self.console.require(request, "media_library")
+        link, cpc_name = self.link_for(request.match_info["cpc"])
+        path = f"/api/cpcs/{cpc_name}/media"
+        if "name" in request.match_info:
+            path += "/" + request.match_info["name"]
+        if request.method in ("PUT", "POST", "DELETE"):
+            self.console.log_event(user, f"{request.method} media {request.match_info.get('name', '')} on {cpc_name}")
+        return await self._relay(request, link.base + path, link.headers(user))
+
+    async def media_ins(self, request):
+        """The software (.ins files) on a media library file, for Load from
+        Removable Media or Server."""
+        user, _ = self.console.require(request, "load_media")
+        link, cpc_name = self.link_for(request.match_info["cpc"])
+        path = f"/api/cpcs/{cpc_name}/media/{request.match_info['name']}/ins"
+        return await self._relay(request, link.base + path, link.headers(user))
+
+    async def _soo_ws(self, request, link, path, headers):
+        ws = web.WebSocketResponse(heartbeat=30)
+        await ws.prepare(request)
+        url = re.sub(r"^http", "ws", link.base) + path
+        try:
+            async with self.http.ws_connect(url, headers=headers, params=dict(request.query), heartbeat=30) as up:
+                async def relay(src, dst):
+                    async for m in src:
+                        if m.type == aiohttp.WSMsgType.TEXT:
+                            await dst.send_str(m.data)
+                        elif m.type == aiohttp.WSMsgType.BINARY:
+                            await dst.send_bytes(m.data)
+                        else:
+                            break
+                tasks = [asyncio.create_task(relay(ws, up)), asyncio.create_task(relay(up, ws))]
+                await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+                for t in tasks:
+                    t.cancel()
+        except aiohttp.ClientError:
+            pass
+        await ws.close()
+        return ws
+
     async def list_defs(self, request):
-        self.console.require(request, "operator")
+        self.console.require(request)
         return web.json_response([
             {"id": d["id"], "name": d["name"], "url": d["url"], "cpc_name": d.get("cpc_name", ""),
              "reachable": self.links[d["id"]].reachable if d["id"] in self.links else False,
@@ -219,7 +586,7 @@ class HMC:
             for d in self.config.data["se_definitions"]])
 
     async def add_def(self, request):
-        user, _ = self.console.require(request, "admin")
+        user, _ = self.console.require(request, "add_object")
         body = await request.json()
         url = str(body.get("url", "")).strip().rstrip("/")
         token = str(body.get("token", "")).strip()
@@ -229,7 +596,8 @@ class HMC:
         probe = SELink(self, {"id": "probe", "name": "", "url": url, "token": token})
         await probe.refresh()
         if not probe.reachable:
-            return web.json_response({"error": f"Could not reach the Support Element at {url}: {probe.last_error}"}, status=400)
+            return web.json_response({"error": f"Could not reach the Support Element at {url}: "
+                                                   + ("it refused the API token" if probe.last_error == "Not logged on" else probe.last_error)}, status=400)
         cpc_name = probe.cpcs[0]["name"] if probe.cpcs else ""
         for d in self.config.data["se_definitions"]:
             if d["url"] == url:
@@ -244,8 +612,50 @@ class HMC:
         await self.publish_inventory()
         return web.json_response({"ok": True, "cpc": cpc_name})
 
+    async def change_def(self, request):
+        """Change Object Definition: a defined CPC's Support Element address,
+        API token (blank keeps it) or name.  The new address must reach the
+        same CPC: another CPC is a new definition (Add Object Definition).
+        The definition keeps its id, so groups and selections stay."""
+        user, _ = self.console.require(request, "change_object")
+        d = next((x for x in self.config.data["se_definitions"] if x["id"] == request.match_info["id"]), None)
+        if not d:
+            return web.json_response({"error": "No such object definition"}, status=404)
+        body = await request.json()
+        url = str(body.get("url") or d["url"]).strip().rstrip("/")
+        token = str(body.get("token") or "").strip() or d["token"]
+        name = str(body.get("name") or d["name"]).strip()[:16].upper()
+        if not re.match(r"^https?://[^\s/]+(:\d+)?$", url):
+            return web.json_response({"error": "Give the SE address as http://host:port"}, status=400)
+        if any(x["url"] == url and x is not d for x in self.config.data["se_definitions"]):
+            return web.json_response({"error": "Another definition has that Support Element address"}, status=409)
+        if url != d["url"] or token != d["token"]:
+            probe = SELink(self, {"id": "probe", "name": "", "url": url, "token": token})
+            await probe.refresh()
+            if not probe.reachable:
+                return web.json_response({"error": f"Could not reach the Support Element at {url}: "
+                                                   + ("it refused the API token" if probe.last_error == "Not logged on" else probe.last_error)}, status=400)
+            cpc_name = probe.cpcs[0]["name"] if probe.cpcs else ""
+            if d.get("cpc_name") and cpc_name != d["cpc_name"]:
+                return web.json_response({"error": f"The Support Element at {url} manages CPC {cpc_name or '?'}, not "
+                                                   f"{d['cpc_name']}. Use Add Object Definition for another CPC."}, status=409)
+        changes = [w for w, old, new in (("address", d["url"], url), ("API token", d["token"], token), ("name", d["name"], name)) if old != new]
+        if not changes:
+            return web.json_response({"ok": True, "changed": []})
+        d.update(url=url, token=token, name=name)
+        self.config.save()
+        link = self.links.pop(d["id"], None)
+        if link and link.task:
+            link.task.cancel()
+        self.start_link(d)
+        self.console.log_event(user, f"Changed the object definition of CPC {d.get('cpc_name')}: {', '.join(changes)}"
+                                     + (f" (now {url})" if "address" in changes else ""))
+        await asyncio.sleep(0.5)
+        await self.publish_inventory()
+        return web.json_response({"ok": True, "changed": changes})
+
     async def remove_def(self, request):
-        user, _ = self.console.require(request, "admin")
+        user, _ = self.console.require(request, "remove_object")
         id_ = request.match_info["id"]
         defs = self.config.data["se_definitions"]
         self.config.data["se_definitions"] = [d for d in defs if d["id"] != id_]
@@ -253,6 +663,7 @@ class HMC:
         link = self.links.pop(id_, None)
         if link:
             link.task.cancel()
+            await self.shared.withdraw(link)
         self.console.log_event(user, f"Removed object definition {id_}")
         await self.publish_inventory()
         return web.json_response({"ok": True})
@@ -263,7 +674,11 @@ def main():
     ap.add_argument("--config", default=os.path.expanduser("~/.hmcse/hmc_config.json"))
     ap.add_argument("--host", default="0.0.0.0")
     ap.add_argument("--port", type=int, default=9960)
+    ap.add_argument("--restore", metavar="FILE", help="restore a Backup Critical Console Data archive "
+                    "and exit, as after the HMC's disk was replaced; then start it as usual")
     args = ap.parse_args()
+    if args.restore:
+        sys.exit(backup.restore_cli(args.restore, "hmc", args.config, None))
     hmc = HMC(args.config, "none")
     common.announce_setup(hmc.console)
     common.run(hmc.build_app(), args.host, args.port)

@@ -15,6 +15,8 @@
 - `hmcse/hercules.py`: controls one Hercules process (EXTERNALGUI mode: commands on
   stdin, log on stdout, status on stderr).
 - `hmcse/common.py`: users, logon sessions, roles, event hub, shared by both servers.
+- `hmcse/console.py`: telnet relay from the SE to an image's Hercules console port,
+  used by the HMC-only Integrated 3270 / ASCII Console tasks.
 - `web/`: the browser interface, shared by SE and HMC (`app.js`, `wm.js` window
   manager, `icons.js`, `os2.css`).
 
@@ -22,3 +24,5 @@
 - Icons are original drawings. Do not add IBM artwork; users can put their own images
   in `web/icons/custom/` (git-ignored).
 - The HMC shows no watermark background; only the SE does.
+- The integrated consoles are HMC tasks only; the SE serves them only to an HMC
+  (API token), never in its own interface.

@@ -11,17 +11,36 @@ module.  In that mode:
 import asyncio
 import os
 import re
+import signal
 import time
 from collections import deque
+
+from . import processors
 
 HERCULES_BIN = os.environ.get("HERCULES_BIN", "/opt/hercules/bin/hercules")
 
 # Responses to the commands we send ourselves for polling are kept out of the
 # hardware message log.
 _QPROC_LINE = re.compile(r"^HHC17009I PROC (\w\w)(\w\w) (.) +(\d+)%")
-_QPROC_HDR = re.compile(r"^HHC17007I NumCPU = (\d+)")
+_QPROC_HDR = re.compile(r"^HHC17007I NumCPU = (\d+).*MaxCPU = (\d+)")
 _MSGID = re.compile(r"^(HHC\d{5}[A-Z])\s?(.*)$")
+_ENGINE_SET = re.compile(r"^HHC00827I Processor \w\w([0-9A-F]{2}): engine [0-9A-F]+ type \d+ set: (\w\w)")
+_BREAK = re.compile(r"^HHC02324I (\w+): PSW=(\w+) (\w+) INST=(\w+)\s+(.*?)\s*$")
 _DISABLED_WAIT = re.compile(r"HHC00809I Processor (\w+): disabled wait state (\S+ \S+)")
+
+
+def clock_offset(off) -> list:
+    """TZOFFSET and YROFFSET statements for an image profile's Logical
+    partition time offset: the guest's TOD clock is the CPC's time moved by it."""
+    if not off:
+        return []
+    sign = "-" if off.get("direction") == "behind" else "+"
+    out = []
+    if off.get("hours") or off.get("minutes"):
+        out.append(f"TZOFFSET  {sign}{int(off.get('hours', 0)):02d}{int(off.get('minutes', 0)):02d}")
+    if off.get("years"):
+        out.append(f"YROFFSET  {sign}{int(off['years'])}")
+    return out
 
 
 def build_config(profile: dict) -> str:
@@ -32,13 +51,20 @@ def build_config(profile: dict) -> str:
         f"MAINSIZE  {int(profile.get('mainsize', 1024))}",
         f"NUMCPU    {int(profile.get('numcpu', 1))}",
         f"MAXCPU    {max(int(profile.get('maxcpu', 0) or 0), int(profile.get('numcpu', 1)))}",
+        ("ENGINES   " + processors.engines_text(processors.engines(processors.of_profile(profile))))
+        if profile.get("processors") else "",
         f"CPUMODEL  {profile.get('cpumodel', '3906')}",
         f"CPUSERIAL {profile.get('cpuserial', '000001')}",
         f"LPARNAME  {profile.get('lparname', profile.get('name', 'IMAGE1'))[:8]}",
         f"LPARNUM   {profile.get('lparnum', '01')}",
         "PANOPT    RATE=500",
+        # Console port for the HMC's integrated consoles; only the SE on this
+        # machine connects to it.
+        f"CNSLPORT  127.0.0.1:{int(profile['cnslport'])}" if profile.get("cnslport") else "",
         "OSTAILOR  " + profile.get("ostailor", "LINUX"),
+        *clock_offset(profile.get("time_offset")),
     ]
+    lines = [l for l in lines if l]
     for extra in profile.get("statements", []):
         if extra.strip():
             lines.append(extra)
@@ -60,21 +86,37 @@ class HerculesImage:
         self.proc = None
         self.state = "not_activated"
         self.cpus = {}            # "CP00" -> {"state": "operating"|"stopped"|"stopping", "util": int}
+        self.hao_index = []       # Automatic Operator: Hercules' rule index -> profile rule
+        self.hao_hits = {}        # Hercules' rule index -> matches since the rules were given
         self.psw = ""
         self.target_cpu = ""
         self.wait = False
         self.checkstop = False
         self.loading = False
         self.disabled_wait = None
+        self.instcount = 0
+        self.run_numcpu = 0           # Hercules NUMCPU and MAXCPU now (qproc)
+        self.run_maxcpu = 0
+        self.engines = []             # Hercules engine type (CP, AP, IP, IL, CF) by CPU address
+        self.ipl_at = None           # monotonic time Hercules echoed an ipl command
+        self.ipl_error = None        # why the last ipl failed ("ipl failed: ...")
+        self.ipl_ran = False         # a CP ran past the IPL PSW since the last ipl
         self.mips = 0.0
         self.sios = 0
-        self.hw_messages = deque(maxlen=2000)
+        self.hw_messages = deque(maxlen=500)     # the message log keeps 500
         self.os_messages = deque(maxlen=5000)
         self._seq = 0
         self._tasks = []
         self._last_status_emit = 0.0
         self._os_partial = ""
         self.activated_at = None
+        self.cnslport = None
+        self.console_sessions = {}   # kind -> user holding the console
+        self.mounted = {}            # devnum -> file mounted by Mount Media since activation
+        self.offline_chpids = set()  # channel paths configured off since activation
+        self.osa_debug = set()       # OSA channel paths with the card trace on
+        self.osa_disabled = set()    # OSA channel paths whose port is disabled
+        self.addr_match = None       # Stop on CP Address Match: {"from", "to", "set_by", "hit"}
         self._capture = None
         self._capture_last = 0.0
         self._capture_lock = asyncio.Lock()
@@ -89,10 +131,14 @@ class HerculesImage:
             "cpus": self.cpus,
             "psw": self.psw,
             "target_cpu": self.target_cpu,
+            "run_numcpu": self.run_numcpu,
+            "run_maxcpu": self.run_maxcpu,
+            "engines": self.engines,
             "mips": self.mips,
             "sios": self.sios,
             "disabled_wait": self.disabled_wait,
             "activated_at": self.activated_at,
+            "address_match": self.addr_match,
         }
 
     def status_text(self) -> str:
@@ -124,14 +170,19 @@ class HerculesImage:
     async def activate(self, profile: dict):
         if self.running:
             raise RuntimeError(f"Image {self.name} is already activated")
+        await self._ended()     # the last process's ending must be handled first
         os.makedirs(self.workdir, exist_ok=True)
+        self.cnslport = profile.get("cnslport")
         cfg_path = os.path.join(self.workdir, "hercules.cnf")
         with open(cfg_path, "w") as f:
             f.write(build_config(profile))
         self.state = "activating"
+        self.engines = processors.engines(processors.of_profile(profile))
         self.cpus = {}
+        self.hao_index, self.hao_hits = [], {}
         self.disabled_wait = None
         self.checkstop = False
+        self.addr_match = None
         await self._hw("SE0001I", f"Activation of image {self.name} started")
         self.proc = await asyncio.create_subprocess_exec(
             HERCULES_BIN, "-f", cfg_path, "EXTERNALGUI",
@@ -146,8 +197,8 @@ class HerculesImage:
             asyncio.create_task(self._read_log()),
             asyncio.create_task(self._read_status()),
             asyncio.create_task(self._poll()),
-            asyncio.create_task(self._watch_exit()),
         ]
+        self._exit_task = asyncio.create_task(self._watch_exit(self.proc, list(self._tasks)))
         await self.send("]CPUPCTALL=1")
         self.state = "active"
         await self._hw("SE0002I", f"Image {self.name} activated")
@@ -165,6 +216,13 @@ class HerculesImage:
         except asyncio.TimeoutError:
             self.proc.kill()
             await self.proc.wait()
+        await self._ended()
+
+    async def _ended(self):
+        """Wait until the ending of the last Hercules process is handled."""
+        t = getattr(self, "_exit_task", None)
+        if t and not t.done():
+            await asyncio.shield(t)
 
     async def send(self, command: str):
         if not self.running:
@@ -215,8 +273,13 @@ class HerculesImage:
                 await self._os(line)
 
     async def _handle_hhc(self, line: str):
+        if line.startswith("HHC00081I"):        # Automatic Operator: a rule matched
+            m = re.match(r"HHC00081I Match at index (\d+)", line)
+            if m:
+                self.hao_hits[int(m.group(1))] = self.hao_hits.get(int(m.group(1)), 0) + 1
         m = _QPROC_HDR.match(line)
         if m:
+            self.run_numcpu, self.run_maxcpu = int(m.group(1)), int(m.group(2))
             self._qproc_seen = set()
             return
         if line.startswith("HHC17008I"):
@@ -240,6 +303,23 @@ class HerculesImage:
             return
         if line.startswith("HHC01603I") and line[10:].strip() == "qproc":
             return
+        if line.startswith("HHC01603I ipl") and line[10:13].lower() == "ipl":
+            # A load starts: forget the last one's outcome.
+            self.ipl_at = time.monotonic()
+            self.ipl_error = None
+            self.ipl_ran = False
+            self.checkstop = False
+            self.disabled_wait = None
+        m = _ENGINE_SET.match(line)
+        if m:
+            a = int(m.group(1), 16)
+            self.engines += ["CP"] * (a + 1 - len(self.engines))
+            self.engines[a] = m.group(2)
+        if "ipl failed" in line:
+            self.ipl_error = line.split("ipl failed:", 1)[-1].strip()
+        m = _BREAK.match(line)
+        if m and self.addr_match:
+            await self._address_matched(m)
         if self._capture is not None:
             self._capture.append(line)
             self._capture_last = time.monotonic()
@@ -249,11 +329,47 @@ class HerculesImage:
             self.disabled_wait = m.group(2)
         if "HHC00811I" in line or "HHC01603I ipl" in line.lower():
             self.disabled_wait = None
-        if "HHC00817I" in line or "check-stop" in line.lower() or "checkstop" in line.lower():
+        # (HHC00817I is "store status completed", not a check-stop.)
+        if "check-stop" in line.lower() or "checkstop" in line.lower():
             self.checkstop = True
         mm = _MSGID.match(line)
         msgid, text = (mm.group(1), mm.group(2)) if mm else ("", line)
         await self._hw(msgid, text)
+
+    # ------------------------------------------------- Stop on CP Address Match
+
+    async def set_address_match(self, start: int, end: int, user: str):
+        """Stop all CPs when a CP is about to run an instruction at an address
+        from start to end (Hercules instruction break, "b")."""
+        await self.send(f"b {start:X}-{end:X}")
+        self.addr_match = {"from": f"{start:X}", "to": f"{end:X}", "set_by": user, "set_at": time.time(), "hit": None}
+        where = f"{start:X}" if start == end else f"{start:X}-{end:X}"
+        await self._hw("SE0050I", f"Stop on CP address match set for address {where}")
+        await self._emit_status(force=True)
+
+    async def reset_address_match(self):
+        await self.send("s-")
+        self.addr_match = None
+        await self._hw("SE0051I", "Stop on CP address match reset")
+        await self._emit_status(force=True)
+
+    async def _address_matched(self, m):
+        """A CP reached the address: Hercules stops only that CP, so stop the
+        others, as the console stops all CPs on an address match."""
+        cpu, addr = m.group(1), int(m.group(3), 16)
+        am = self.addr_match
+        if not int(am["from"], 16) <= addr <= int(am["to"], 16):
+            return                      # instruction stepping entered as a Hercules command
+        now = time.time()
+        first = am["hit"] is None or now - am["hit"]["time"] > 2   # CPs reaching it together: one stop
+        if first:
+            am["hit"] = {"cpu": cpu, "psw": f"{m.group(2)} {m.group(3)}", "time": now,
+                         "instruction": " ".join(f"{m.group(4)} {m.group(5)}".split()[:3])}
+        am["hit"]["time"] = now
+        await self.send("stopall")
+        if first:
+            await self._hw("SE0052I", f"Stop on CP address match: {cpu} reached address {addr:X}; all CPs stopped")
+        await self.send("qproc")
 
     async def _read_status(self):
         stream = self.proc.stderr
@@ -274,6 +390,14 @@ class HerculesImage:
                         self.checkstop = True
                     if not self.wait:
                         self.disabled_wait = None
+                    m = re.search(r"instcount=(\d+)", line)
+                    self.instcount = int(m.group(1)) if m else 0
+                    # The load is done once a CP has run past the IPL PSW: a
+                    # status line read after the ipl echo shows instructions
+                    # executed and no wait.
+                    if (self.ipl_at and not self.ipl_ran and time.monotonic() - self.ipl_at > 0.1
+                            and self.instcount > 0 and not self.wait):
+                        self.ipl_ran = True
             elif line.startswith("MIPS="):
                 try:
                     self.mips = float(line[5:])
@@ -284,14 +408,17 @@ class HerculesImage:
                     self.sios = int(line[5:])
                 except ValueError:
                     pass
-            elif line.startswith("CPUPCT") and line[6:8].isdigit():
-                cpu = "CP" + line[6:8]
+            elif line.startswith("CPUPCT") and "=" in line:
+                # CPUPCTnn: nn is the CPU address in decimal (dyngui's
+                # "CPUPCT%02d"), whatever the engine type
                 try:
+                    addr = "%02X" % int(line[6:line.index("=")])
                     pct = int(line.split("=", 1)[1])
                 except ValueError:
                     continue
-                if cpu in self.cpus:
-                    self.cpus[cpu]["util"] = pct
+                for cpu in self.cpus:
+                    if cpu[2:] == addr:
+                        self.cpus[cpu]["util"] = pct
             await self._emit_status()
 
     async def _poll(self):
@@ -303,14 +430,21 @@ class HerculesImage:
                 break
             await asyncio.sleep(2.0)
 
-    async def _watch_exit(self):
-        rc = await self.proc.wait()
+    async def _watch_exit(self, proc, tasks):
+        rc = await proc.wait()
+        # Hercules runs in its own process group (session).  A helper it
+        # forked can outlive it (one forked for an LCS device's interface can
+        # hang before it runs hercifc), so end the whole group.
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
         await asyncio.sleep(0.2)  # let the readers drain
-        for t in self._tasks:
-            if t is not asyncio.current_task():
-                t.cancel()
+        for t in tasks:
+            t.cancel()
         self.state = "not_activated"
         self.cpus = {}
+        self.run_numcpu = self.run_maxcpu = 0
         self.psw = ""
         self.mips = 0.0
         self.sios = 0

@@ -1,0 +1,89 @@
+# Appendix C. Messages
+
+HERC-SE posts these hardware messages (**Hardware Messages** on the SE, and on the
+HMC for the CPC; HMC*nnnn* messages under the HMC's own icon). The last letter is
+the severity: **I** information, **W** warning, **E** error. Messages from Hercules
+itself (HHC*nnnnn*) appear too, under the image that issued them: see the Hercules
+*Messages and Codes* manual.
+
+## Support Element
+
+| Message | Meaning | What to do |
+|---|---|---|
+| SE0001I | Activation of an image started. | |
+| SE0002I | The image is activated: its Hercules process is running. | |
+| SE0003I | The image was deactivated; *rc* is Hercules' return code. | If you did not deactivate it, rc shows how Hercules ended (a negative rc is a signal: -11 a crash). |
+| SE0010I | A Hercules command was entered (Hercules task, Logical Processor Add). | |
+| SE0020I | A channel path was configured on or off, with the number of devices on it. | |
+| SE0021I | OSA/SF activated an OSA (OSE) channel's OSA Address Table. | |
+| SE0022I | An OSA channel's port was enabled or disabled. | |
+| SE0030I | A load (IPL) completed, or an OSA-ICC (OSC) channel accepted a connection. | |
+| SE0031E | A load failed (the text says why: disabled wait, check-stop, time-out), or an OSA-ICC session's device cannot be reached. | For a load, check the load address and the operating system; for OSA-ICC, the session table and that the image defines the device. |
+| SE0032I | A TN3270E or 3215 client connected to an OSA-ICC session. | |
+| SE0033I | A client disconnected; host disconnect is deferred for the session's time. | |
+| SE0034I | A client disconnected from an OSA-ICC session. | |
+| SE0035I | An OSA-ICC configuration was activated. | |
+| SE0036I | A user dropped an OSA-ICC session. | |
+| SE0040I | A scheduled operation ran (and, for a backup, which backup it made). | |
+| SE0041E | A scheduled operation failed, for example its reset profile no longer exists. | Correct the operation in **Customize Scheduled Operations**. |
+| SE0042W | A scheduled operation was missed because the SE was not running at its time. | Run it by hand if it still matters. |
+| SE0050I | Stop on CP Address Match was set. | |
+| SE0051I | Stop on CP Address Match was reset. | |
+| SE0052I | A CP reached the match address; all CPs are stopped. | Look at the PSW and storage, then **Start All**. |
+| SE0060I | The Shared I/O device controller started for a reset profile. | |
+| SE0061I | The Shared I/O device controller ended. | |
+| SE0062E | The Shared I/O device controller ended on its own. | Start it in **Shared I/O** (activating a partition that uses it starts it too). |
+| SE0063W | The Shared Device Server listens on a network address: anyone who reaches it can use the shared DASD. | Build Hercules with `build-hercules.sh`, or use the container. |
+| SE0064W | An image was activated with a problem in its I/O configuration: a partition not in the IOCDS, a device number defined twice, or an HMC shared device left out because its server could not serve it. | Read the text; correct the profile or IOCDS, or reactivate the image once the server is running. |
+| SE0070W | Hercules did not take an Automatic Operator rule. | Correct the rule in **Automatic Operator**. |
+| SE0071W | The loopback port the SE used for an HMC's Shared DASD Server is in use, so it took another. | Reactivate the partitions that use the HMC's devices. |
+
+## Hardware Management Console
+
+| Message | Meaning | What to do |
+|---|---|---|
+| HMC0001E | Communication with a Support Element is not active. | Check that the SE runs, its address and its API token (**Change Object Definition**). |
+| HMC0002I | Communication with the Support Element is restored. | |
+| HMC0010I | The Shared DASD Server started. | |
+| HMC0011I | The Shared DASD Server ended. | |
+| HMC0012E | The Shared DASD Server did not start, or ended on its own. | Read its messages (**Shared DASD Server**, Messages page) and start it again. |
+| HMC0013W | The Shared DASD Server listens on a network address. | Build Hercules with `build-hercules.sh`, or use the container. |
+
+# Appendix D. Hercules extensions and patches
+
+## Tasks that are not in the operations guides
+
+These windows carry the yellow *Hercules extension* banner. They use facilities
+Hercules has and real hardware does not.
+
+| Task | Where | What it does |
+|---|---|---|
+| **DASD Shadow Files** | SE and HMC, image | Checkpoints a compressed DASD volume (Hercules `sf+`), then backs the changes out (`sf-`) or commits them, and compresses or checks the shadow files. |
+| **Automatic Operator** | Operating System Messages window, image | Rules that answer operating system and Hercules messages (Hercules `hao`). |
+| **Shared DASD Server** | HMC console action | Volumes the HMC keeps and serves to partitions of several CPCs. |
+| **Hercules** (CP Toolbox) | SE, image | Hercules commands, for System Programmer and Service Representative. |
+| System Activity **Peak** column | SE and HMC | The highest rates Hercules has seen in its current interval (`maxrates`). |
+
+Shared I/O (the reset profile's Shared I/O page) uses Hercules' Shared Device
+Server too; it stands in for what an IOCDS candidate list does on real hardware.
+
+## What HERC-SE changes in Hercules
+
+`build-hercules.sh` and the container's Dockerfile build SDL Hercules Hyperion with
+three small patches to its shared device support. Stock Hercules works with
+HERC-SE, but without these Shared I/O and the Shared DASD Server are less safe.
+
+| File | Change | Why |
+|---|---|---|
+| shared.c | The Shared Device Server listens on 127.0.0.1, not every interface. | Stock Hercules serves the shared DASD to anyone who can reach the port, with no password. HERC-SE warns (SE0063W, HMC0013W) when it finds a server listening on the network. |
+| ckddasd.c | The device query no longer crashes for a shared CKD device whose server cannot be reached yet. | Without it, a partition activated while its shared device's server is down ends at once (rc -11). |
+| shared.c | A restarted server numbers its clients from a different starting point. | Clients keep their number across reconnections; without it, after a server restart a reconnecting partition can collide with one that connected first, and its I/O fails. |
+
+## Network and security summary
+
+* The HMC reaches each SE over HTTP(S) with the SE's API token; nothing else
+  connects to an SE from outside, except browsers and OSA-ICC clients.
+* Shared I/O and the Shared DASD Server use loopback ports only. The HMC reaches
+  its partitions' shared devices through each SE's link, not a new port.
+* OSA-ICC session ports accept TN3270E clients from wherever their address is
+  reachable; use the session table's client addresses and IP filters.

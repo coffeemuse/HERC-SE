@@ -1,0 +1,47 @@
+# What's new in HERC-SE
+
+The Support Element and the Hardware Management Console show the section for
+their own version under Console Actions → What's New.
+
+## 1.2.0
+
+### Console actions
+- Users and Tasks: the users logged on to the console, since when, from where, and the task windows each has open; log off a session.
+- Create Welcome Text: a message and a classification label on the logon window (Access Administrator).
+- Console Messenger: chat with another user logged on to the same console, or broadcast to everyone logged on.
+- View Console Information: the console's code level, host and versions; on the SE its CPC and Hercules build, on the HMC the Support Elements it manages.
+- Network Diagnostic Information: ping another host, and the console's interfaces, addresses, routes, ARP cache and TCP connections.
+- Password Profiles: password rules (length, characters, history, expiry) assigned to user IDs; the default user IDs are exempt.
+- View Security Logs: logons, failed logons, user and password changes and refused requests, with the address each came from.
+- Tip of the Day at logon, and this What's New window.
+- Backup Critical Console Data (HMC) and Configure 3270 Emulators (HMC).
+
+### CPCs and images
+- Reset profiles, Power-on Reset, and Activate / Deactivate of a whole CPC.
+- Processor types in the image profile: CPs, zAAPs, zIIPs, IFLs and ICFs, by partition mode.
+- Automatic Activation and Customize Scheduled Operations.
+- Export/Import Profile Data, and Backup / Restore Critical Data.
+- Logical partition time offset (Clock type assignment and Time Offset page).
+- Load: store status and a time-out value; Load from Removable Media or Server.
+- Logical Processor Add, and Stop on CP Address Match in the CP Toolbox.
+- Change Object Definition (HMC): a defined CPC's SE address, API token or name.
+- Storage Information and Global OSA Status on the SE.
+
+### Channels, I/O and media
+- Channel paths (CHPIDs), Configure Channel Path On/Off and Channel Problem Determination.
+- OSA Advanced Facilities, OSA/SF and OSC (OSA-ICC) channels, with 3215 mode.
+- The Media Library, Mount Media and Add Device.
+- DASD Shadow Files (Hercules extension): checkpoint a compressed DASD volume, then back the changes out or commit them.
+- Automatic Operator (Hercules extension): rules in the image profile that answer operating system and Hercules messages with a reply, a priority message or a Hercules command.
+- System I/O Configuration Analyzer, Monitors Dashboard and a reworked System Activity.
+- Customize Activity Profiles: system activity profiles choose the partitions, processors and channel paths System Activity shows, with high-usage thresholds; System Activity shows each partition's peak rates from Hercules (maxrates).
+- Integrated 3270 and ASCII Consoles (HMC).
+- IOCP Mode: Input/Output (I/O) Configuration with IOCDSs A0-A3 built from IOCP statements, a device map, and the IOCDS chosen in the reset profile defining every partition's I/O.
+- Shared I/O: DASD shared by several partitions through a device controller (a Hercules shared device server), from the reset profile's Shared I/O page.
+- Shared DASD Server (HMC, Hercules extension): volumes kept by the HMC and shared by partitions of different CPCs, reached through each SE's existing link (API token), with no new network port.
+
+### Workplace
+- The classic style interface of the SE and HMC operations guides: Views, Work and Tasks areas, task ring, Books and Help.
+- Default user IDs and user roles; task lists and console actions show only what a user's roles allow.
+- Single Object Operations: the SE workplace inside the HMC.
+- Window List (Ctrl+Esc), User Settings, object locking and acceptable status.
