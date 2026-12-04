@@ -85,7 +85,7 @@ class ResetProfiles:
             "assigned": self.assigned,
             "last_reset": self.se.cpc.get("last_reset_profile", ""),
             "reset": [{"name": n, "description": p.get("description", ""), "partitions": self.partitions(n),
-                       "load_delay": int(p.get("load_delay") or 0)}
+                       "load_delay": int(p.get("load_delay") or 0), "shared_io": p.get("shared_io")}
                       for n, p in sorted(self.profiles().items(), key=lambda kv: (kv[0] != DEFAULT, kv[0]))],
             "images": [{"name": n, "description": imgs[n].get("description", ""), "lparnum": imgs[n].get("lparnum", "")}
                        for n in self.image_order()],
@@ -95,6 +95,13 @@ class ResetProfiles:
         for p in self.profiles().values():
             if p.get("partitions") and name in p["partitions"]:
                 p["partitions"].remove(name)
+            for d in (p.get("shared_io") or {}).get("devices", []):
+                if d.get("partitions") and name in d["partitions"]:
+                    d["partitions"].remove(name)
+            if p.get("shared_io"):
+                p["shared_io"]["devices"] = [d for d in p["shared_io"]["devices"] if d.get("partitions") != []]
+                if not p["shared_io"]["devices"]:
+                    del p["shared_io"]
 
     def routes(self, r):
         r.add_get("/api/cpcs/{cpc}/profiles", self.get)
@@ -208,7 +215,12 @@ class ResetProfiles:
             raise ValueError("The load delay is a number of seconds")
         if not 0 <= delay <= MAX_LOAD_DELAY:
             raise ValueError("The load delay is 0 to 59 seconds or 1 to 100 minutes")
-        return {"description": desc, "partitions": seen, "load_delay": delay}
+        entry = {"description": desc, "partitions": seen, "load_delay": delay}
+        from .shared_io import parse
+        shared = parse(body.get("shared_io"), images)
+        if shared:
+            entry["shared_io"] = shared
+        return entry
 
     async def delete(self, request):
         user, _ = self.se.console.require(request, "customize_profiles")
@@ -298,16 +310,32 @@ class ResetProfiles:
     async def _por(self, tid, name, user):
         await self._event(tid, step=f"Power-on reset with reset profile {name}")
         ended = await self._end_all(tid)
+        if self.se.shared_io.running:
+            await self._event(tid, step="Ending the shared I/O device controller")
+            await self.se.shared_io.stop()
+        shared = self.profiles()[name].get("shared_io")
         self.se.cpc["last_reset_profile"] = name
         self.se.cpc["last_reset_at"] = time.time()
         self.se.cpc["operating"] = True
+        self.se.cpc["shared_io"] = shared
         self.se.config.save()
         await self.se._emit({"type": "inventory"})
+        note = ""
+        if shared:
+            await self._event(tid, step=f"Starting the shared I/O device controller ({len(shared['devices'])} devices)")
+            try:
+                await self.se.shared_io.ensure()
+            except RuntimeError as e:
+                return False, f"Power-on reset with reset profile {name} completed, but shared I/O did not start: {e}"
+            note = f"; shared I/O: {len(shared['devices'])} devices on port {shared['port']}"
         return True, (f"Power-on reset with reset profile {name} completed" +
-                      (f"; images ended: {', '.join(ended)}" if ended else ""))
+                      (f"; images ended: {', '.join(ended)}" if ended else "") + note)
 
     async def _deactivate(self, tid, name, user):
         ended = await self._end_all(tid)
+        if self.se.shared_io.running:
+            await self._event(tid, step="Ending the shared I/O device controller")
+            await self.se.shared_io.stop()
         self.se.cpc["operating"] = False
         self.se.config.save()
         await self.se._emit({"type": "inventory"})
@@ -318,6 +346,8 @@ class ResetProfiles:
         if not self._running() or self.se.cpc.get("last_reset_profile") != name:
             ok, text = await self._por(tid, name, user)
             notes.append(text)
+            if not ok:
+                return False, text
         parts = self.partitions(name)
         todo = [n for n in parts if not self.se.images[n].running]
         failed, loads, loaded = [], [], []

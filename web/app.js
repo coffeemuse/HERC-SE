@@ -924,7 +924,7 @@ const TASK_LISTS = {
     daily: { name: "Daily", tasks: [...MSG, "activate", "reset_normal", "deactivate", "start_all", "stop_all", "details"] },
     recovery: { name: "CPC Recovery", tasks: [...MSG, "start_all", "stop_all", "reset_normal", "reset_clear", "load", "load_media", "mount", "power_on_reset", "psw_restart", "interrupt"] },
     custom: { name: "CPC Operational Customization", tasks: [...MSG, "profiles", "new_profile", "lp_add", "auto_activation", "scheduled_operations", "profile_data", "osa_facilities"] },
-    config: { name: "CPC Configuration", tasks: [...MSG, "details", "media_library", "sioc", "storage_info"] },
+    config: { name: "CPC Configuration", tasks: [...MSG, "details", "media_library", "sioc", "storage_info", "shared_io"] },
     chpid: { name: "CHPID Operations", tasks: [...MSG, "configure_chpid", "chpid_pd", "osa_facilities", "details"] },
     change: { name: "Change Management", tasks: [...MSG, "system_info"] },
     toolbox: { name: "CP Toolbox", tasks: [...MSG, "start_cp", "stop_cp", "display", "store_status", "psw_restart", "interrupt", "address_match", "hercules"] },
@@ -962,6 +962,7 @@ const TASKS = {
   chpid_pd: { label: "Channel Problem Determination", icon: ICONS.chpidPd, target: "chpid", help: "The devices on the selected channel paths: status, what is mounted and the I/O count" },
   osa_facilities: { label: "OSA Advanced Facilities", icon: ICONS.osa, target: ["chpid", "image", "cpc"], help: "Advanced facilities of an OSA channel (Hercules QETH or LCS, or a channel of 3270 devices): code level, card trace, port status and parameters, MAC address; for an OSE channel, OSA/SF configuration of the OSA Address Table (OAT); for an OSC channel, the OSA-ICC TN3270E server and session configuration, client connections and debug utilities" },
   global_osa: { label: "Global OSA Status", icon: ICONS.globalOsa, target: ["cpc"], help: "Every networking OSA channel (OSD, OSE) on the CPC with its PCHID, status, CHPID and port; Details for one" },
+  shared_io: { label: "Shared I/O", icon: ICONS.sharedIo, target: ["cpc"], help: "The device controller of the DASD that partitions share (the reset profile's Shared I/O page): its devices, the partitions using them, start and stop" },
   storage_info: { label: "Storage Information", icon: ICONS.storageInfo, target: ["cpc"], help: "The storage installed for the CPC (the host's memory), and each partition's storage: in its profile, and while it is active, as Hercules has it" },
   system_info: { label: "System Information", icon: ICONS.sysinfo, target: ["cpc", "image"], help: "The CPC's machine type, model and serial number, the Hercules build, the host machine's processors and storage, and each image's resources" },
   mount: { label: "Mount Media", icon: ICONS.mount, target: "image", help: "Mount a tape, DASD or card file from the media library on a device of an active image, or unload a tape" },
@@ -1046,7 +1047,7 @@ async function runTask(id, sel = selected()) {
   ({ single_object: singleObject, add_object: addObject, change_object: (sel) => sel.filter((o) => o.kind === "cpc").forEach((o) => changeObject(o.cpc.id.split(":")[0])), remove_object: objectDefs, hwmsg: openHwMessages, osmsg: openOsMessages,
      console3270: (s) => openConsoles(s, "3270"), consoleAscii: (s) => openConsoles(s, "ascii"), grouping: groupingTask,
      load: openLoad, load_media: openLoadMedia, lp_add: openLpAdd, details: openDetails, mount: mountMedia, media_library: mediaLibrary,
-     configure_chpid: configureChpids, osa_facilities: (s) => osaFacilities(s), chpid_pd: (s) => s.forEach((o) => chpidDetails(o, true)), system_info: systemInfo, storage_info: storageInfo, global_osa: globalOsaStatus, activity: openActivity, monitors_dashboard: monitorsDashboard, sioc: (sel) => sel.forEach((o) => siocAnalyzer(o.cpc)),
+     configure_chpid: configureChpids, osa_facilities: (s) => osaFacilities(s), chpid_pd: (s) => s.forEach((o) => chpidDetails(o, true)), system_info: systemInfo, storage_info: storageInfo, shared_io: sharedIoWindow, global_osa: globalOsaStatus, activity: openActivity, monitors_dashboard: monitorsDashboard, sioc: (sel) => sel.forEach((o) => siocAnalyzer(o.cpc)),
      power_on_reset: porWindow, auto_activation: autoActivation, scheduled_operations: scheduledOperations, profile_data: (sel) => sel.filter((o) => o.kind === "cpc").forEach((o) => profileData(o.cpc)),
      backup_critical: (sel) => sel.filter((o) => o.kind === "cpc").forEach((o) => backupWindow(o.cpc, false)),
      restore_critical: (sel) => sel.filter((o) => o.kind === "cpc").forEach((o) => backupWindow(o.cpc, true)), profiles: openProfiles, new_profile: newProfile, display: openDisplay, address_match: addressMatch, hercules: openHercules })[id](sel);
@@ -3355,12 +3356,14 @@ function resetProfileWindow(cpc, data, name, onSaved) {
   const delay = h("input", { type: "number", min: 0, max: 100, style: { width: "5em" }, disabled: !edit });
   const unit = h("select", { disabled: !edit }, h("option", { value: "s" }, "seconds"), h("option", { value: "m" }, "minutes"));
   const orders = new Map(data.images.map((i) => [i.name, h("input", { type: "number", min: 1, max: 99, style: { width: "4em" }, disabled: !edit })]));
+  const shared = sharedIoPage(data, edit);
   function load(pname) {
     const p = data.reset.find((x) => x.name === pname);
     desc.value = p.description;
     const d = p.load_delay || 0;
     if (d >= 60 && d % 60 === 0) { delay.value = d / 60; unit.value = "m"; } else { delay.value = d; unit.value = "s"; }
     for (const [n, inp] of orders) { const i = p.partitions.indexOf(n); inp.value = i >= 0 ? i + 1 : ""; }
+    shared.load(p.shared_io);
   }
   load(name);
   tmpl.onchange = () => { load(tmpl.value); nameIn.value = tmpl.value; };
@@ -3376,9 +3379,10 @@ function resetProfileWindow(cpc, data, name, onSaved) {
         h("div", { class: "listbox sunken" }, h("table", { class: "details" },
           h("thead", {}, h("tr", {}, h("th", {}, "Partition"), h("th", {}, "Order"), h("th", {}, "Partition number"), h("th", {}, "Description"))),
           h("tbody", {}, data.images.map((i) => h("tr", {}, h("td", {}, i.name), h("td", {}, orders.get(i.name)), h("td", {}, i.lparnum), h("td", {}, i.description))))))) },
+    { title: "Shared I/O", el: shared.el },
   ]);
   const win = WM.create({
-    title: `${T} - ${cpc.name}.${name}`, width: 640, height: 460, icon: ICONS.profile,
+    title: `${T} - ${cpc.name}.${name}`, width: 680, height: 560, icon: ICONS.profile,
     content: (c) => c.append(nb.el, h("div", { class: "buttons right" },
       edit ? h("button", { class: "default", onclick: () => save(false) }, "Save") : null,
       edit ? h("button", { onclick: () => save(true) }, "Assign profile") : null,
@@ -3401,13 +3405,119 @@ function resetProfileWindow(cpc, data, name, onSaved) {
     const exists = data.reset.some((p) => p.name === pname);
     if (exists && pname !== name && !(await messageBox(T, `Replace the reset profile ${pname}?`, [["Yes", true], ["No", false]]))) return;
     try {
-      await api("PUT", profPath(cpc, "/reset/" + encodeURIComponent(pname)), { description: desc.value, partitions: nums.map((x) => x[1]), load_delay: d });
+      await api("PUT", profPath(cpc, "/reset/" + encodeURIComponent(pname)), { description: desc.value, partitions: nums.map((x) => x[1]), load_delay: d, shared_io: shared.value() });
       if (andAssign) await api("POST", profPath(cpc, "/assign"), { name: pname });
       win.close();
       messageBox(T, `Reset profile ${pname} was saved${andAssign ? " and assigned to the CPC as its activation profile" : ""}.`);
       onSaved?.();
       refreshCpcs();
     } catch (e) { showError(e.message, T); }
+  }
+}
+
+// The reset profile's Shared I/O page: DASD that more than one partition can
+// use, each with its candidate list (like a device in the IOCDS that more
+// than one partition can access).  A device controller (a Hercules shared
+// device server) owns the image files; the partitions reach them through it.
+const SHARED_DASD = ["3390", "3380", "3375", "3350", "3340", "3330", "9345", "2314", "2311", "2305", "3370", "3310", "9336", "9335", "9332", "9313", "0671"];
+function sharedIoPage(data, edit) {
+  let devs = [], chosen = -1;
+  const port = h("input", { type: "number", min: 1024, max: 65535, style: { width: "6em" }, disabled: !edit });
+  const body = h("tbody");
+  const devnum = h("input", { type: "text", maxlength: 4, style: { width: "5em" }, disabled: !edit });
+  const type = h("select", { disabled: !edit }, SHARED_DASD.map((t) => h("option", {}, t)));
+  const file = h("input", { type: "text", style: { width: "100%" }, placeholder: "/path/to/image.cckd", disabled: !edit });
+  const opts = h("input", { type: "text", style: { width: "100%" }, placeholder: "e.g. ro, sf=..., cu=3990", disabled: !edit });
+  const all = h("input", { type: "checkbox", checked: true, disabled: !edit });
+  const cands = new Map(data.images.map((i) => [i.name, h("input", { type: "checkbox", disabled: !edit })]));
+  const syncAll = () => cands.forEach((cb) => { cb.disabled = !edit || all.checked; });
+  all.onchange = syncAll;
+  function show() {
+    body.replaceChildren(...devs.map((d, k) => {
+      const [n, t, f, ...o] = d.statement.split(/\s+/);
+      return h("tr", { class: k === chosen ? "sel" : "", onclick: () => pick(k) }, h("td", {}, n), h("td", {}, t), h("td", { title: f }, f.split("/").pop()),
+        h("td", {}, o.join(" ")), h("td", {}, d.partitions === null ? "All partitions" : d.partitions.join(", ")));
+    }));
+  }
+  function pick(k) {
+    chosen = k;
+    const d = devs[k];
+    const [n, t, f, ...o] = d.statement.split(/\s+/);
+    devnum.value = n; type.value = t; file.value = f; opts.value = o.join(" ");
+    all.checked = d.partitions === null;
+    cands.forEach((cb, name) => { cb.checked = d.partitions !== null && d.partitions.includes(name); });
+    syncAll(); show();
+  }
+  function entry() {
+    const n = devnum.value.trim().toUpperCase();
+    if (!/^[0-9A-F]{1,4}$/.test(n)) { showError("Enter a device number of 1-4 hexadecimal digits.", "Shared I/O"); return null; }
+    if (!file.value.trim().startsWith("/")) { showError("Enter the image file's full path.", "Shared I/O"); return null; }
+    const parts = all.checked ? null : [...cands].filter(([, cb]) => cb.checked).map(([name]) => name);
+    if (parts && !parts.length) { showError("Select the partitions that may use the device, or All partitions.", "Shared I/O"); return null; }
+    return { statement: [n.padStart(4, "0"), type.value, file.value.trim(), ...opts.value.trim().split(/\s+/).filter(Boolean)].join(" "), partitions: parts };
+  }
+  const add = () => { const e = entry(); if (!e) return; devs.push(e); chosen = devs.length - 1; show(); };
+  const change = () => { if (chosen < 0) return; const e = entry(); if (!e) return; devs[chosen] = e; show(); };
+  const remove = () => { if (chosen < 0) return; devs.splice(chosen, 1); chosen = -1; show(); };
+  const el = h("div", { class: "nd-page" },
+    h("p", { class: "hint", style: { margin: "0 0 6px" } }, "DASD that more than one partition can use. A device controller owns the image files; each partition in a device's candidate list reaches it through the controller, which serializes RESERVE and RELEASE. Changes take effect at the next power-on reset with this profile."),
+    h("div", { class: "form" }, ...field("Shared device server port", port, "on 127.0.0.1")),
+    h("div", { class: "listbox sunken", style: { height: "120px", margin: "6px 0" } }, h("table", { class: "details" },
+      h("thead", {}, h("tr", {}, ...["Device", "Type", "Image file", "Options", "Candidate partitions"].map((x) => h("th", {}, x)))), body)),
+    h("fieldset", {}, h("legend", {}, "Shared device"),
+      h("div", { class: "form" },
+        ...field("Device number", h("span", {}, devnum, "  Type ", type)),
+        ...field("Image file", file),
+        ...field("Options", opts, "passed to the controller; cu= is repeated for the partitions"),
+        ...field("Candidate list", h("div", {}, h("label", {}, all, " All partitions"), " ",
+          ...[...cands].map(([name, cb]) => h("label", { style: { marginLeft: "10px" } }, cb, " " + name))))),
+      edit ? h("div", { class: "buttons" }, h("button", { onclick: add }, "Add"), h("button", { onclick: change }, "Change"), h("button", { onclick: remove }, "Remove")) : null));
+  return {
+    el,
+    load(cfg) {
+      devs = (cfg?.devices || []).map((d) => ({ statement: d.statement, partitions: d.partitions ?? null }));
+      port.value = cfg?.port || 3990; chosen = -1; show();
+    },
+    value: () => (devs.length ? { port: +port.value || 3990, devices: devs } : null),
+  };
+}
+
+// Shared I/O (SE, CPC Configuration): the device controller of the CPC's
+// shared DASD, as the reset profile it was last reset with defines them.
+async function sharedIoWindow(sel) {
+  for (const cpc of uniqueCpcs(sel)) {
+    const T = `Shared I/O - ${cpc.name}`;
+    const path = `/api/cpcs/${encodeURIComponent(cpc.id)}/shared-io`;
+    const info = h("div"), body = h("tbody"), log = h("pre", { class: "mono sunken", style: { background: "#fff", padding: "6px", margin: 0, userSelect: "text", whiteSpace: "pre-wrap", flex: 1, overflow: "auto" } });
+    const startB = h("button", { onclick: () => act("start") }, "Start"), stopB = h("button", { onclick: () => act("stop") }, "Stop");
+    const show = (r) => {
+      info.replaceChildren(...[kv([["Device controller", r.running ? "Operating" : "Not operating"],
+        ["Reset profile", r.profile || "-"], ["Shared device server", r.port ? `127.0.0.1 port ${r.port}` : "-"],
+        ["Started", r.started ? fmtTime(r.started) : "-"]]),
+        r.exposed.length ? h("p", { class: "error" }, `The server listens on ${r.exposed.join(", ")}: any host that reaches this one can use the shared DASD. Build Hercules with build-hercules.sh, which patches it to listen on 127.0.0.1 only.`) : null,
+        r.pending ? h("p", { class: "hint" }, "The reset profile's Shared I/O page was changed: the change takes effect at the next power-on reset.") : null,
+        !r.devices.length ? h("p", { class: "hint" }, "The reset profile the CPC was last reset with has no shared devices (its Shared I/O page, in Customize Activation Profiles).") : null].filter(Boolean));
+      body.replaceChildren(...r.devices.map((d) => h("tr", {}, h("td", {}, d.devnum), h("td", {}, d.type), h("td", { title: d.file }, d.file.split("/").pop()), h("td", {}, d.options),
+        h("td", {}, d.partitions === null ? "All partitions" : d.partitions.join(", ")), h("td", {}, d.using.join(", ") || "-"))));
+      log.textContent = r.log.join("\n") || "(no messages)";
+      startB.disabled = r.running || !r.devices.length || !can("shared_io"); stopB.disabled = !r.running;
+    };
+    const fill = async () => { try { show(await api("GET", path)); } catch (e) { showError(e.message, T); } };
+    async function act(what) {
+      try { show(await api("POST", `${path}/${what}`)); } catch (e) { showError(e.message, T); }
+    }
+    const nb = notebook([
+      { title: "Device Controller", tab: "Controller", el: h("div", { class: "nd-page" }, info,
+        h("div", { class: "listbox sunken", style: { flex: 1, marginTop: "6px" } }, h("table", { class: "details" },
+          h("thead", {}, h("tr", {}, ...["Device", "Type", "Image file", "Options", "Candidate partitions", "Active partitions"].map((x) => h("th", {}, x)))), body))) },
+      { title: "Controller Messages", tab: "Messages", el: h("div", { class: "nd-page" }, log) },
+    ]);
+    const win = WM.create({
+      title: T, width: 720, height: 460, icon: ICONS.sharedIo,
+      content: (c) => c.append(nb.el, h("div", { class: "buttons right" }, startB, stopB, h("button", { onclick: fill }, "Refresh"),
+        h("button", { class: "default", onclick: () => win.close() }, "OK"))),
+    });
+    fill();
   }
 }
 

@@ -33,6 +33,7 @@ their own version under Console Actions → What's New.
 - The Media Library, Mount Media and Add Device.
 - System I/O Configuration Analyzer, Monitors Dashboard and a reworked System Activity.
 - Integrated 3270 and ASCII Consoles (HMC).
+- Shared I/O: DASD shared by several partitions through a device controller (a Hercules shared device server), from the reset profile's Shared I/O page.
 
 ### Workplace
 - The classic style interface of the SE and HMC operations guides: Views, Work and Tasks areas, task ring, Books and Help.

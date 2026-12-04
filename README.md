@@ -611,6 +611,42 @@ Service Representative manage the library; the Operator roles can also mount and
 unload media. Files can be anywhere the SE's user can read, but only files in the
 media library are offered in these windows.
 
+### Shared I/O
+
+A reset profile's **Shared I/O** page (Customize Activation Profiles) lists DASD
+that more than one partition can use, each with its candidate list (all
+partitions, or the ones you tick), as a device in the IOCDS can be given to more
+than one partition. Give a device number, a DASD type, the image file's full path
+and any options (`ro`, `sf=...`, `cu=...`). Only DASD can be shared, one device
+number per statement, and not a device number a candidate's own image profile
+defines.
+
+A power-on reset (or Activate) with the profile starts a **device controller**: a
+Hercules process with no CPs that owns the image files and runs Hercules' Shared
+Device Server (`SHRDPORT`, on the port the page gives, 3990 by default). Each
+partition in a device's candidate list gets a client statement for it
+(`0A80 3390 localhost:3990:0A80`), so its I/O and its RESERVE and RELEASE go
+through the controller, and two systems can share a volume as they would on real
+hardware. Like an IOCDS, a changed Shared I/O page takes effect at the next
+power-on reset. The controller ends with Deactivate of the CPC; if it ends on its
+own the SE posts a hardware message, and activating a partition that uses it
+starts it again.
+
+**Shared I/O** (SE: CPC Configuration) shows the controller, its devices, the
+active partitions using each and its Hercules messages, and starts or stops it
+(Stop is refused while a partition uses it).
+
+| Shared I/O page | Shared I/O task |
+|---|---|
+| ![Shared I/O page](screenshots/65-reset-shared-io.png) | ![Shared I/O](screenshots/66-shared-io.png) |
+
+Stock Hercules' Shared Device Server listens on every interface and asks no
+password: anyone who reaches the port can read and write the DASD.
+`build-hercules.sh` (and the container's Dockerfile) patch it to listen on
+127.0.0.1 only; partitions on the same machine connect through its Unix socket.
+After starting the controller the SE checks where it listens and posts a warning
+hardware message (SE0063W) if it is reachable from the network.
+
 ## Testing with Linux
 
 `make-ubuntu-ins.py` writes a `.ins` file for an s390x kernel and initrd. Use its
@@ -647,6 +683,9 @@ boots under Hercules and runs interactively in Operating System Messages.
 * A backup (Backup Critical Data or Console Data) holds the console's password
   hashes and API tokens. Keep downloaded backups as safely as the console.
 * Run the SE as an ordinary user, not root.
+* Shared I/O: build Hercules with `build-hercules.sh` (or use the container), so
+  the Shared Device Server listens on 127.0.0.1 only. The SE warns (SE0063W) when
+  it does not.
 * An OSC channel's physical ports accept TN3270E clients from anywhere that can
   reach the address they listen on, with no logon of their own: what a client sees
   is the operating system's console or terminal. Use client IP addresses and IP
