@@ -6,6 +6,11 @@
   (`git push -u origin dev`).
 - To release work, open a pull request from `dev` into `main`, and leave the merge
   to the repository owner unless they ask you to merge it.
+- `docker` is `main` plus the `container/` build files, and `docker-dev` is `dev` plus
+  the same files. GitHub Actions keep them in step (`.github/workflows/`): a push to
+  `main` or `dev` is merged into `docker` or `docker-dev`, and a change to
+  `container/` on `docker` is copied to `docker-dev`. Change the container files on
+  `docker`, not on the other branches.
 
 ## Project layout
 - `hmcse/se_server.py`: Support Element. Runs on the Hercules server and owns one CPC;
