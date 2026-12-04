@@ -345,7 +345,7 @@ setup creates five default user IDs, each with the user role of the same name:
 
 | User ID | Password | User role | Can do |
 |---|---|---|---|
-| OPERATOR | PASSWORD | Operator | Messages, Activate, Deactivate, Reset Normal/Clear, Load, Mount Media, integrated consoles, view activation profiles |
+| OPERATOR | PASSWORD | Operator | Messages, Activate, Deactivate, Reset Normal/Clear, Load, Mount Media, Storage Information, integrated consoles, view activation profiles |
 | ADVANCED | PASSWORD | Advanced Operator | Operator tasks, plus Start/Stop All, PSW Restart, Interrupt, CP Start/Stop, Object Locking Settings |
 | SYSPROG | PASSWORD | System Programmer | Advanced Operator tasks, plus Customize/Delete Activation Profiles (with the partition time offset), Media Library, Store Status, Power-on Reset, Automatic Activation, Customize Scheduled Operations, Export/Import Profile Data, Backup Critical Data (and Console Data, HMC), Alter/Display, Stop on CP Address Match, Logical Processor Add, Load from Removable Media or Server, System I/O Configuration Analyzer, Hercules commands, OSA Advanced Facilities (with OSA/SF and OSA-ICC), Grouping, SE API token, View Security Logs, Configure 3270 Emulators (HMC) |
 | ACSADMIN | PASSWORD | Access Administrator | User Profiles, Create Welcome Text, View Security Logs, Add/Change/Remove Object Definition, Grouping, SE API token. It cannot operate the hardware. |
@@ -537,6 +537,15 @@ Programmer to operate the hardware.
   model and serial number, the Hercules build that emulates it, the host machine
   (processor, cores, memory, load, data disk) and each image's CPs, storage,
   devices and CHPIDs.
+* **CPC Configuration > Storage Information** (SE; Operator, Advanced Operator,
+  System Programmer, Service Representative): the storage installed (the host's
+  memory), what is still available on the host, defined in the image profiles
+  and allocated to active partitions; and for each partition its initial
+  storage from the profile and, while it is active, its main and expanded
+  storage and lock as Hercules reports them (`qstor`) and the memory its
+  Hercules process uses. From the HMC, use Single Object Operations.
+
+  ![Storage Information](screenshots/62-storage-info.png)
 
 ## Tapes, DASD and other media
 

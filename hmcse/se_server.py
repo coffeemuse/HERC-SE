@@ -265,6 +265,7 @@ class SupportElement:
         r.add_post("/api/cpcs/{cpc}/images/{image}/actions/{action}", self.action)
         r.add_get("/api/cpcs/{cpc}/images/{image}/devices", self.devices)
         r.add_get("/api/cpcs/{cpc}/sysinfo", self.sysinfo)
+        r.add_get("/api/cpcs/{cpc}/storage", self.storage_info)
         r.add_get("/api/console-info", self.console_info)
         netdiag.routes_for(self.console, r)
         r.add_get("/api/cpcs/{cpc}/sioc", self.sioc)
@@ -763,6 +764,52 @@ class SupportElement:
         info["cpc"] = {k: self.cpc.get(k, "") for k in ("name", "type", "model", "serial")}
         info["hercules"] = self._hercules_version
         return web.json_response(info)
+
+    async def storage_info(self, request):
+        """Storage Information: the storage installed (the host's memory) and
+        what each partition has, from its profile and, while it is active,
+        from Hercules (qstor) and the size of its Hercules process."""
+        self.console.require(request, "storage_info")
+        if request.match_info["cpc"] != self.cpc.get("name"):
+            raise web.HTTPNotFound(text='{"error":"No such CPC on this Support Element"}', content_type="application/json")
+        mem = {}
+        try:
+            mem = {l.split(":")[0]: int(l.split()[1]) * 1024 for l in open("/proc/meminfo") if len(l.split()) >= 2}
+        except OSError:
+            pass
+        mb = 1 << 20
+
+        def size(text: str) -> int | None:
+            m = re.match(r"^(\d+)([KMGTE]?)$", text.strip().upper())
+            if not m:
+                return None
+            return int(m.group(1)) * {"": 1, "K": 1 << 10, "M": 1 << 20, "G": 1 << 30, "T": 1 << 40, "E": 1 << 60}[m.group(2)] // mb
+
+        parts = []
+        for name, img in sorted(self.images.items()):
+            prof = self.config.data["images"].get(name, {})
+            row = {"name": name, "status": img.status_text(), "initial": int(prof.get("mainsize", 0)),
+                   "main": None, "expanded": None, "locked": None, "host_memory": None}
+            if img.running and img.state != "activating":
+                try:
+                    for line in await img.query("qstor", quiet=0.2, limit=2):
+                        m = re.search(r"HHC17003I\s+(MAIN|EXPANDED|XPND)\s+storage is (\S+) .*storage is (not )?locked", line)
+                        if m:
+                            row["main" if m.group(1) == "MAIN" else "expanded"] = size(m.group(2))
+                            if m.group(1) == "MAIN":
+                                row["locked"] = not m.group(3)
+                    for line in open(f"/proc/{img.proc.pid}/status"):
+                        if line.startswith("VmRSS:"):
+                            row["host_memory"] = int(line.split()[1]) * 1024 // mb
+                except (OSError, RuntimeError, AttributeError):
+                    pass
+            parts.append(row)
+        active = [p for p in parts if p["main"] is not None]
+        return web.json_response({
+            "installed": mem.get("MemTotal", 0) // mb, "available": mem.get("MemAvailable", 0) // mb,
+            "defined": sum(p["initial"] for p in parts),
+            "allocated": sum((p["main"] or 0) + (p["expanded"] or 0) for p in active),
+            "partitions": parts})
 
     async def sysinfo(self, request):
         """System Information: the CPC, the Hercules build that emulates it,

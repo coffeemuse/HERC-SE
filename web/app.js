@@ -921,7 +921,7 @@ const TASK_LISTS = {
     daily: { name: "Daily", tasks: [...MSG, "activate", "reset_normal", "deactivate", "start_all", "stop_all", "details"] },
     recovery: { name: "CPC Recovery", tasks: [...MSG, "start_all", "stop_all", "reset_normal", "reset_clear", "load", "load_media", "mount", "power_on_reset", "psw_restart", "interrupt"] },
     custom: { name: "CPC Operational Customization", tasks: [...MSG, "profiles", "new_profile", "lp_add", "auto_activation", "scheduled_operations", "profile_data", "osa_facilities"] },
-    config: { name: "CPC Configuration", tasks: [...MSG, "details", "media_library", "sioc"] },
+    config: { name: "CPC Configuration", tasks: [...MSG, "details", "media_library", "sioc", "storage_info"] },
     chpid: { name: "CHPID Operations", tasks: [...MSG, "configure_chpid", "chpid_pd", "osa_facilities", "details"] },
     change: { name: "Change Management", tasks: [...MSG, "system_info"] },
     toolbox: { name: "CP Toolbox", tasks: [...MSG, "start_cp", "stop_cp", "display", "store_status", "psw_restart", "interrupt", "address_match", "hercules"] },
@@ -958,6 +958,7 @@ const TASKS = {
   configure_chpid: { label: "Configure Channel Path On/Off", icon: ICONS.chpidOnOff, target: "chpid", help: "Configure the selected channel paths on or off. Off detaches their devices from the image; the operating system is told, as for a real channel path." },
   chpid_pd: { label: "Channel Problem Determination", icon: ICONS.chpidPd, target: "chpid", help: "The devices on the selected channel paths: status, what is mounted and the I/O count" },
   osa_facilities: { label: "OSA Advanced Facilities", icon: ICONS.osa, target: ["chpid", "image", "cpc"], help: "Advanced facilities of an OSA channel (Hercules QETH or LCS, or a channel of 3270 devices): code level, card trace, port status and parameters, MAC address; for an OSE channel, OSA/SF configuration of the OSA Address Table (OAT); for an OSC channel, the OSA-ICC TN3270E server and session configuration, client connections and debug utilities" },
+  storage_info: { label: "Storage Information", icon: ICONS.storageInfo, target: ["cpc"], help: "The storage installed for the CPC (the host's memory), and each partition's storage: in its profile, and while it is active, as Hercules has it" },
   system_info: { label: "System Information", icon: ICONS.sysinfo, target: ["cpc", "image"], help: "The CPC's machine type, model and serial number, the Hercules build, the host machine's processors and storage, and each image's resources" },
   mount: { label: "Mount Media", icon: ICONS.mount, target: "image", help: "Mount a tape, DASD or card file from the media library on a device of an active image, or unload a tape" },
   media_library: { label: "Media Library", icon: ICONS.media, target: ["cpc", "image"], help: "Upload, create, download and delete the tape, DASD and card image files kept on the CPC's Support Element" },
@@ -1041,7 +1042,7 @@ async function runTask(id, sel = selected()) {
   ({ single_object: singleObject, add_object: addObject, change_object: (sel) => sel.filter((o) => o.kind === "cpc").forEach((o) => changeObject(o.cpc.id.split(":")[0])), remove_object: objectDefs, hwmsg: openHwMessages, osmsg: openOsMessages,
      console3270: (s) => openConsoles(s, "3270"), consoleAscii: (s) => openConsoles(s, "ascii"), grouping: groupingTask,
      load: openLoad, load_media: openLoadMedia, lp_add: openLpAdd, details: openDetails, mount: mountMedia, media_library: mediaLibrary,
-     configure_chpid: configureChpids, osa_facilities: (s) => osaFacilities(s), chpid_pd: (s) => s.forEach((o) => chpidDetails(o, true)), system_info: systemInfo, activity: openActivity, monitors_dashboard: monitorsDashboard, sioc: (sel) => sel.forEach((o) => siocAnalyzer(o.cpc)),
+     configure_chpid: configureChpids, osa_facilities: (s) => osaFacilities(s), chpid_pd: (s) => s.forEach((o) => chpidDetails(o, true)), system_info: systemInfo, storage_info: storageInfo, activity: openActivity, monitors_dashboard: monitorsDashboard, sioc: (sel) => sel.forEach((o) => siocAnalyzer(o.cpc)),
      power_on_reset: porWindow, auto_activation: autoActivation, scheduled_operations: scheduledOperations, profile_data: (sel) => sel.filter((o) => o.kind === "cpc").forEach((o) => profileData(o.cpc)),
      backup_critical: (sel) => sel.filter((o) => o.kind === "cpc").forEach((o) => backupWindow(o.cpc, false)),
      restore_critical: (sel) => sel.filter((o) => o.kind === "cpc").forEach((o) => backupWindow(o.cpc, true)), profiles: openProfiles, new_profile: newProfile, display: openDisplay, address_match: addressMatch, hercules: openHercules })[id](sel);
@@ -2836,6 +2837,34 @@ function oscQuery(o) {
 }
 
 // System Information: the CPC and the machine that emulates it.
+// Storage Information (SE): the storage installed and each partition's.
+async function storageInfo(sel) {
+  for (const cpc of uniqueCpcs(sel)) {
+    const T = `Storage Information - ${cpc.name}`;
+    const base = h("div"), body = h("tbody");
+    const mbs = (n) => (n == null ? "-" : n >= 1024 && n % 1024 === 0 ? `${n / 1024} GB` : `${n} MB`);
+    const fill = async () => {
+      let r;
+      try { r = await api("GET", `/api/cpcs/${encodeURIComponent(cpc.id)}/storage`); } catch (e) { return showError(e.message, T); }
+      base.replaceChildren(kv([["Installed storage", mbs(r.installed) + " (the host's memory)"], ["Available on the host", mbs(r.available)],
+        ["Defined in image profiles", mbs(r.defined)], ["Allocated to active partitions", mbs(r.allocated)]]));
+      body.replaceChildren(...r.partitions.map((p) => h("tr", {}, h("td", {}, p.name), h("td", {}, p.status), h("td", {}, mbs(p.initial)),
+        h("td", {}, mbs(p.main)), h("td", {}, mbs(p.expanded)), h("td", {}, p.locked == null ? "-" : p.locked ? "Yes" : "No"), h("td", {}, mbs(p.host_memory)))));
+    };
+    const parts = h("div", { class: "listbox sunken", style: { flex: 1 } }, h("table", { class: "details" },
+      h("thead", {}, h("tr", {}, ...["Partition", "Status", "Initial (profile)", "Main storage", "Expanded", "Locked", "Host memory used"].map((x) => h("th", {}, x)))), body));
+    const nb = notebook([{ title: "Base System Storage Allocation", tab: "Base", el: base },
+      { title: "Logical Partition Storage Allocation", tab: "Partitions", el: h("div", { class: "nd-page" }, parts,
+        h("p", { class: "hint", style: { margin: "6px 0 0" } }, "Main and expanded storage are as Hercules reports them (qstor) while the partition is active; host memory used is the resident size of its Hercules process.")) }]);
+    const win = WM.create({
+      title: T, width: 760, height: 440, icon: ICONS.storageInfo,
+      content: (c) => c.append(nb.el, h("div", { class: "buttons right" }, h("button", { onclick: fill }, "Refresh"),
+        h("button", { class: "default", onclick: () => win.close() }, "OK"))),
+    });
+    fill();
+  }
+}
+
 async function systemInfo(sel) {
   for (const cpc of uniqueCpcs(sel)) {
     let r;
