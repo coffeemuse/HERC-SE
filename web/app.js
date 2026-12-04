@@ -2564,8 +2564,8 @@ async function oscClients(o) {
   async function load() {
     let r;
     try { r = await api("GET", osaPath(o, "/clients")); } catch (e) { return showError(e.message, title); }
-    body.replaceChildren(oscTable(cols, r.rows.map((x) => h("tr", { class: x.status === "Connected" ? "" : x.status === "Definition error" ? "sev-E" : "" },
-      ...[x.index, x.status, x.port, x.mac, x.client_ip, x.tcp_port, x.socket, x.lt_index, x.rule, x.logo_disabled].map((v) => h("td", {}, String(v))))),
+    body.replaceChildren(oscTable(r.shared ? [...cols, "Partition"] : cols, r.rows.map((x) => h("tr", { class: x.status === "Connected" ? "" : x.status === "Definition error" ? "sev-E" : "" },
+      ...[x.index, x.status, x.port, x.mac, x.client_ip, x.tcp_port, x.socket, x.lt_index, x.rule, x.logo_disabled, ...(r.shared ? [x.partition] : [])].map((v) => h("td", {}, String(v))))),
       "No sessions are configured. Use Panel configuration options or Manual configuration options, then Activate configuration."));
   }
   await load();
@@ -2579,8 +2579,8 @@ async function oscClients3215(o, title) {
   async function load() {
     let r;
     try { r = await api("GET", osaPath(o, "/clients")); } catch (e) { return showError(e.message, title); }
-    body.replaceChildren(oscTable(cols, r.rows.map((x) => h("tr", { class: x.status === "Definition error" ? "sev-E" : "" },
-      ...[x.index, x.status, x.mac, x.client_ip, x.tcp_port, x.socket, x.rule].map((v) => h("td", {}, String(v))))),
+    body.replaceChildren(oscTable(r.shared ? [...cols, "Partition"] : cols, r.rows.map((x) => h("tr", { class: x.status === "Definition error" ? "sev-E" : "" },
+      ...[x.index, x.status, x.mac, x.client_ip, x.tcp_port, x.socket, x.rule, ...(r.shared ? [x.partition] : [])].map((v) => h("td", {}, String(v))))),
       "No sessions are configured. Use Panel configuration options or Manual configuration options, then Activate configuration."));
   }
   await load();
@@ -2594,6 +2594,15 @@ async function oscActiveSessions(o) {
   let r;
   try { r = await api("GET", osaPath(o, "/active")); } catch (e) { return showError(e.message, title); }
   okWindow(title, fill([kv([["Channel ID:", osaChan(o)]]), oscSessionTable(r.sessions_active, null, r.mode)]), r.mode === "3215" ? 860 : 1000, 420);
+}
+
+// The partition (or, for a channel shared in IOCP Mode, every partition) a
+// session can name with its CSS and MIFID, and its devices on the channel.
+function oscPartitionRows(cfg) {
+  if (!cfg.shared) return [["Partition:", `CSS ${cfg.css}, MIFID ${cfg.iid} (${cfg.lpar})`],
+    ["Devices:", cfg.devices.map((d) => `${d.device} (${d.type})`).join("  ")]];
+  return [["Shared by:", h("div", {}, ...cfg.shared.map((p) => h("div", {},
+    `CSS ${p.css}, MIFID ${p.iid}: ${p.name}${p.active ? "" : " (not active)"} - devices ${p.devices.join(" ") || "none"}`)))]];
 }
 
 // The 3215 session table (SA23-2247 figures 9 and 12).
@@ -2679,8 +2688,7 @@ async function oscEditSessions(o) {
   const err = h("div", { class: "error" });
   const win = WM.create({
     title, width: m3215 ? 900 : 1060, height: 520, icon: ICONS.osa,
-    content: (c) => c.append(kv([["Channel ID:", osaChan(o)], ["Partition:", `CSS ${cfg.css}, MIFID ${cfg.iid} (${cfg.lpar})`],
-      ["Devices:", cfg.devices.map((d) => `${d.device} (${d.type})`).join("  ")]]),
+    content: (c) => c.append(kv([["Channel ID:", osaChan(o)], ...oscPartitionRows(cfg)]),
       ...(m3215 ? [h("p", { class: "hint" }, 'To change session data, select a line and click "Change". To save session data, click "Save".')] : []), holder, err,
       h("div", { class: "buttons" }, h("button", { class: "default", onclick: save }, "Save"), h("button", { onclick: change }, "Change"),
         h("button", { onclick: () => win.close() }, "Cancel"),
@@ -2690,9 +2698,9 @@ async function oscEditSessions(o) {
   function change() {
     const i = radios.findIndex((x) => x.checked); if (i < 0) return;
     const put = (s) => { if (s) sessions.set(i + 1, s); else sessions.delete(i + 1); draw(i); };
-    if (m3215) return oscEditSession3215(o, cfg, sessions.get(i + 1) || { index: i + 1, css: 0, iid: parseInt(cfg.iid, 16), device: "", name: "", client_ip: "", attn: 3 },
+    if (m3215) return oscEditSession3215(o, cfg, sessions.get(i + 1) || { index: i + 1, css: parseInt(cfg.css, 16), iid: parseInt(cfg.iid, 16), device: "", name: "", client_ip: "", attn: 3 },
       !sessions.has(i + 1), put);
-    oscEditSession(o, cfg, sessions.get(i + 1) || { index: i + 1, css: 0, iid: parseInt(cfg.iid, 16), device: "", lu: "", client_ip: "",
+    oscEditSession(o, cfg, sessions.get(i + 1) || { index: i + 1, css: parseInt(cfg.css, 16), iid: parseInt(cfg.iid, 16), device: "", lu: "", client_ip: "",
       ip_filter: "255.255.255.255", type: 1, dhd: null, rsp: false, rto: 60 }, !sessions.has(i + 1), (s) => {
       if (s) sessions.set(i + 1, s); else sessions.delete(i + 1);
       draw(i);

@@ -16,7 +16,7 @@ import re
 import time
 
 from .console import TelnetConsole, IAC, DO, DONT, WILL, WONT, SB, SE
-from .osc import (CODES as CODES3270, MSG_LINE, NAME_RE, TOKEN, has_errors, ip_int, ip_ok, mask_ok)
+from .osc import (CODES as CODES3270, MSG_LINE, NAME_RE, TOKEN, OscCard, definition_error, has_errors, ip_int, ip_ok, mask_ok)
 
 MAX_SESSIONS = 32
 TYPES = {"3215"}
@@ -195,12 +195,9 @@ def validate(cfg: dict, ctx: dict, panel=True) -> list:
             out.append(msg(1010, session=i, x=seen_dev[key], y=i, panel=panel))
         seen_dev[key] = i
         devnum = f"{dev:04X}"
-        if x["css"] != 0:
-            out.append(msg(506, **w))
-        elif x["iid"] != ctx["iid"]:
-            out.append(msg(507, **w))
-        elif devnum not in ctx["devices"]:
-            out.append(msg(509, **w))
+        code, _ = definition_error(ctx, x["css"], x["iid"], devnum)
+        if code:
+            out.append(msg(code, **w))
     return out
 
 
@@ -458,6 +455,7 @@ class Session3215:
         self.reconnect = None
         self.client_ip, self.client_port, self.socket = "", 0, 0
         self.rule = "Unknown"
+        self.img = None           # the image the session is connected to
 
 
 class Card3215:
@@ -467,9 +465,13 @@ class Card3215:
         self.osc, self.se, self.img, self.chpid = osc, osc.se, img, chpid
         self.cfg, self.store = cfg, store
         self.servers, self.sessions, self.errors = {}, {}, []
+        self.ctx, self.share = None, None
+
+    # a shared channel's sessions go to their partitions as in 3270 mode
+    where, image_of, detach = OscCard.where, OscCard.image_of, OscCard.detach
 
     async def start(self, devs):
-        ctx = self.osc.ctx(self.img, devs)
+        ctx = self.ctx = self.osc.ctx(self.img, devs)
         msgs = validate(self.cfg, dict(ctx, local=None))
         bad = {m["session"] for m in msgs if m["code"] in (506, 507, 508, 509) or (m["code"] >= 1000 and m["session"])}
         for x in self.cfg["sessions"]:
@@ -522,6 +524,7 @@ class Card3215:
         if ss.state in ("Connected", "Active"):
             ss.state = "Available"
         ss.client_ip, ss.client_port, ss.socket, ss.rule = "", 0, 0, "Unknown"
+        ss.img = None
 
     async def read_line(self, reader, writer, timeout):
         """A line from a telnet client; options are refused."""
@@ -562,7 +565,7 @@ class Card3215:
         peer = writer.get_extra_info("peername") or ("0.0.0.0", 0)
         ss = None
         try:
-            if not self.img.running or not self.img.cnslport:
+            if not self.osc.users(self):
                 writer.close()
                 return
             await self.say(writer, 1002)
@@ -590,10 +593,15 @@ class Card3215:
                 await self.say(writer, 2005)
                 ss = None
                 return
+            img = ss.img if ss.leg is not None and ss.img else self.image_of(ss.cfg)
+            if img is None:
+                await self.say(writer, f"The partition of session {ss.cfg['name']} is not active +")
+                ss = None
+                return
             if ss.reconnect:
                 ss.reconnect.cancel()
                 ss.reconnect = None
-            ss.writer, ss.state = writer, "Connected"
+            ss.writer, ss.state, ss.img = writer, "Connected", img
             ss.client_ip, ss.client_port = peer[0], peer[1]
             sock = writer.get_extra_info("socket")
             ss.socket = sock.fileno() if sock else 0
@@ -602,19 +610,19 @@ class Card3215:
             await self.say(writer, f"OSAC1001I connected to OSA-ICC {srv.get('name') or ''} via IP address {srv['host_ip']} "
                                    f"session name {ss.cfg['name']} session index {ss.cfg['index']} +")
             if ss.leg is None:
-                ss.leg = TelnetConsole(self.img.cnslport, "ascii", ss.cfg["device"])
+                ss.leg = TelnetConsole(img.cnslport, "ascii", ss.cfg["device"])
                 try:
                     await ss.leg.connect()
                 except Exception as e:
                     ss.leg = None
-                    await self.img._hw("SE0031E", f"OSA-ICC channel {self.chpid} 3215 session {ss.cfg['index']}: device "
+                    await img._hw("SE0031E", f"OSA-ICC channel {self.chpid} 3215 session {ss.cfg['index']}: device "
                                                   f"{ss.cfg['device']} cannot be reached: {e}")
                     return
                 ss.pump = asyncio.create_task(self.from_host(ss, time.monotonic()))
             ss.state = "Active"
             if srv.get("noop"):
                 ss.noop = asyncio.create_task(self.nop(ss, writer, srv["noop"]))
-            await self.img._hw("SE0032I", f"OSA-ICC channel {self.chpid} 3215 session {ss.cfg['index']} ({ss.cfg['device']}): "
+            await img._hw("SE0032I", f"OSA-ICC channel {self.chpid} 3215 session {ss.cfg['index']} ({ss.cfg['device']}): "
                                           f"connected from {peer[0]}, session name {ss.cfg['name']}")
             while True:
                 line = await self.read_line(reader, writer, 10 ** 9)
@@ -677,8 +685,9 @@ class Card3215:
                 ss.reconnect = None
                 await self.drop(ss)
             ss.reconnect = asyncio.create_task(later())
-            await self.img._hw("SE0033I", f"OSA-ICC channel {self.chpid} 3215 session {ss.cfg['index']}: client disconnected, "
+            await (ss.img or self.img)._hw("SE0033I", f"OSA-ICC channel {self.chpid} 3215 session {ss.cfg['index']}: client disconnected, "
                                           f"the host is told in {wait} seconds unless it reconnects")
             return
+        img = ss.img or self.img
         await self.drop(ss)
-        await self.img._hw("SE0034I", f"OSA-ICC channel {self.chpid} 3215 session {ss.cfg['index']}: client disconnected")
+        await img._hw("SE0034I", f"OSA-ICC channel {self.chpid} 3215 session {ss.cfg['index']}: client disconnected")

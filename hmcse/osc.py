@@ -23,6 +23,12 @@ name and IP address (chapter 2).  Here the Support Element is the card:
 
 The partition of a session is its CSS (0) and MIF image ID (the image's LPAR
 number); a session's device must be a device of the channel.
+
+In IOCP Mode an OSC channel path that several partitions of its CSS can use
+is shared: one configuration (stored per CSS and channel), one card while any
+of those partitions is active with the channel online, and each session goes
+to the partition its CSS and IID name (the IOCDS's MIF image ID), on that
+image's console port.
 """
 
 import asyncio
@@ -274,6 +280,28 @@ def session_defaults(index):
 
 # ------------------------------------------------------------- validation
 
+def partitions(ctx: dict) -> dict:
+    """(css, iid) -> {name, devices} of the partitions that can use the
+    channel: the image itself, or every partition of a shared channel."""
+    return ctx.get("parts") or {(0, ctx["iid"]): {"name": "", "devices": ctx["devices"]}}
+
+
+def definition_error(ctx: dict, css: int, iid: int, devnum: str):
+    """(message code or 0, the partition's devices) for a session's CSS, IID
+    and device: 506 the CSS has no partition on the channel, 507 the IID is
+    not a partition that can use the channel, 509 the device is not one of
+    that partition's devices on the channel."""
+    parts = partitions(ctx)
+    if not any(k[0] == css for k in parts):
+        return 506, {}
+    part = parts.get((css, iid))
+    if part is None:
+        return 507, {}
+    if devnum not in part["devices"]:
+        return 509, part["devices"]
+    return 0, part["devices"]
+
+
 def validate(cfg: dict, ctx: dict, panel=True) -> list:
     """Check a configuration against the guide's rules.  ctx: iid (the
     image's MIF ID), devices {devnum: device type} of the channel, local
@@ -388,18 +416,16 @@ def validate(cfg: dict, ctx: dict, panel=True) -> list:
         if key in seen_dev:
             out.append(msg(1010, session=x, x=seen_dev[key], y=x, panel=panel))
         seen_dev[key] = x
-        # Definition error: the device must be a device of this channel
+        # Definition error: the device must be a device of this channel in
+        # the partition the session names
         devnum = f"{dev:04X}"
-        if s["css"] != 0:
-            out.append(msg(506, **w))
-        elif s["iid"] != ctx["iid"]:
-            out.append(msg(507, **w))
-        elif devnum not in ctx["devices"]:
-            out.append(msg(509, **w))
+        code, devices = definition_error(ctx, s["css"], s["iid"], devnum)
+        if code:
+            out.append(msg(code, **w))
         else:
             want = "3287" if s.get("type") == 3 else "3270"
-            if ctx["devices"][devnum] != want:
-                out.append(msg(990, v=f"{devnum} is a {ctx['devices'][devnum]}, session type {CONSOLE_TYPES.get(s.get('type'), '?')}", **w))
+            if devices[devnum] != want:
+                out.append(msg(990, v=f"{devnum} is a {devices[devnum]}, session type {CONSOLE_TYPES.get(s.get('type'), '?')}", **w))
 
     # connection rules (chapter 2)
     ss = [s for s in cfg["sessions"] if isinstance(s.get("iid"), int)]
@@ -1098,6 +1124,7 @@ class Session:
         self.dhd_task = None
         self.screen = []          # host records since the last erase, replayed after DHD
         self.connected_at = 0
+        self.img = None           # the image the session is connected to
 
 
 class OscCard:
@@ -1112,9 +1139,31 @@ class OscCard:
         self.sessions = {}
         self.devices = {}
         self.ctx = None
+        self.share = None         # osc.share() of a shared channel
 
     def where(self):
+        if self.share:
+            return f"{self.se.cpc['name']} shared channel {self.share['key']}"
         return f"{self.se.cpc['name']}.{self.img.name} channel {self.chpid}"
+
+    def image_of(self, s):
+        """The active image a session's CSS and IID name, with the channel
+        online in it; None if it is not active."""
+        if self.share is None:
+            img = self.img
+        else:
+            part = partitions(self.ctx).get((s.get("css"), s.get("iid")))
+            img = self.se.images.get(part["name"]) if part else None
+        if img is None or not img.running or not img.cnslport or self.chpid in img.offline_chpids:
+            return None
+        return img
+
+    async def detach(self, img):
+        """A partition of a shared channel was deactivated or configured the
+        channel off: its sessions end."""
+        for ss in list(self.sessions.values()):
+            if ss.img is img:
+                await self.drop(ss)
 
     async def start(self, devs):
         self.ctx = self.osc.ctx(self.img, devs)
@@ -1164,6 +1213,7 @@ class OscCard:
         if ss.state in ("Connected", "DHD pending"):
             ss.state = "Available"
         ss.client_ip, ss.client_port, ss.socket, ss.port_id, ss.rule = "", 0, 0, None, "Unknown"
+        ss.img = None
 
     @staticmethod
     def ip_match(s, ip):
@@ -1185,6 +1235,8 @@ class OscCard:
             s = ss.cfg
             if ss.state not in ("Available", "DHD pending"):
                 continue
+            if self.share and self.image_of(s) is None:
+                continue          # its partition is not active
             if lu:
                 if (s.get("lu") or "").upper() != lu.upper():
                     continue
@@ -1205,7 +1257,7 @@ class OscCard:
         link = ClientLink(reader, writer)
         ss = None
         try:
-            if not self.img.running or not self.img.cnslport:
+            if not self.osc.users(self):
                 writer.close()
                 return
             ttype, lu = await link.negotiate()
@@ -1217,11 +1269,16 @@ class OscCard:
                                    + (f" for LU {lu}" if lu else "") + " refused: no session available")
                 return
             s = ss.cfg
+            img = self.image_of(s)
+            if img is None:
+                await link.reject(R_INV_NAME)
+                ss = None
+                return
             resumed = ss.state == "DHD pending" and ss.leg is not None
             if ss.dhd_task:
                 ss.dhd_task.cancel()
                 ss.dhd_task = None
-            ss.link, ss.state, ss.port_id, ss.rule = link, "Connected", pid, rule
+            ss.link, ss.state, ss.port_id, ss.rule, ss.img = link, "Connected", pid, rule, img
             ss.client_ip, ss.client_port = peer[0], peer[1]
             sock = writer.get_extra_info("socket")
             ss.socket = sock.fileno() if sock else 0
@@ -1231,11 +1288,11 @@ class OscCard:
             if logo and not (resumed and ss.screen):
                 await link.send(logo_record(self.logo_lines(ss, pid)))
             if not resumed:
-                ss.leg = HerculesLeg(self.img.cnslport, s["device"], "IBM-3287-1" if s["type"] == 3 else (ttype or "IBM-3278-2"))
+                ss.leg = HerculesLeg(img.cnslport, s["device"], "IBM-3287-1" if s["type"] == 3 else (ttype or "IBM-3278-2"))
                 try:
                     await ss.leg.connect()
                 except Exception as e:
-                    await self.img._hw("SE0031E", f"OSA-ICC channel {self.chpid} session {s['index']}: device {s['device']} "
+                    await img._hw("SE0031E", f"OSA-ICC channel {self.chpid} session {s['index']}: device {s['device']} "
                                        f"cannot be reached: {e}")
                     ss.leg = None
                     return
@@ -1243,7 +1300,7 @@ class OscCard:
             else:
                 for rec in ss.screen:
                     await link.send(rec)
-            await self.img._hw("SE0032I", f"OSA-ICC channel {self.chpid} session {s['index']} ({s['device']}): "
+            await img._hw("SE0032I", f"OSA-ICC channel {self.chpid} session {s['index']} ({s['device']}): "
                                f"{'reconnected' if resumed else 'connected'} from {peer[0]} ({rule})")
             async for rec in link.records():
                 if ss.leg is None:
@@ -1264,8 +1321,8 @@ class OscCard:
         s = ss.cfg
         cpc = self.se.cpc
         return [f"{p.get('name', '')} {p['host_ip']}:{p['port']}",
-                f"{s['index']:03d} {s['css']:X} {self.ctx['iid']:02X} 0 {s['device'][-2:]} {s.get('lu') or ''}".rstrip(),
-                f"{cpc.get('name', '')} {cpc.get('type', '')}-{cpc.get('model', '')} {cpc.get('serial', '')} {self.img.name}"]
+                f"{s['index']:03d} {s['css']:X} {s['iid']:02X} 0 {s['device'][-2:]} {s.get('lu') or ''}".rstrip(),
+                f"{cpc.get('name', '')} {cpc.get('type', '')}-{cpc.get('model', '')} {cpc.get('serial', '')} {(ss.img or self.img).name}"]
 
     async def from_host(self, ss, start):
         first = True
@@ -1301,7 +1358,7 @@ class OscCard:
         if dhd is not None and ss.leg is not None:
             ss.link = None
             ss.state = "DHD pending"
-            await self.img._hw("SE0033I", f"OSA-ICC channel {self.chpid} session {ss.cfg['index']}: client disconnected, "
+            await (ss.img or self.img)._hw("SE0033I", f"OSA-ICC channel {self.chpid} session {ss.cfg['index']}: client disconnected, "
                                f"host disconnect deferred {'without time limit' if dhd == 0 else f'{dhd} seconds'}")
             if dhd:
                 async def later():
@@ -1310,8 +1367,9 @@ class OscCard:
                     await self.drop(ss)
                 ss.dhd_task = asyncio.create_task(later())
             return
+        img = ss.img or self.img
         await self.drop(ss)
-        await self.img._hw("SE0034I", f"OSA-ICC channel {self.chpid} session {ss.cfg['index']}: client disconnected")
+        await img._hw("SE0034I", f"OSA-ICC channel {self.chpid} session {ss.cfg['index']}: client disconnected")
 
 
 # ----------------------------------------------------------------- the task
@@ -1322,19 +1380,71 @@ class OscFacilities:
 
     def __init__(self, se):
         self.se = se
-        self.cards = {}   # (image, chpid) -> OscCard
+        self.cards = {}   # (image, chpid), or ("*", "css.chpid") for a shared channel -> OscCard
 
     # ---------------------------------------------------------- the channel
-    def ctx(self, img, devs):
-        profile = self.se.config.data["images"][img.name]
+    def lparnum(self, name):
         try:
-            iid = int(str(profile.get("lparnum", "01")), 16)
+            return int(str(self.se.config.data["images"].get(name, {}).get("lparnum", "01")), 16)
         except ValueError:
-            iid = 1
-        return {"iid": iid, "devices": {d["devnum"]: d["type"].upper() for d in devs}}
+            return 1
+
+    def share(self, name, chpid):
+        """A shared OSC channel (IOCP Mode: a TYPE=OSC channel path that more
+        than one partition of its CSS can use): {key, css, chpid, parts
+        {partition: MIF ID}}, or None for a channel of one image.  The MIF ID
+        is the one RESOURCE gives the partition, else its partition number."""
+        cfg = self.se.io_config.active()
+        if cfg is None or name not in cfg["partitions"] or not chpid:
+            return None
+        css = cfg["partitions"][name]["css"]
+        c = cfg["chpids"].get(f"{css}.{chpid}")
+        if not c or c["type"] != "OSC":
+            return None
+        names = sorted(n for n in set(c["access"]) | set(c["candidate"]) if cfg["partitions"].get(n, {}).get("css") == css)
+        if len(names) < 2 or name not in names:
+            return None
+        parts = {}
+        for n in names:
+            mif = cfg["partitions"][n].get("mif")
+            parts[n] = int(mif, 16) if mif else self.lparnum(n)
+        return {"key": f"{css}.{chpid}", "css": css, "chpid": chpid, "parts": parts}
+
+    def ctx(self, img, devs):
+        """The channel's partitions: iid and devices of this image, and parts
+        {(css, iid): {name, devices}} of each partition that can use it."""
+        chpid = devs[0]["chpid"] if devs else None
+        sh = self.share(img.name, chpid)
+        devices = {d["devnum"]: d["type"].upper() for d in devs}
+        if sh is None:
+            iid = self.lparnum(img.name)
+            return {"iid": iid, "css": 0, "devices": devices, "share": None,
+                    "parts": {(0, iid): {"name": img.name, "devices": devices}}}
+        parts = {}
+        for n, iid in sh["parts"].items():
+            own = devices if n == img.name else {d["devnum"]: d["type"].upper() for d in self.se.image_devices(n)
+                                                 if d["chpid"] == chpid}
+            parts.setdefault((sh["css"], iid), {"name": n, "devices": own})
+        return {"iid": sh["parts"][img.name], "css": sh["css"], "devices": devices, "share": sh, "parts": parts}
+
+    def _key(self, name, chpid):
+        sh = self.share(name, chpid)
+        return ("*", sh["key"]) if sh else (name, chpid)
 
     def store_path(self, img, chpid):
-        return os.path.join(self.se.data_dir, "osc", f"{img.name}-{chpid}.json")
+        sh = self.share(img.name, chpid)
+        return os.path.join(self.se.data_dir, "osc", f"shared-{sh['key']}.json" if sh else f"{img.name}-{chpid}.json")
+
+    def users(self, card):
+        """The active images a shared card serves (the channel online in each)."""
+        if card.share is None:
+            return [card.img] if card.img.running else []
+        out = []
+        for n in card.share["parts"]:
+            i = self.se.images.get(n)
+            if i is not None and i.running and card.chpid not in i.offline_chpids:
+                out.append(i)
+        return out
 
     def load(self, img, chpid):
         try:
@@ -1370,25 +1480,55 @@ class OscFacilities:
         for c, devs in self.channels(img).items():
             if chpid is not None and c != chpid:
                 continue
-            if c in img.offline_chpids or (img.name, c) in self.cards:
-                continue
+            key = self._key(img.name, c)
+            if c in img.offline_chpids or key in self.cards:
+                continue        # a shared card already running serves this partition's sessions too
             store = self.load(img, c)
             if not store.get("active"):
                 continue
             card = (m15().Card3215 if osc_mode(devs) == "3215" else OscCard)(self, img, c, store["active"], store)
-            self.cards[(img.name, c)] = card
+            card.share = self.share(img.name, c)
+            self.cards[key] = card
             errors = await card.start(devs)
             if errors != store.get("activate_errors"):
                 store["activate_errors"] = errors
                 self.save(img, c, store)
 
-    async def stop(self, img, chpid=None):
-        for key in [k for k in self.cards if k[0] == img.name and (chpid is None or k[1] == chpid)]:
-            card = self.cards.pop(key)
+    async def stop(self, img, chpid=None, everyone=False):
+        """Stop an image's cards.  A shared card goes on for the other active
+        partitions, with this partition's sessions dropped, unless everyone
+        (a new configuration, a reset) or no other partition is left."""
+        for key, card in list(self.cards.items()):
+            if chpid is not None and card.chpid != chpid:
+                continue
+            if card.share is None:
+                if key[0] != img.name:
+                    continue
+            elif img.name not in card.share["parts"]:
+                continue
+            else:
+                others = [i for i in self.users(card) if i is not img]
+                if others and not everyone:
+                    await card.detach(img)
+                    if card.img is img:
+                        card.img = others[0]
+                    continue
+            self.cards.pop(key, None)
             await card.stop()
 
+    async def restart(self, img, chpid):
+        """Start a channel's card again after its configuration changed: for
+        a shared channel, if any partition that can use it is active."""
+        sh = self.share(img.name, chpid)
+        for n in (sh["parts"] if sh else [img.name]):
+            i = self.se.images.get(n)
+            if i is not None and i.running and chpid not in i.offline_chpids:
+                await self.start(i, chpid)
+                return True
+        return False
+
     def card(self, img, chpid):
-        return self.cards.get((img.name, chpid))
+        return self.cards.get(self._key(img.name, chpid))
 
     # -------------------------------------------------------------- windows
     async def card_info(self, img, chpid, devs, profile):
@@ -1419,7 +1559,7 @@ class OscFacilities:
                 "iface": name, "address": f"{p['host_ip']}:{p['port']}" if configured else ""})
         return {
             "chpid": chpid, "type": "OSC", "devices": [d["devnum"] for d in devs],
-            "description": "OSA-ICC 3270 console controller (Hercules 3270 devices)",
+            "description": "OSA-ICC 3270 console controller (Hercules 3270 devices)" + self.shared_text(img, chpid),
             "lan_port_type": "OSC-ICC 3270",
             "code_level": self.se._hercules_version[:2], "started": bool(card and card.servers),
             "hercules": [], "trace": chpid in img.osa_debug,
@@ -1445,7 +1585,7 @@ class OscFacilities:
                 "iface": name, "address": f"{s['host_ip']}:{s['port']}" if configured else ""}
         return {
             "chpid": chpid, "type": "OSC", "mode": "3215", "devices": [d["devnum"] for d in devs],
-            "description": "OSA-ICC 3215 console controller (Hercules 3215 devices)",
+            "description": "OSA-ICC 3215 console controller (Hercules 3215 devices)" + self.shared_text(img, chpid),
             "lan_port_type": "OSC-ICC 3215 for TPF",
             "code_level": self.se._hercules_version[:2], "started": listening,
             "hercules": [], "trace": chpid in img.osa_debug, "osc_ports": [port], "port": {"id": 0, "state": port["state"]},
@@ -1464,7 +1604,8 @@ class OscFacilities:
                              "mac": arp_mac(ss.client_ip) if ss and ss.client_ip else "00:00:00:00:00:00",
                              "client_ip": ss.client_ip if ss and ss.client_ip else "0.0.0.0",
                              "tcp_port": ss.client_port if ss else 0, "socket": ss.socket if ss else 0,
-                             "rule": ss.rule if ss else "Unknown", "device": s["device"], "name": s.get("name", "")})
+                             "rule": ss.rule if ss else "Unknown", "device": s["device"], "name": s.get("name", ""),
+                             "partition": ss.img.name if card and card.share and ss and ss.img else ""})
             return rows
         for s in sorted((store.get("active") or empty_config())["sessions"], key=lambda s: s["index"]):
             ss = card.sessions.get(s["index"]) if card else None
@@ -1476,7 +1617,8 @@ class OscFacilities:
                          "tcp_port": ss.client_port if ss else 0, "socket": ss.socket if ss else 0,
                          "lt_index": s["index"] - 1, "rule": ss.rule if ss else "Unknown",
                          "logo_disabled": "No" if store.get("logo", {}).get(str(s["index"]), True) else "Yes",
-                         "device": s["device"], "lu": s.get("lu", "")})
+                         "device": s["device"], "lu": s.get("lu", ""),
+                         "partition": ss.img.name if card and card.share and ss and ss.img else ""})
         return rows
 
     def active_sessions(self, img, chpid):
@@ -1489,11 +1631,27 @@ class OscFacilities:
             out.append(dict(s, state=state))
         return out
 
+    def shared_text(self, img, chpid):
+        sh = self.share(img.name, chpid)
+        return f", shared by {', '.join(sh['parts'])}" if sh else ""
+
+    def shared_view(self, ctx):
+        """The partitions of a shared channel, for the windows (None if not shared)."""
+        if not ctx["share"]:
+            return None
+        out = []
+        for (css, iid), p in sorted(ctx["parts"].items()):
+            i = self.se.images.get(p["name"])
+            out.append({"name": p["name"], "css": f"{css:02X}", "iid": f"{iid:02X}", "devices": sorted(p["devices"]),
+                        "active": bool(i and i.running and ctx["share"]["chpid"] not in i.offline_chpids)})
+        return out
+
     def config_view(self, img, chpid, devs):
         store = self.load(img, chpid)
         ctx = self.ctx(img, devs)
-        return {"chpid": chpid, "mode": osc_mode(devs), "iid": f"{ctx['iid']:02X}", "lpar": img.name, "css": "00",
+        return {"chpid": chpid, "mode": osc_mode(devs), "iid": f"{ctx['iid']:02X}", "lpar": img.name, "css": f"{ctx['css']:02X}",
                 "devices": [{"device": d["devnum"], "type": d["type"].upper()} for d in devs],
+                "shared": self.shared_view(ctx),
                 "panel": store["panel"], "panel_messages": store["panel_messages"],
                 "validated_from": store["validated_from"] if store["validated"] else "",
                 "active": store["active"], "activate_errors": store["activate_errors"],
@@ -1529,12 +1687,16 @@ class OscFacilities:
         self.save(img, chpid, store)
         return result
 
+    def title(self, img, chpid):
+        sh = self.share(img.name, chpid)
+        return f"{self.se.cpc['name']} shared channel {sh['key']}" if sh else f"{self.se.cpc['name']}.{img.name} channel {chpid}"
+
     def get_source(self, img, chpid):
         store = self.load(img, chpid)
         text = store["source"]
         if text is None:
             text = (m15().to_source if self.mode(img, chpid) == "3215" else to_source)(
-                store.get("active") or store["panel"], f"{self.se.cpc['name']}.{img.name} channel {chpid}")
+                store.get("active") or store["panel"], self.title(img, chpid))
         return {"text": text, "messages": store["source_messages"], "file": f"IQZC{img.name[:4]}{chpid}.trm"}
 
     def put_source(self, img, chpid, devs, body):
@@ -1585,7 +1747,9 @@ class OscFacilities:
     # -------------------------------------------------------------- actions
     async def action(self, user, img, profile, action, chpid, devs, body):
         se = self.se
-        where = f"{se.cpc['name']}.{img.name} channel {chpid}"
+        sh = self.share(img.name, chpid)
+        where = (f"{se.cpc['name']} shared channel {sh['key']} (from {img.name})" if sh
+                 else f"{se.cpc['name']}.{img.name} channel {chpid}")
         store = self.load(img, chpid)
         card = self.card(img, chpid)
         M = m15() if osc_mode(devs) == "3215" else None
@@ -1595,21 +1759,19 @@ class OscFacilities:
                 return bad(409, "There is no validated configuration to activate. Validate the panel values (Panel configuration "
                                 "options) or the source file (Manual configuration options) first.")
             cfg = copy.deepcopy(store["validated"])
-            await self.stop(img, chpid)
+            await self.stop(img, chpid, everyone=True)
             store.update(active=cfg, panel=copy.deepcopy(cfg), panel_messages=None,
                          source=(M.to_source if M else to_source)(cfg, where), source_messages=None, activate_errors=[])
             self.save(img, chpid, store)
-            restarted = False
-            if img.running and chpid not in img.offline_chpids:
-                await self.start(img, chpid)
-                restarted = True
+            restarted = await self.restart(img, chpid)
+            if restarted:
                 store = self.load(img, chpid)
             await img._hw("SE0035I", f"OSA-ICC: configuration of channel {chpid} activated ({len(cfg['sessions'])} sessions)"
                           + ("" if not store["activate_errors"] else ", with errors"))
             se.console.log_event(user, f"OSA-ICC: {where}: configuration activated")
             return {"restarted": restarted, "errors": store["activate_errors"]}
         if action == "osa_reset":
-            await self.stop(img, chpid)
+            await self.stop(img, chpid, everyone=True)
             try:
                 os.remove(self.store_path(img, chpid))
             except OSError:

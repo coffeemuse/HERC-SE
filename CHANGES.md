@@ -32,6 +32,7 @@ their own version under Console Actions → What's New.
 ### Channels, I/O and media
 - Channel paths (CHPIDs), Configure Channel Path On/Off and Channel Problem Determination.
 - OSA Advanced Facilities, OSA/SF and OSC (OSA-ICC) channels, with 3215 mode.
+- Shared OSC (OSA-ICC) channels in IOCP Mode: one configuration and one port for a channel the partitions share, each session going to the partition its CSS and MIFID name.
 - The Media Library, Mount Media and Add Device.
 - DASD Shadow Files (Hercules extension): checkpoint a compressed DASD volume, then back the changes out or commit them.
 - Automatic Operator (Hercules extension): rules in the image profile that answer operating system and Hercules messages with a reply, a priority message or a Hercules command.

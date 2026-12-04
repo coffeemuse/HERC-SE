@@ -9,7 +9,8 @@ DIR must be new (or empty): the consoles keep their configuration and data
 there.  The SEs listen on 9950 (CPC 03E5DE, a 2818-M10) and 9951 (CPC 0714C7,
 a 2828-H06), the HMC on 9960; all use the default user IDs and passwords.  The
 HMC's Shared DASD Server gives volume SHR100 to LINUX01 (03E5DE) and PRODA
-(0714C7).  Run it from the repository root,
+(0714C7).  CPC 0714C7 runs in IOCP Mode (examples/shared-osc.iocp): PRODA and
+PRODB share OSA-ICC channel E0, on port 3272.  Run it from the repository root,
 with Hercules in /opt/hercules (or HERCULES_BIN set).  capture.js then takes
 the screenshots.
 """
@@ -182,6 +183,14 @@ def configure(d):
     C2 = f"/api/cpcs/{CPC2}"
     se2("PUT", f"{C2}/images/PRODA/profile", {"archmode": "z/Arch", "description": "Production A", "lparnum": "01",
                                               "mainsize": 512, "numcpu": 1, "devices": ["0009 3215", "0FFF SYSG"]})
+    se2("PUT", f"{C2}/images/PRODB/profile", {"archmode": "z/Arch", "description": "Production B", "lparnum": "02",
+                                              "mainsize": 256, "numcpu": 1, "devices": ["0009 3215", "0FFF SYSG"]})
+    # IOCP Mode: the two partitions share OSA-ICC channel E0.
+    se2("PUT", C2 + "/iocds/A0/source", {"source": open(os.path.join(ROOT, "examples", "shared-osc.iocp")).read()})
+    se2("POST", C2 + "/iocds/A0/build")
+    se2("PUT", C2 + "/profiles/reset/SHRICC", {"description": "Both partitions, IOCDS A0", "partitions": ["PRODA", "PRODB"],
+                                                  "load_delay": 0, "iocds": "A0"})
+    se2("POST", C2 + "/profiles/assign", {"name": "SHRICC"})
     token2 = json.load(open(d + "/se2/se_config.json"))["api_token"]
 
     hmc = Client(f"http://127.0.0.1:{HMC_PORT}")
@@ -208,11 +217,22 @@ def configure(d):
     # The partitions pick up the device when they are next activated.
     se("POST", f"{C}/images/LINUX01/actions/deactivate", {}, ok=None)
     se("POST", f"{C}/images/LINUX01/actions/activate", {}, ok=None)
-    se2("POST", f"{C2}/images/PRODA/actions/activate", {}, ok=None)
+    se2("POST", C2 + "/actions/activate", {})
     for _ in range(60):
-        if {i["name"]: i["state"] for i in se("GET", "/api/cpcs")[0]["images"]}.get("LINUX01") == "active":
+        st = {i["name"]: i["state"] for c in (se, se2) for i in c("GET", "/api/cpcs")[0]["images"]}
+        if st.get("LINUX01") == st.get("PRODA") == st.get("PRODB") == "active":
             break
         time.sleep(1)
+    # The shared OSA-ICC channel: one session table, each session for the
+    # partition its MIFID names (the configuration is the same from either).
+    se2("PUT", f"{C2}/images/PRODA/osa/E0/config", {
+        "server": {"ports": {"0": {"name": "SHAREDICC", "host_ip": "127.0.0.1", "port": 3272, "subnet": "255.255.255.0",
+                                   "frame": "DIX", "mtu": 1492}}, "gateway": "0.0.0.0"},
+        "sessions": [{"index": 1, "css": 0, "iid": 1, "device": "0700", "lu": "PRODACON", "type": 2, "dhd": 60},
+                     {"index": 2, "css": 0, "iid": 1, "device": "0701", "lu": "PRODATRM", "type": 1},
+                     {"index": 3, "css": 0, "iid": 2, "device": "0700", "lu": "PRODBCON", "type": 2, "dhd": 60},
+                     {"index": 4, "css": 0, "iid": 2, "device": "0701", "lu": "PRODBTRM", "type": 1}], "validate": True})
+    se2("POST", f"{C2}/images/PRODB/actions/osa_activate", {"chpid": "E0"})
     se("POST", f"{C}/images/LINUX01/shadow/0A80/checkpoint")      # a DASD shadow file
     # Two "discs" of software in the media library, the first in LINUX01's
     # virtual DVD drive (Change Removable Media), as during an installation.

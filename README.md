@@ -589,6 +589,34 @@ Programmer to operate the hardware.
   |---|---|
   | ![3215 mode: Display client connections](screenshots/34-osc3215-client-connections.png) | ![3215 mode: Edit session configuration](screenshots/35-osc3215-edit-session.png) |
 
+* **Shared OSC channels (IOCP Mode).** In IOCP Mode, an OSC channel path that
+  more than one partition of its channel subsystem can use (`CHPID PATH=(CSS(0),E0),SHARED,TYPE=OSC`
+  with two or more partitions in its access or candidate list) is one OSA-ICC
+  card for the CPC, as on a real machine, in 3270 or 3215 mode:
+  * There is one configuration for the channel: one server (one TCP port per
+    physical port) and one session table. OSA Advanced Facilities opens the
+    same configuration from any of the sharing partitions, and Activate
+    configuration from any of them restarts the card for all.
+  * Each session names its partition with its CSS and MIFID: the MIF image ID
+    the IOCDS's RESOURCE statement gives the partition (or, without one, its
+    partition number). A session for a partition that cannot use the channel
+    is in Definition Error (message 507), and one for a device that partition
+    does not have on the channel too (509). Edit sessions configuration lists
+    the sharing partitions and their devices; Display client connections adds
+    a Partition column.
+  * The card listens while at least one of the partitions is active with the
+    channel online. A client is relayed to the device of the partition its
+    session names; a session whose partition is not active cannot be taken.
+    Deactivating a partition, or configuring the channel off in it, ends its
+    sessions only; the others go on.
+  * In profile mode (no IOCDS) each image's OSC channels stay its own. The
+    example `examples/shared-osc.iocp` defines partitions PRODA and PRODB
+    sharing channel E0.
+
+  | | |
+  |---|---|
+  | ![Shared OSC channel: Edit sessions configuration](screenshots/78-shared-osc-sessions.png) | ![Shared OSC channel: Display client connections](screenshots/79-shared-osc-clients.png) |
+
 * **System I/O Configuration Analyzer** (System Programmer, Service; CPC
   Configuration): the I/O configuration of the CPC's active images as a table,
   with the guide's views: PCHID Control Unit, PCHID Partition, Control Unit, Link
