@@ -2024,7 +2024,48 @@ function osaCardSpecific(o, r) {
     ] : []),
     { label: "Debug utilities...", disabled: NOT_EMULATED },
     { label: "Display OAT entries...", run: () => osaDisplayOat(o) },
+    ...(r.shared ? [{ label: "Shared port settings...", run: () => osaSharedPort(o) }] : []),
   ], { keep: true });
+}
+
+// Shared port settings (a HERC-SE extension): the port of an OSD or OSE
+// channel that several partitions share is a bridge on the host, with each
+// partition's interface on it.
+async function osaSharedPort(o) {
+  const title = osaTitle("Shared Port Settings", o);
+  let r;
+  try { r = await api("GET", osaPath(o, "/shared")); } catch (e) { return showError(e.message, title); }
+  const ip = h("input", { type: "text", value: r.ip, placeholder: "192.168.200.1/24", style: { width: "14em" } });
+  const up = h("input", { type: "text", value: r.uplink, placeholder: "none", style: { width: "10em" } });
+  const body = h("tbody"), info = h("div"), probs = h("div", { class: "error" }), err = h("div", { class: "error" });
+  const n = (v) => (v == null ? "-" : String(v));
+  function draw() {
+    info.replaceChildren(kv([["Channel ID:", `${r.css}.${r.chpid} (${r.type}), shared`], ["Port:", `host bridge ${r.bridge} (${r.up ? "up" : "not made: no partition uses the port"})`],
+      ["Packets through the port:", `${n(r.stats.rx_packets)} received, ${n(r.stats.tx_packets)} sent by the host`]]));
+    body.replaceChildren(...r.rows.map((x) => h("tr", {}, h("td", {}, x.partition), h("td", {}, x.mif), h("td", {}, x.iface || "-"),
+      h("td", {}, x.layer ? `Layer ${x.layer}` : "-"), h("td", {}, x.state), h("td", {}, x.ips.join(", ") || "-"))));
+    probs.replaceChildren(...r.problems.map((p) => h("div", {}, p)));
+  }
+  const win = WM.create({
+    title, width: 720, height: 530, icon: ICONS.osa,
+    content: (c) => c.append(h("div", { class: "ext-banner" }, "Hercules extension: this task is not in the operations guides."), info,
+      h("div", { class: "listbox sunken", style: { flex: 1, minHeight: "7em" } }, h("table", { class: "details" },
+        h("thead", {}, h("tr", {}, ...["Partition", "MIF ID", "Host interface", "Mode", "State", "Registered IP addresses"].map((t) => h("th", {}, t)))), body)),
+      probs,
+      h("div", { class: "form" }, ...field("Host IP address", ip, "the host's address on the port, with the prefix length; empty: none"),
+        ...field("Uplink interface", up, "a host interface joined to the port, to reach a LAN; empty: none")),
+      h("p", { class: "hint" }, "A layer-2 interface (LCS, or QDIO when the operating system chooses layer 2) joins the port. A layer-3 QDIO interface cannot: " +
+        "the host routes the addresses the operating system registers to it. The settings are kept for the channel and used by every partition that shares it."),
+      err,
+      h("div", { class: "buttons" }, h("button", { class: "default", onclick: apply }, "Apply"), h("button", { onclick: refresh }, "Refresh"),
+        h("button", { onclick: () => win.close() }, "Close"))),
+  });
+  draw();
+  async function refresh() { try { r = await api("GET", osaPath(o, "/shared")); err.textContent = ""; draw(); } catch (e) { err.textContent = e.message; } }
+  async function apply() {
+    try { r = await osaAction(o, "osa_shared", { ip: ip.value.trim(), uplink: up.value.trim() }); err.textContent = ""; draw(); }
+    catch (e) { err.textContent = e.message; }
+  }
 }
 
 async function osaPortStatus(o) {
@@ -2090,9 +2131,10 @@ async function osaEnablePorts(o) {
       h("div", { class: "buttons" }, h("button", { class: "default", onclick: go }, "OK"), h("button", { onclick: () => win.close() }, "Cancel"))),
   });
   function go() {
-    osaAction(o, "osa_port", { enable: en.checked, se_control: con.checked }).then(() => { win.close();
-      messageBox(title, `Port 0 of channel ${osaChan(o)} is ${en.checked ? "enabled" : "disabled"}.` +
-        (dis.checked ? " The card's devices are detached from the image until the port is enabled." : ""), [["OK"]], { width: 460, height: 200 }); })
+    osaAction(o, "osa_port", { enable: en.checked, se_control: con.checked }).then((x) => { win.close();
+      messageBox(title, `Port 0 of channel ${osaChan(o)} is ${en.checked ? "enabled" : "disabled"}` +
+        (x.partitions ? ` in ${x.partitions.join(", ")} (a shared port).` : ".") +
+        (dis.checked ? ` The card's devices are detached ${x.partitions ? "from those partitions" : "from the image"} until the port is enabled.` : ""), [["OK"]], { width: 460, height: 210 }); })
       .catch(osaFail(title));
   }
 }
@@ -2144,30 +2186,34 @@ async function osaEditOat(o) {
   const title = osaTitle("Edit OAT Entries", o);
   const cfg = await osaConfig(o, title); if (!cfg) return;
   let entries = cfg.panel.entries.map((e) => ({ ...e, ips: [...(e.ips || [])] }));
-  const iid = parseInt(cfg.iid, 16);
+  // a shared channel lists the unit addresses of every partition that uses it
+  const parts = cfg.parts || [{ css: parseInt(cfg.css, 16), iid: parseInt(cfg.iid, 16), lpar: cfg.lpar, units: cfg.units }];
+  const partOf = (e) => parts.find((p) => p.css === e.css && p.iid === e.iid && p.units.some((u) => u.ua === e.ua));
   const body = h("tbody"), name = "oat-" + Math.random().toString(36).slice(2);
   let rows = [], cur = 0;
-  const devOf = (ua) => cfg.units.find((u) => u.ua === ua)?.device;
+  const devOf = (p, ua) => p.units.find((u) => u.ua === ua)?.device;
   const ua2 = (ua) => (parseInt(ua, 16) + 1).toString(16).toUpperCase().padStart(2, "0");
   function build() {
     rows = [];
-    const covered = new Set();
-    for (const u of cfg.units) {
-      if (covered.has(u.ua)) continue;
-      const e = entries.find((x) => x.css === 0 && x.iid === iid && x.ua === u.ua);
-      if (e && e.type === "TCPIP") covered.add(ua2(u.ua));
-      rows.push({ ua: u.ua, css: 0, iid, e });
+    for (const p of parts) {
+      const covered = new Set();
+      for (const u of p.units) {
+        if (covered.has(u.ua)) continue;
+        const e = entries.find((x) => x.css === p.css && x.iid === p.iid && x.ua === u.ua);
+        if (e && e.type === "TCPIP") covered.add(ua2(u.ua));
+        rows.push({ ua: u.ua, css: p.css, iid: p.iid, e, part: p });
+      }
     }
-    for (const e of entries) if (!(e.css === 0 && e.iid === iid && cfg.units.some((u) => u.ua === e.ua))) rows.push({ ua: e.ua, css: e.css, iid: e.iid, e });
+    for (const e of entries) if (!partOf(e)) rows.push({ ua: e.ua, css: e.css, iid: e.iid, e });
     cur = Math.min(cur, rows.length - 1);
     body.replaceChildren(...rows.map((r, i) => {
-      const e = r.e, mine = r.css === 0 && r.iid === iid;
+      const e = r.e, mine = !!r.part;
       const uas = e?.type === "TCPIP" ? `${r.ua}, ${ua2(r.ua)}` : r.ua;
-      const devs = mine ? (e?.type === "TCPIP" ? [devOf(r.ua), devOf(ua2(r.ua)) || "----"] : [devOf(r.ua)]).join(", ") : "----";
+      const devs = mine ? (e?.type === "TCPIP" ? [devOf(r.part, r.ua), devOf(r.part, ua2(r.ua)) || "----"] : [devOf(r.part, r.ua)]).join(", ") : "----";
       const radio = h("input", { type: "radio", name, checked: i === cur, onchange: () => { cur = i; } });
       return h("tr", { onclick: () => { cur = i; radio.checked = true; } },
         h("td", {}, radio), h("td", {}, r.css.toString(16).toUpperCase().padStart(2, "0")), h("td", {}, r.iid.toString(16).toUpperCase().padStart(2, "0")),
-        h("td", {}, uas), h("td", {}, devs), h("td", {}, mine ? cfg.lpar : "UNKNOWN"), h("td", {}, e ? String(e.port) : ""),
+        h("td", {}, uas), h("td", {}, devs), h("td", {}, mine ? r.part.lpar : "UNKNOWN"), h("td", {}, e ? String(e.port) : ""),
         h("td", {}, e ? (e.type === "TCPIP" ? "TCP/IP" : "SNA") : ""),
         h("td", {}, !e ? "" : e.type === "SNA" ? "N/A" : !e.ips.length ? "NONE" : e.ips.length === 1 ? e.ips[0] : "MULTIPLE"),
         h("td", {}, !e ? "" : e.type === "SNA" ? "N/A" : ROUTER_LABEL[e.router] || "None"));
@@ -2215,7 +2261,7 @@ function osaEditEntry(o, cfg, row, type, done) {
   const port = h("input", { type: "number", min: 0, max: 1, value: e ? e.port : 0, style: { width: "4em" } });
   const css = h("select", {}, ...[0, 1, 2, 3].map((n) => h("option", { value: n, selected: n === row.css }, hex2(n))));
   const iid = h("select", {}, ...[...Array(16).keys()].map((n) => h("option", { value: n, selected: n === row.iid }, hex2(n))));
-  const uas = [...new Set([...cfg.units.map((u) => u.ua), row.ua])].sort();
+  const uas = [...new Set([...(row.part || cfg).units.map((u) => u.ua), row.ua])].sort();
   const ua = h("select", {}, ...uas.map((u) => h("option", { selected: u === row.ua }, u)));
   const fields = [...field("Port Number", port), ...field("CSS", css), ...field("Image Number", iid), ...field("Unit Address", ua)];
   let router, ips = [];
@@ -2419,7 +2465,7 @@ async function osaActivate(o) {
   try {
     const r = await osaAction(o, "osa_activate");
     const b = await messageBox(title, r.errors.length ? `The configuration was activated, but the card did not start. Select Display activate configuration errors.`
-      : `The configuration of channel ${osaChan(o)} is active.${r.restarted ? "" : " The card uses it when the image is activated or the channel is configured on."}`,
+      : `The configuration of channel ${osaChan(o)} is active.${r.partitions?.length ? ` The card was restarted in ${r.partitions.join(", ")}.` : r.restarted ? "" : " The card uses it when the image is activated or the channel is configured on."}`,
       r.errors.length ? [["OK", false], ["Display Errors", true]] : [["OK", false]], { width: 480, height: 210, error: r.errors.length > 0 });
     if (b) osaActivateErrors(o);
   } catch (e) { showError(e.message, title); }
@@ -3009,7 +3055,7 @@ async function globalOsaStatus(sel) {
     const body = h("tbody"), err = h("div", { class: "error" });
     let rows = [], cur = null;
     const COLS = [["PCHID", "pchid"], ["Status", "status"], ["CSS.CHPID", "css_chpid"], ["Partition", "partition"], ["Type", "type"],
-      ["Card", "card"], ["Devices", "devices"], ["Port 0", "port"], ["MAC address", "mac"]];
+      ["Card", "card"], ["Devices", "devices"], ["Port 0", "port"], ["MAC address", "mac"], ["Shared", "shared_by"]];
     const draw = () => body.replaceChildren(...(rows.length ? rows.map((r) => {
       const tr = h("tr", { class: cur === r ? "sel" : "", onclick: () => { cur = r; draw(); }, ondblclick: () => { cur = r; details(); } },
         ...COLS.map(([, k]) => h("td", {}, r[k] || "-")));
@@ -3017,6 +3063,7 @@ async function globalOsaStatus(sel) {
     }) : [h("tr", {}, h("td", { colspan: COLS.length }, "This CPC has no networking OSA channels."))]));
     const fill = async () => {
       try { rows = (await api("GET", `/api/cpcs/${encodeURIComponent(cpc.id)}/osa-status`)).rows; } catch (e) { return showError(e.message, T); }
+      for (const r of rows) r.shared_by = r.shared ? `${r.shared} partitions` : "No";
       cur = rows.find((r) => cur && r.partition === cur.partition && r.chpid === cur.chpid) || rows[0] || null;
       draw();
     };
@@ -3026,7 +3073,7 @@ async function globalOsaStatus(sel) {
       let d;
       try { d = await api("GET", `/api/cpcs/${encodeURIComponent(cpc.id)}/osa-status/${encodeURIComponent(cur.partition)}/${cur.chpid}`); }
       catch (e) { err.textContent = e.message; return; }
-      const kvs = [["PCHID", d.pchid], ["CSS.CHPID", `0.${d.chpid}`], ["Partition", d.partition], ["Channel status", d.status],
+      const kvs = [["PCHID", d.pchid], ["CSS.CHPID", `${cur.css_chpid || "0." + d.chpid}`], ["Partition", d.partition], ["Channel status", d.status],
         ["Type", d.type], ["Devices", d.devices.join(", ")]];
       if (d.port) {
         kvs.push(["Card description", d.description], ["LAN port type", d.lan_port_type], ["Code level", [].concat(d.code_level || [])[0] || "-"],
@@ -3034,6 +3081,7 @@ async function globalOsaStatus(sel) {
           ["Universal MAC address", d.params.universal_mac], ["Active speed/mode", d.params.active_mode],
           ["Packets transmitted", String(d.params.tx_packets ?? "-")], ["Packets received", String(d.params.rx_packets ?? "-")],
           ["Device statement", d.params.statement]);
+        if (d.shared) kvs.push(["Shared port", `host bridge ${d.shared.bridge}, for ${d.shared.partitions.join(", ")}`]);
       } else kvs.push(["Device statement", d.statement], ["Note", "More is shown while the channel is operating."]);
       const dw = WM.create({
         title: `Global OSA Status Details - ${d.partition} CHPID ${d.chpid}`, width: 680, height: d.port ? 520 : 320, icon: ICONS.globalOsa,
@@ -3044,7 +3092,7 @@ async function globalOsaStatus(sel) {
     const win = WM.create({
       title: T, width: 900, height: 420, icon: ICONS.globalOsa,
       content: (c) => c.append(
-        h("p", { class: "hint", style: { margin: "0 0 6px" } }, "PCHIDs are numbered from the partition number and the CHPID, as in the I/O Configuration Analyzer."),
+        h("p", { class: "hint", style: { margin: "0 0 6px" } }, "PCHIDs are numbered from the partition number and the CHPID, as in the I/O Configuration Analyzer; a shared channel's PCHID is F, its CSS and the CHPID, the same in every partition."),
         h("div", { class: "listbox sunken", style: { flex: 1 } }, h("table", { class: "details" },
           h("thead", {}, h("tr", {}, ...COLS.map(([t]) => h("th", {}, t)))), body)), err,
         h("div", { class: "buttons right" }, h("button", { onclick: details }, "Details..."), h("button", { onclick: fill }, "Refresh"),

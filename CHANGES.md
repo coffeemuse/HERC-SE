@@ -33,6 +33,7 @@ their own version under Console Actions → What's New.
 - Channel paths (CHPIDs), Configure Channel Path On/Off and Channel Problem Determination.
 - OSA Advanced Facilities, OSA/SF and OSC (OSA-ICC) channels, with 3215 mode.
 - Shared OSC (OSA-ICC) channels in IOCP Mode: one configuration and one port for a channel the partitions share, each session going to the partition its CSS and MIFID name.
+- Shared OSA-Express (OSD, OSE) channels in IOCP Mode: the partitions' interfaces are joined on a host bridge, the channel's port (layer-3 QDIO interfaces are routed); one OSA/SF configuration for a shared OSE channel; Shared port settings for the host's address on the port and an uplink interface. Needs CAP_NET_ADMIN in the SE (SE0083W warns when it is missing). A fifth Hercules patch (tuntap.c) keeps a Hercules that runs as a normal user from failing to open its network interfaces.
 - The Media Library, Mount Media and Add Device.
 - DASD Shadow Files (Hercules extension): checkpoint a compressed DASD volume, then back the changes out or commit them.
 - Automatic Operator (Hercules extension): rules in the image profile that answer operating system and Hercules messages with a reply, a priority message or a Hercules command.

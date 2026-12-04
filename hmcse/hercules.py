@@ -14,6 +14,7 @@ import re
 import signal
 import time
 from collections import deque
+import ctypes
 
 from . import processors
 
@@ -79,6 +80,18 @@ def build_config(profile: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
+
+_IFACE_OPENED = re.compile(r"HHC00901I \d:([0-9A-Fa-f]{4}) \S+: Interface (\S+), type \S+ opened")
+
+def drop_ambient_caps():
+    """In a Hercules process before it starts: drop any ambient capability
+    the SE was given (CAP_NET_ADMIN, for the shared OSA ports), so Hercules
+    runs with the user's own rights, as hercifc expects."""
+    try:
+        ctypes.CDLL(None, use_errno=True).prctl(47, 4, 0, 0, 0)     # PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL
+    except (OSError, AttributeError):
+        pass
+
 class HerculesImage:
     """One image: a Hercules process plus its live state."""
 
@@ -120,6 +133,7 @@ class HerculesImage:
         self.offline_chpids = set()  # channel paths configured off since activation
         self.osa_debug = set()       # OSA channel paths with the card trace on
         self.osa_disabled = set()    # OSA channel paths whose port is disabled
+        self.ifaces = {}             # devnum -> host interface Hercules opened for it (HHC00901I)
         self.addr_match = None       # Stop on CP Address Match: {"from", "to", "set_by", "hit"}
         self._capture = None
         self._capture_last = 0.0
@@ -188,6 +202,7 @@ class HerculesImage:
         self.disabled_wait = None
         self.checkstop = False
         self.addr_match = None
+        self.ifaces = {}
         await self._hw("SE0001I", f"Activation of image {self.name} started")
         self.proc = await asyncio.create_subprocess_exec(
             HERCULES_BIN, "-f", cfg_path, "EXTERNALGUI",
@@ -196,6 +211,7 @@ class HerculesImage:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             start_new_session=True,
+            preexec_fn=drop_ambient_caps,
         )
         self.activated_at = time.time()
         self._tasks = [
@@ -278,6 +294,9 @@ class HerculesImage:
                 await self._os(line)
 
     async def _handle_hhc(self, line: str):
+        m = _IFACE_OPENED.match(line)
+        if m:                                   # an OSA (LCS, QETH) or CTCI device's host interface
+            self.ifaces[m.group(1).upper().zfill(4)] = m.group(2)
         if line.startswith("HHC00081I"):        # Automatic Operator: a rule matched
             m = re.match(r"HHC00081I Match at index (\d+)", line)
             if m:

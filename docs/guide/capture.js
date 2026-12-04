@@ -98,6 +98,14 @@ const SHOTS = {
     await p.click(`${last} tbody tr`);
     await p.waitForTimeout(200);
   }],
+  "83-shared-osa-port": [SE2, async (p) => {
+    await p.evaluate(`osaSharedPort(${chan("0714C7", "PRODA", "D0")})`);
+    await p.waitForTimeout(1500);
+  }],
+  "84-shared-osa-oat": [SE2, async (p) => {
+    await p.evaluate(`osaEditOat(${chan("0714C7", "PRODB", "D0")})`);
+    await p.waitForTimeout(1500);
+  }],
 };
 
 async function logon(browser, url) {
