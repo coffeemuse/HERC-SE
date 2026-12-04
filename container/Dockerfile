@@ -48,6 +48,12 @@ RUN sed -i 's/^        dev->shrdid += 1;$/        if (!dev->shrdid) dev->shrdid 
 # CPCs); stock Hercules listens on every interface, with no authentication.
 RUN sed -i 's/^    addr.sin_addr.s_addr = htonl( INADDR_ANY );$/    addr.sin_addr.s_addr = htonl( eCTCE_Sok_Use == CTCE_SOK_LIS ? INADDR_LOOPBACK : INADDR_ANY );/' ctcadpt.c && \
     grep -q 'CTCE_SOK_LIS ? INADDR_LOOPBACK' ctcadpt.c
+# The console runs as the hercules user, so Hercules' setuid hercifc creates the
+# tap of an OSA (LCS, QETH) or CTCI device; a signal while Hercules waits for
+# its answer (as during start-up) made it give up ("Error setting TUN/TAP
+# mode: Interrupted system call").  Wait again instead.
+RUN sed -i 's/^        rc = select (ifd\[1\]+1, &selset, NULL, NULL, &tv);$/        do { FD_ZERO (\&selset); FD_SET (ifd[1], \&selset); rc = select (ifd[1]+1, \&selset, NULL, NULL, \&tv); } while (rc < 0 \&\& errno == EINTR);/' tuntap.c && \
+    grep -q 'while (rc < 0 && errno == EINTR)' tuntap.c
 RUN ./autogen.sh && ./configure --prefix=/opt/hercules --enable-extpkgs=/opt/extpkgs && \
     make -j"$(nproc)" && make install
 
@@ -68,7 +74,7 @@ RUN mkdir -p /opt/guest/ubuntu && if [ "$WITH_UBUNTU_GUEST" = "1" ]; then \
 # ------------------------------------------------------------------ runtime
 FROM ubuntu:24.04
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-      python3 python3-aiohttp libltdl7 zlib1g libbz2-1.0 tini iputils-ping libarchive-tools \
+      python3 python3-aiohttp libltdl7 zlib1g libbz2-1.0 tini iputils-ping libarchive-tools iproute2 \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --create-home --shell /bin/bash hercules \
     && mkdir -p /data && chown hercules:hercules /data
@@ -85,7 +91,9 @@ ENV HERCULES_BIN=/opt/hercules/bin/hercules \
     HERCULES_DOCS=/opt/hercules/share/hercules \
     PATH=/opt/hercules/bin:$PATH \
     PYTHONUNBUFFERED=1
-# The entrypoint starts as root to open up /dev/net/tun, then runs as hercules.
+# The entrypoint starts as root to open up /dev/net/tun, then runs as hercules
+# (with NET_ADMIN as an ambient capability when the container has it: the SE
+# joins shared OSA ports on host bridges with ip, from iproute2).
 WORKDIR /app
 VOLUME /data
 EXPOSE 9950 9960

@@ -27,9 +27,12 @@ services:
     environment:
       BACKGROUND: s390
     # OSA channels (QETH, LCS) make tap interfaces: they need /dev/net/tun
-    # and the NET_ADMIN capability (used by Hercules' setuid hercifc helper).
+    # and the NET_ADMIN capability (used by Hercules' setuid hercifc helper,
+    # and by the SE for shared OSA-Express ports: host bridges). IP forwarding
+    # lets layer-3 QDIO partitions on a shared port reach the others.
     devices: ["/dev/net/tun:/dev/net/tun"]
     cap_add: [NET_ADMIN]
+    sysctls: {net.ipv4.ip_forward: 1}
     ports: ["9950:9950", "3270:3270", "3215:3215"]   # 3270, 3215: LINUX01's OSA-ICC (OSC) channels
     volumes:
       - se1:/data
@@ -45,9 +48,12 @@ services:
     environment:
       BACKGROUND: zseries
     # OSA channels (QETH, LCS) make tap interfaces: they need /dev/net/tun
-    # and the NET_ADMIN capability (used by Hercules' setuid hercifc helper).
+    # and the NET_ADMIN capability (used by Hercules' setuid hercifc helper,
+    # and by the SE for shared OSA-Express ports: host bridges). IP forwarding
+    # lets layer-3 QDIO partitions on a shared port reach the others.
     devices: ["/dev/net/tun:/dev/net/tun"]
     cap_add: [NET_ADMIN]
+    sysctls: {net.ipv4.ip_forward: 1}
     ports: ["9951:9950", "3271:3270", "3216:3215"]
     volumes:
       - se2:/data
