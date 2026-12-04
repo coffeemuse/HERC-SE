@@ -85,7 +85,10 @@ Log on to the HMC as **SYSPROG**.
    active. Card specific advanced facilities of 0.0E has the OSA/SF functions: edit
    the OAT (Panel configuration options) or the source file (Manual configuration
    options), validate, then Activate configuration. The SE containers get
-   `/dev/net/tun` and the NET_ADMIN capability for this.
+   `/dev/net/tun` and the NET_ADMIN capability for this. The SE keeps NET_ADMIN
+   (as an ambient capability of the hercules user) to join the partitions of a
+   shared OSD or OSE channel (IOCP Mode) on a bridge inside its container, and
+   compose.yaml turns IP forwarding on there for layer-3 QDIO partitions.
 6. CHPID 0.07 is an OSC (OSA-ICC) channel. With LINUX01 active, connect a TN3270E
    client (x3270, c3270, wc3270) to the host's port 3270 with LU name LNXTERM
    (`c3270 LNXTERM@localhost:3270`) for device 0701, LNXCONS for 0700, or a 3287
