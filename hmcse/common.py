@@ -68,6 +68,7 @@ TASK_ROLES = {
     "configure_chpid": {_A, _S},           # Configure Channel Path On/Off
     "chpid_pd": _ALL,                       # Channel Problem Determination (view)
     "system_info": _ALL,                    # System Information
+    "global_osa": _SYS,                     # Global OSA Status (SE, Service)
     "storage_info": _OPS,                   # Storage Information (SE, CPC Configuration)
     "osa_facilities": _SYS,                 # OSA Advanced Facilities
     "media_library": _SYS,                  # Access Removable Media: upload, create, delete

@@ -684,6 +684,82 @@ class OsaFacilities:
         r.add_put(base + "/source", self.put_source)
         r.add_get(base + "/clients", self.clients)
         r.add_get(base + "/active", self.active)
+        r.add_get("/api/cpcs/{cpc}/osa-status", self.global_status)
+        r.add_get("/api/cpcs/{cpc}/osa-status/{image}/{chpid}", self.global_details)
+
+    # --------------------------------------------------- Global OSA Status
+    def networking(self):
+        """(image, chpid, devices, profile) of every networking OSA channel
+        (OSD and OSE; OSC channels are consoles) on the CPC."""
+        for name, img in sorted(self.se.images.items()):
+            profile = self.se.config.data["images"].get(name, {})
+            paths = {}
+            for d in profile_devices(profile.get("devices", []), profile.get("osc3215", [])):
+                paths.setdefault(d["chpid"], []).append(d)
+            for chpid, path in sorted(paths.items()):
+                if osc_mode(path):
+                    continue
+                devs = [d for d in path if d["type"].upper() in OSA_TYPES]
+                if devs:
+                    yield img, chpid, devs, profile
+
+    @staticmethod
+    def pchid(profile, chpid):
+        # as the I/O Configuration Analyzer numbers them: partition and CHPID
+        try:
+            lpar = int(str(profile.get("lparnum", "01")), 16)
+        except ValueError:
+            lpar = 1
+        return f"{lpar & 0xFF:02X}{chpid}"
+
+    def channel_status(self, img, chpid):
+        if not img.running or img.state == "activating":
+            return "Not activated"
+        return "Stopped" if chpid in img.offline_chpids else "Operating"
+
+    async def global_status(self, request):
+        """Global OSA Status: every networking OSA channel on the CPC with
+        its PCHID, status, CHPID, partition, type and port."""
+        self.se.console.require(request, "global_osa")
+        if request.match_info["cpc"] != self.se.cpc.get("name"):
+            raise web.HTTPNotFound(text='{"error":"No such CPC on this Support Element"}', content_type="application/json")
+        rows = []
+        for img, chpid, devs, profile in self.networking():
+            status = self.channel_status(img, chpid)
+            lcs = self.lcs(devs)
+            port, mac, iface = "-", "", ""
+            if status == "Operating":
+                live = await self.live(img, devs)
+                first = live.get(devs[0]["devnum"])
+                started = bool(first) and "Uninitialized" not in first["info"]
+                port = "Disabled" if chpid in img.osa_disabled else ("Enabled" if started else "Not started")
+                iface = self.iface(devs, live)
+                mac = self.netstat(iface)["mac"]
+            local = (lcs_options(devs[0]["args"]).get("mac") if lcs else option(devs[0]["args"], "hwaddr")) or ""
+            rows.append({"pchid": self.pchid(profile, chpid), "status": status, "css_chpid": f"0.{chpid}", "chpid": chpid,
+                         "partition": img.name, "type": "OSE" if lcs else "OSD",
+                         "card": "OSA-Express Ethernet (Hercules " + ("LCS)" if lcs else "QETH)"),
+                         "devices": f"{devs[0]['devnum']}-{devs[-1]['devnum']}" if len(devs) > 1 else devs[0]["devnum"],
+                         "port": port, "mac": (local or mac).upper(), "iface": iface})
+        return web.json_response({"cpc": self.se.cpc.get("name"), "rows": rows})
+
+    async def global_details(self, request):
+        """Details of one channel in Global OSA Status."""
+        self.se.console.require(request, "global_osa")
+        img = self.se.image(request)
+        chpid = str(request.match_info["chpid"]).upper().zfill(2)
+        found = next(((d, p) for i, c, d, p in self.networking() if i is img and c == chpid), None)
+        if not found:
+            return bad(404, f"Channel path {chpid} of {img.name} is not a networking OSA channel")
+        devs, profile = found
+        status = self.channel_status(img, chpid)
+        out = {"pchid": self.pchid(profile, chpid), "partition": img.name, "status": status}
+        if status == "Operating":
+            out.update(await self.card_data(img, chpid, devs, profile))
+        else:
+            out.update({"chpid": chpid, "type": "OSE" if self.lcs(devs) else "OSD", "devices": [d["devnum"] for d in devs],
+                        "statement": " ".join([devs[0]["devnum"], devs[0]["type"], *devs[0]["args"]])})
+        return web.json_response(out)
 
     # ---------------------------------------------------------- the channel
     def channel(self, img, chpid, online=True):
@@ -817,6 +893,10 @@ class OsaFacilities:
         img, chpid, devs, profile = self.req(request)
         if self.is_osc(devs):
             return web.json_response(await self.osc.card_info(img, chpid, devs, profile))
+        return web.json_response(await self.card_data(img, chpid, devs, profile))
+
+    async def card_data(self, img, chpid, devs, profile) -> dict:
+        """An OSD or OSE card: its port, parameters and MAC address."""
         live = await self.live(img, devs)
         lcs = self.lcs(devs)
         name = self.iface(devs, live)
@@ -827,7 +907,7 @@ class OsaFacilities:
             await self.se._load_hercules_version()
         started = await self.started(img, devs)
         disabled = chpid in img.osa_disabled
-        return web.json_response({
+        return {
             "chpid": chpid, "type": "OSE" if lcs else "OSD", "devices": [d["devnum"] for d in devs],
             "description": "OSA-Express Ethernet (Hercules " + ("LCS)" if lcs else "QETH)"),
             "lan_port_type": "Ethernet (host interface " + (name or "not started") + ")",
@@ -846,7 +926,7 @@ class OsaFacilities:
                        "tx_packets": net["rx_packets"], "rx_packets": net["tx_packets"],
                        "tx_octets": net["rx_bytes"], "rx_octets": net["tx_bytes"],
                        "iface": name or "", "statement": " ".join([devs[0]["devnum"], devs[0]["type"], *devs[0]["args"]])},
-            "mac_override": local.upper(), "card_mode": st.get("mode", "Auto negotiate"), "card_modes": CARD_MODES})
+            "mac_override": local.upper(), "card_mode": st.get("mode", "Auto negotiate"), "card_modes": CARD_MODES}
 
     async def ports(self, request):
         img, chpid, devs, profile = self.req(request)

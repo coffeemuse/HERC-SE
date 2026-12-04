@@ -926,7 +926,7 @@ const TASK_LISTS = {
     change: { name: "Change Management", tasks: [...MSG, "system_info"] },
     toolbox: { name: "CP Toolbox", tasks: [...MSG, "start_cp", "stop_cp", "display", "store_status", "psw_restart", "interrupt", "address_match", "hercules"] },
     monitor: { name: "Monitor", tasks: [...MSG, "monitors_dashboard", "activity"] },
-    service: { name: "Service", tasks: [...MSG, "backup_critical", "restore_critical"] },
+    service: { name: "Service", tasks: [...MSG, "backup_critical", "restore_critical", "global_osa"] },
   },
   hmc: {
     daily: { name: "Daily", tasks: [...MSG, "activate", "reset_normal", "deactivate", "start_all", "stop_all", "grouping", "details"] },
@@ -958,6 +958,7 @@ const TASKS = {
   configure_chpid: { label: "Configure Channel Path On/Off", icon: ICONS.chpidOnOff, target: "chpid", help: "Configure the selected channel paths on or off. Off detaches their devices from the image; the operating system is told, as for a real channel path." },
   chpid_pd: { label: "Channel Problem Determination", icon: ICONS.chpidPd, target: "chpid", help: "The devices on the selected channel paths: status, what is mounted and the I/O count" },
   osa_facilities: { label: "OSA Advanced Facilities", icon: ICONS.osa, target: ["chpid", "image", "cpc"], help: "Advanced facilities of an OSA channel (Hercules QETH or LCS, or a channel of 3270 devices): code level, card trace, port status and parameters, MAC address; for an OSE channel, OSA/SF configuration of the OSA Address Table (OAT); for an OSC channel, the OSA-ICC TN3270E server and session configuration, client connections and debug utilities" },
+  global_osa: { label: "Global OSA Status", icon: ICONS.globalOsa, target: ["cpc"], help: "Every networking OSA channel (OSD, OSE) on the CPC with its PCHID, status, CHPID and port; Details for one" },
   storage_info: { label: "Storage Information", icon: ICONS.storageInfo, target: ["cpc"], help: "The storage installed for the CPC (the host's memory), and each partition's storage: in its profile, and while it is active, as Hercules has it" },
   system_info: { label: "System Information", icon: ICONS.sysinfo, target: ["cpc", "image"], help: "The CPC's machine type, model and serial number, the Hercules build, the host machine's processors and storage, and each image's resources" },
   mount: { label: "Mount Media", icon: ICONS.mount, target: "image", help: "Mount a tape, DASD or card file from the media library on a device of an active image, or unload a tape" },
@@ -1042,7 +1043,7 @@ async function runTask(id, sel = selected()) {
   ({ single_object: singleObject, add_object: addObject, change_object: (sel) => sel.filter((o) => o.kind === "cpc").forEach((o) => changeObject(o.cpc.id.split(":")[0])), remove_object: objectDefs, hwmsg: openHwMessages, osmsg: openOsMessages,
      console3270: (s) => openConsoles(s, "3270"), consoleAscii: (s) => openConsoles(s, "ascii"), grouping: groupingTask,
      load: openLoad, load_media: openLoadMedia, lp_add: openLpAdd, details: openDetails, mount: mountMedia, media_library: mediaLibrary,
-     configure_chpid: configureChpids, osa_facilities: (s) => osaFacilities(s), chpid_pd: (s) => s.forEach((o) => chpidDetails(o, true)), system_info: systemInfo, storage_info: storageInfo, activity: openActivity, monitors_dashboard: monitorsDashboard, sioc: (sel) => sel.forEach((o) => siocAnalyzer(o.cpc)),
+     configure_chpid: configureChpids, osa_facilities: (s) => osaFacilities(s), chpid_pd: (s) => s.forEach((o) => chpidDetails(o, true)), system_info: systemInfo, storage_info: storageInfo, global_osa: globalOsaStatus, activity: openActivity, monitors_dashboard: monitorsDashboard, sioc: (sel) => sel.forEach((o) => siocAnalyzer(o.cpc)),
      power_on_reset: porWindow, auto_activation: autoActivation, scheduled_operations: scheduledOperations, profile_data: (sel) => sel.filter((o) => o.kind === "cpc").forEach((o) => profileData(o.cpc)),
      backup_critical: (sel) => sel.filter((o) => o.kind === "cpc").forEach((o) => backupWindow(o.cpc, false)),
      restore_critical: (sel) => sel.filter((o) => o.kind === "cpc").forEach((o) => backupWindow(o.cpc, true)), profiles: openProfiles, new_profile: newProfile, display: openDisplay, address_match: addressMatch, hercules: openHercules })[id](sel);
@@ -2837,6 +2838,58 @@ function oscQuery(o) {
 }
 
 // System Information: the CPC and the machine that emulates it.
+// Global OSA Status (SE, Service): every networking OSA channel on the CPC.
+async function globalOsaStatus(sel) {
+  for (const cpc of uniqueCpcs(sel)) {
+    const T = `Global OSA Status - ${cpc.name}`;
+    const body = h("tbody"), err = h("div", { class: "error" });
+    let rows = [], cur = null;
+    const COLS = [["PCHID", "pchid"], ["Status", "status"], ["CSS.CHPID", "css_chpid"], ["Partition", "partition"], ["Type", "type"],
+      ["Card", "card"], ["Devices", "devices"], ["Port 0", "port"], ["MAC address", "mac"]];
+    const draw = () => body.replaceChildren(...(rows.length ? rows.map((r) => {
+      const tr = h("tr", { class: cur === r ? "sel" : "", onclick: () => { cur = r; draw(); }, ondblclick: () => { cur = r; details(); } },
+        ...COLS.map(([, k]) => h("td", {}, r[k] || "-")));
+      return tr;
+    }) : [h("tr", {}, h("td", { colspan: COLS.length }, "This CPC has no networking OSA channels."))]));
+    const fill = async () => {
+      try { rows = (await api("GET", `/api/cpcs/${encodeURIComponent(cpc.id)}/osa-status`)).rows; } catch (e) { return showError(e.message, T); }
+      cur = rows.find((r) => cur && r.partition === cur.partition && r.chpid === cur.chpid) || rows[0] || null;
+      draw();
+    };
+    const details = async () => {
+      err.textContent = "";
+      if (!cur) { err.textContent = "Select a channel."; return; }
+      let d;
+      try { d = await api("GET", `/api/cpcs/${encodeURIComponent(cpc.id)}/osa-status/${encodeURIComponent(cur.partition)}/${cur.chpid}`); }
+      catch (e) { err.textContent = e.message; return; }
+      const kvs = [["PCHID", d.pchid], ["CSS.CHPID", `0.${d.chpid}`], ["Partition", d.partition], ["Channel status", d.status],
+        ["Type", d.type], ["Devices", d.devices.join(", ")]];
+      if (d.port) {
+        kvs.push(["Card description", d.description], ["LAN port type", d.lan_port_type], ["Code level", [].concat(d.code_level || [])[0] || "-"],
+          ["Port 0 state", d.port.state], ["Port disabled", d.port.disabled], ["Local MAC address", d.params.local_mac],
+          ["Universal MAC address", d.params.universal_mac], ["Active speed/mode", d.params.active_mode],
+          ["Packets transmitted", String(d.params.tx_packets ?? "-")], ["Packets received", String(d.params.rx_packets ?? "-")],
+          ["Device statement", d.params.statement]);
+      } else kvs.push(["Device statement", d.statement], ["Note", "More is shown while the channel is operating."]);
+      const dw = WM.create({
+        title: `Global OSA Status Details - ${d.partition} CHPID ${d.chpid}`, width: 680, height: d.port ? 520 : 320, icon: ICONS.globalOsa,
+        content: (c) => c.append(kv(kvs), h("div", { style: { flex: 1 } }),
+          h("div", { class: "buttons right" }, h("button", { class: "default", onclick: () => dw.close() }, "OK"))),
+      });
+    };
+    const win = WM.create({
+      title: T, width: 900, height: 420, icon: ICONS.globalOsa,
+      content: (c) => c.append(
+        h("p", { class: "hint", style: { margin: "0 0 6px" } }, "PCHIDs are numbered from the partition number and the CHPID, as in the I/O Configuration Analyzer."),
+        h("div", { class: "listbox sunken", style: { flex: 1 } }, h("table", { class: "details" },
+          h("thead", {}, h("tr", {}, ...COLS.map(([t]) => h("th", {}, t)))), body)), err,
+        h("div", { class: "buttons right" }, h("button", { onclick: details }, "Details..."), h("button", { onclick: fill }, "Refresh"),
+          h("button", { class: "default", onclick: () => win.close() }, "OK"))),
+    });
+    fill();
+  }
+}
+
 // Storage Information (SE): the storage installed and each partition's.
 async function storageInfo(sel) {
   for (const cpc of uniqueCpcs(sel)) {

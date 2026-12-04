@@ -546,6 +546,14 @@ Programmer to operate the hardware.
   Hercules process uses. From the HMC, use Single Object Operations.
 
   ![Storage Information](screenshots/62-storage-info.png)
+* **Service > Global OSA Status** (SE; System Programmer, Service
+  Representative): every networking OSA channel on the CPC (OSD and OSE; OSC
+  channels are consoles) with its PCHID, status, CSS.CHPID, partition, card,
+  devices, port state and MAC address. *Details...* shows one channel's card,
+  port and counters while it is operating. PCHIDs are numbered from the
+  partition number and the CHPID, as in the I/O Configuration Analyzer.
+
+  ![Global OSA Status](screenshots/63-global-osa.png)
 
 ## Tapes, DASD and other media
 
