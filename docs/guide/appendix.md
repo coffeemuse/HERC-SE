@@ -40,6 +40,7 @@ itself (HHC*nnnnn*) appear too, under the image that issued them: see the Hercul
 | SE0080I | The software in an image's virtual DVD drive (assigned for the operating system's use) was changed or removed with **Change Removable Media**. | |
 | SE0081W | Hercules listens for an image's CTC connections on a network address: anyone who reaches it could take a connection. | Build Hercules with `build-hercules.sh`, or use the container. |
 | SE0082W | The SE cannot listen for a CTC connection to another CPC: its loopback address and port are in use by another program. | Free the port, or change the connection on the HMC so that it gets other ports. |
+| SE0083W | The SE could not join a shared OSA-Express channel's partitions on its port (a host bridge): it lacks the CAP_NET_ADMIN capability, the bridge or the uplink could not be set up, or a layer-3 partition cannot be routed because IP forwarding is off. | Start the SE with CAP_NET_ADMIN (the container does), correct the uplink in **Shared port settings**, or set `net.ipv4.ip_forward=1`. |
 
 ## Hardware Management Console
 
@@ -66,6 +67,7 @@ Hercules has and real hardware does not.
 | **Shared DASD Server** | HMC console action | Volumes the HMC keeps and serves to partitions of several CPCs. |
 | **CTC Connections** | HMC console action | CTC connections between partitions of different CPCs (Hercules CTCE), carried through the SEs' links. |
 | **CTC** page | Image profile | The image's CTC connections with other images of the CPC (Profile Mode). |
+| **Shared port settings** | OSA Advanced Facilities, card-specific window of a shared OSD or OSE channel | The partitions on the channel's port (a host bridge), the host's address on it, and an uplink interface. |
 | **Hercules** (CP Toolbox) | SE, image | Hercules commands, for System Programmer and Service Representative. |
 | **Licensed mode** | Image profile, General page | Lets a partition run licensed operating systems (z/OS, z/VM, z/VSE, z/TPF): Hercules `PGMPRDOS LICENSED`. Off (restricted), Hercules stops the partition's processors when one starts. |
 | System Activity **Peak** column | SE and HMC | The highest rates Hercules has seen in its current interval (`maxrates`). |
@@ -76,7 +78,8 @@ Server too; it stands in for what an IOCDS candidate list does on real hardware.
 ## What HERC-SE changes in Hercules
 
 `build-hercules.sh` and the container's Dockerfile build SDL Hercules Hyperion with
-three small patches to its shared device support and one to its CTCE devices.
+three small patches to its shared device support, one to its CTCE devices and one
+to its network interfaces.
 Stock Hercules works with HERC-SE, but without these Shared I/O, the Shared DASD
 Server and CTC connections are less safe.
 
@@ -86,6 +89,7 @@ Server and CTC connections are less safe.
 | ckddasd.c | The device query no longer crashes for a shared CKD device whose server cannot be reached yet. | Without it, a partition activated while its shared device's server is down ends at once (rc -11). |
 | shared.c | A restarted server numbers its clients from a different starting point. | Clients keep their number across reconnections; without it, after a server restart a reconnecting partition can collide with one that connected first, and its I/O fails. |
 | ctcadpt.c | A CTCE device listens for the other end on 127.0.0.1, not every interface. | Stock Hercules accepts the other end of a CTC connection from anyone who can reach the port. HERC-SE warns (SE0081W) when it finds one listening on the network. |
+| tuntap.c | The wait for `hercifc` to create a network interface is retried when a signal interrupts it. | A Hercules that runs as a normal user (as in the container) sometimes failed to open an LCS or QDIO interface at activation ("Interrupted system call"). |
 
 ## Network and security summary
 
@@ -96,3 +100,7 @@ Server and CTC connections are less safe.
   CPCs, through each SE's link, not a new port.
 * OSA-ICC session ports accept TN3270E clients from wherever their address is
   reachable; use the session table's client addresses and IP filters.
+* A shared OSA-Express channel's port is a bridge on the SE host. It reaches
+  a LAN only through the uplink a system programmer names in Shared port
+  settings, and the SE changes the host's network (with CAP_NET_ADMIN) only
+  for its own bridges, the channel's partitions' interfaces and that uplink.

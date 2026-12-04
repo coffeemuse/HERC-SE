@@ -25,6 +25,12 @@ grep -q 'if (!dev->shrdid) dev->shrdid' shared.c
 # authentication.
 sed -i 's/^    addr.sin_addr.s_addr = htonl( INADDR_ANY );$/    addr.sin_addr.s_addr = htonl( eCTCE_Sok_Use == CTCE_SOK_LIS ? INADDR_LOOPBACK : INADDR_ANY );/' ctcadpt.c
 grep -q 'CTCE_SOK_LIS ? INADDR_LOOPBACK' ctcadpt.c
+# A console that is not root has Hercules' setuid hercifc create the tap of an
+# OSA (LCS, QETH) or CTCI device; a signal while Hercules waits for its answer
+# (as during start-up) made it give up: "Error setting TUN/TAP mode:
+# Interrupted system call".  Wait again instead.
+sed -i 's/^        rc = select (ifd\[1\]+1, &selset, NULL, NULL, &tv);$/        do { FD_ZERO (\&selset); FD_SET (ifd[1], \&selset); rc = select (ifd[1]+1, \&selset, NULL, NULL, \&tv); } while (rc < 0 \&\& errno == EINTR);/' tuntap.c
+grep -q 'while (rc < 0 && errno == EINTR)' tuntap.c
 ./autogen.sh
 ./configure --prefix=/opt/hercules
 make -j"$(nproc)"

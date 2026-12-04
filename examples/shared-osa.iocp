@@ -1,0 +1,20 @@
+*  HERC-SE example: two partitions sharing OSA channels
+*  E0: an OSA-ICC (OSC) channel; D0: an OSA-Express in non-QDIO mode (OSE,
+*  Hercules LCS); D1: an OSA-Express in QDIO mode (OSD, Hercules QETH).
+*  Both partitions use the same device numbers on each channel; the
+*  SE joins their interfaces into one port (a host bridge) per channel.
+         ID    MSG1='SHAREDOSA Two partitions, shared OSA channels',          *
+               MSG2='Example IOCDS for HERC-SE',SYSTEM=(2828,1)
+         RESOURCE PARTITION=((CSS(0),(PRODA,1),(PRODB,2)))
+         CHPID PATH=(CSS(0),05),SHARED,TYPE=CNC
+         CHPID PATH=(CSS(0),E0),SHARED,PART=((PRODA,PRODB)),TYPE=OSC
+         CHPID PATH=(CSS(0),D0),SHARED,PART=((PRODA,PRODB)),TYPE=OSE
+         CHPID PATH=(CSS(0),D1),SHARED,PART=((PRODA,PRODB)),TYPE=OSD
+         CNTLUNIT CUNUMBR=000C,PATH=((CSS(0),05)),UNIT=3505
+         IODEVICE ADDRESS=0009,CUNUMBR=000C,UNIT=3215
+         CNTLUNIT CUNUMBR=0700,PATH=((CSS(0),E0)),UNIT=OSC
+         IODEVICE ADDRESS=(0700,2),CUNUMBR=0700,UNIT=3270-X
+         CNTLUNIT CUNUMBR=0D00,PATH=((CSS(0),D0)),UNIT=OSA
+         IODEVICE ADDRESS=(0D00,2),CUNUMBR=0D00,UNIT=OSA
+         CNTLUNIT CUNUMBR=0D10,PATH=((CSS(0),D1)),UNIT=OSA
+         IODEVICE ADDRESS=(0D10,3),CUNUMBR=0D10,UNIT=OSA

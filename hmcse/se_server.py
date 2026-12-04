@@ -31,6 +31,7 @@ from .reset import ResetProfiles
 from .shared_io import SharedIO
 from .hmc_shared import SEEndpoint
 from .ctc import CtcSE
+from .osaport import OsaPorts
 from . import iocp
 from .schedule import Scheduler
 from .profile_data import ProfileData
@@ -155,6 +156,7 @@ class SupportElement:
             self._make_image(name)
         self.media = MediaLibrary(self)
         self.osa = OsaFacilities(self)
+        self.osaport = OsaPorts(self)
         self.reset = ResetProfiles(self)
         self.shared_io = SharedIO(self)
         self.hmc_shared = SEEndpoint(self)
@@ -270,7 +272,7 @@ class SupportElement:
             problems.append(f"Partition {name} is not defined in the active IOCDS {self.cpc.get('iocds_active')}")
         else:
             devs, problems = iocp.partition_devices(cfg, name, self.io_config.devmap)
-            lines = [d["statement"] for d in devs if d["statement"]]
+            lines = self.osaport.member_lines(name, [d["statement"] for d in devs if d["statement"]])
             lines += [l for l in prof.get("devices", []) if len(l.split()) > 1 and l.split()[1].upper() == "SYSG"]
         own = {d["devnum"] for d in profile_devices(lines)}
         lines += [l for l in self.shared_io.client_lines(name) if l.split()[0] not in own]
@@ -643,6 +645,7 @@ class SupportElement:
         if self.hao.rules(img.name):
             await self.hao.apply(img)                              # Automatic Operator (Hercules extension)
         await self.osa.osc.start(img)
+        self.osaport.poke()
         asyncio.create_task(self.ctc.check_exposed(img, lines))
         ld = profile.get("load", {})
         if load and profile.get("auto_load") and ld.get("address"):
@@ -654,6 +657,7 @@ class SupportElement:
         await self.osa.osc.stop(img)
         await img.deactivate()
         img.removable = None
+        self.osaport.poke()
 
     async def load_result(self, lid) -> tuple:
         """Wait for a load started by _start_load: (ok, text)."""
@@ -813,6 +817,9 @@ class SupportElement:
             elif parse_devlist(await img.query(f"devlist {d['devnum']}")):
                 # detaching one device of a group can take its partners with it
                 await img.command(f"detach {d['devnum']}")
+            if not online:
+                img.ifaces.pop(d["devnum"], None)
+        self.osaport.poke()
         if not track:
             return
         img.osa_disabled.discard(chpid)
@@ -1200,10 +1207,15 @@ class SupportElement:
             await self.reset.power_restored()
         await self.hmc_shared.start()
         self.ctc.start()
+        self.osaport.start()
         self.schedule.start()
 
     async def shutdown(self, app):
         await self.schedule.stop()
+        try:
+            await self.osaport.stop()        # the shared OSA ports' bridges
+        except Exception:
+            pass
         for img in self.images.values():
             if img.running:
                 try:
