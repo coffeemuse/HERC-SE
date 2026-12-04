@@ -31,10 +31,14 @@ their own version under Console Actions → What's New.
 - Channel paths (CHPIDs), Configure Channel Path On/Off and Channel Problem Determination.
 - OSA Advanced Facilities, OSA/SF and OSC (OSA-ICC) channels, with 3215 mode.
 - The Media Library, Mount Media and Add Device.
+- DASD Shadow Files (Hercules extension): checkpoint a compressed DASD volume, then back the changes out or commit them.
+- Automatic Operator (Hercules extension): rules in the image profile that answer operating system and Hercules messages with a reply, a priority message or a Hercules command.
 - System I/O Configuration Analyzer, Monitors Dashboard and a reworked System Activity.
+- Customize Activity Profiles: system activity profiles choose the partitions, processors and channel paths System Activity shows, with high-usage thresholds; System Activity shows each partition's peak rates from Hercules (maxrates).
 - Integrated 3270 and ASCII Consoles (HMC).
 - IOCP Mode: Input/Output (I/O) Configuration with IOCDSs A0-A3 built from IOCP statements, a device map, and the IOCDS chosen in the reset profile defining every partition's I/O.
 - Shared I/O: DASD shared by several partitions through a device controller (a Hercules shared device server), from the reset profile's Shared I/O page.
+- Shared DASD Server (HMC, Hercules extension): volumes kept by the HMC and shared by partitions of different CPCs, reached through each SE's existing link (API token), with no new network port.
 
 ### Workplace
 - The classic style interface of the SE and HMC operations guides: Views, Work and Tasks areas, task ring, Books and Help.

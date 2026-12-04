@@ -5,16 +5,18 @@ CPC to the hard drive or removable media."  Here the hard drive is a folder
 of the SE's data directory (saved copies, listed by date), and removable
 media is a file downloaded to, or uploaded from, the browser's computer.
 
-An export holds the CPC's reset and image profiles and which reset profile
-is assigned as its activation profile.  An import checks every profile as
+An export holds the CPC's reset, image and system activity profiles, which
+reset profile is assigned as its activation profile and which system
+activity profile is assigned to it.  An import checks every profile as
 Customize Activation Profiles would before it changes anything: either all
 profiles in the file are imported or none.  Profiles in the file replace
-those of the same name; other profiles are kept.  System activity profiles
-are not kept here, so there are none to export.
+those of the same name; other profiles are kept.
 """
 
 import json
 import os
+
+from . import activity
 import re
 import time
 
@@ -61,6 +63,8 @@ class ProfileData:
             "activation_profile": self.se.reset.assigned,
             "reset_profiles": json.loads(json.dumps(self.se.reset.profiles())),
             "image_profiles": json.loads(json.dumps(cfg.get("images", {}))),
+            "activity_profiles": json.loads(json.dumps(self.se.activity.profiles())),
+            "activity_profile": self.se.activity.assigned,
         }
 
     @staticmethod
@@ -68,10 +72,12 @@ class ProfileData:
         return {"exported": d.get("exported", 0), "exported_by": d.get("exported_by", ""),
                 "cpc": (d.get("cpc") or {}).get("name", ""), "machine": (d.get("cpc") or {}).get("type", ""),
                 "reset": sorted(d.get("reset_profiles") or {}), "images": sorted(d.get("image_profiles") or {}),
+                "activity": sorted(d.get("activity_profiles") or {}),
                 "activation_profile": d.get("activation_profile", "")}
 
     def check(self, d) -> tuple:
-        """(image profiles, reset profiles, activation profile) to import,
+        """(image profiles, reset profiles, activation profile, system
+        activity profiles, assigned activity profile) to import,
         built and checked as the profile editor does; ValueError says what
         is wrong."""
         if not isinstance(d, dict) or d.get("format") != FORMAT:
@@ -81,7 +87,10 @@ class ProfileData:
         imgs_in, resets_in = d.get("image_profiles") or {}, d.get("reset_profiles") or {}
         if not isinstance(imgs_in, dict) or not isinstance(resets_in, dict):
             raise ValueError("The file's profiles are not readable")
-        if not imgs_in and not resets_in:
+        acts_in = d.get("activity_profiles") or {}
+        if not isinstance(acts_in, dict):
+            raise ValueError("The file's system activity profiles are not readable")
+        if not imgs_in and not resets_in and not acts_in:
             raise ValueError("The file holds no profiles")
         have_img = set(self.se.config.data.get("images", {}))
         have_reset = set(self.se.reset.profiles())
@@ -115,7 +124,18 @@ class ProfileData:
         assign = str(d.get("activation_profile") or "").upper()
         if assign and assign not in resets and assign not in have_reset:
             assign = ""
-        return images, resets, assign
+        acts = {}
+        for name, prof in acts_in.items():
+            name = str(name).upper()
+            if not activity.NAME_RE.match(name):
+                raise ValueError(f"System activity profile {name}: a profile name is 1-16 letters, digits or underscores")
+            acts[name], why = activity.check(prof if isinstance(prof, dict) else {})
+            if not acts[name]:
+                raise ValueError(f"System activity profile {name}: {why}")
+        act_assign = str(d.get("activity_profile") or "").upper()
+        if act_assign not in acts and act_assign not in self.se.activity.profiles():
+            act_assign = ""
+        return images, resets, assign, acts, act_assign
 
     # ------------------------------------------------------------- routes
 
@@ -183,7 +203,7 @@ class ProfileData:
         else:
             return _error(400, "Import from the hard drive or from removable media")
         try:
-            images, resets, assign = self.check(d)
+            images, resets, assign, acts, act_assign = self.check(d)
         except ValueError as e:
             return _error(400, str(e))
         cfg = self.se.config.data
@@ -192,10 +212,13 @@ class ProfileData:
             if name not in self.se.images:
                 self.se._make_image(name)
         self.se.reset.profiles().update(resets)
+        self.se.activity.profiles().update(acts)
         if assign and body.get("assign", True):
             self.se.cpc["activation_profile"] = assign
+        if act_assign and body.get("assign", True):
+            self.se.cpc["activity_profile"] = act_assign
         self.se.config.save()
-        text = (f"Imported {len(resets)} reset and {len(images)} image profile(s) from {where}"
+        text = (f"Imported {len(resets)} reset, {len(images)} image and {len(acts)} system activity profile(s) from {where}"
                 + (f"; activation profile {assign}" if assign and body.get("assign", True) else ""))
         self.se.console.log_event(user, f"{text} (CPC {self.se.cpc.get('name')})")
         await self.se._emit({"type": "inventory"})

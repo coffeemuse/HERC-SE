@@ -71,11 +71,15 @@ TASK_ROLES = {
     "password_profiles": {_AC},             # Password Profiles (console action)
     "global_osa": _SYS,                     # Global OSA Status (SE, Service)
     "io_config": _SYS,                      # Input/Output (I/O) Configuration: IOCDS (SE, CPC Configuration)
+    "shared_dasd": _SYS,                    # HMC Shared DASD Server (Hercules extension): view
+    "shared_dasd_change": {_S},             # ... and change, start, stop
     "shared_io": _OPS,                      # Shared I/O device controller (SE, CPC Configuration)
     "storage_info": _OPS,                   # Storage Information (SE, CPC Configuration)
     "osa_facilities": _SYS,                 # OSA Advanced Facilities
     "media_library": _SYS,                  # Access Removable Media: upload, create, delete
     "mount_media": _OPS,                    # mount and unload media on an image's devices
+    "shadow_files": _SYS,                   # DASD Shadow Files (Hercules extension)
+    "automatic_operator": _SYS,             # Automatic Operator rules (Hercules extension)
     "users_tasks": _ALL,                    # Users and Tasks (console action)
     "welcome_text": {_AC},                  # Create Welcome Text (console action)
     "messenger": _ALL,                      # Console Messenger (console action)

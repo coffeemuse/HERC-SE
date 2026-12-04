@@ -15,8 +15,13 @@ right, and a Views / Work Area / Tasks layout.
 * **SE**: runs on the Linux server that has Hercules. It owns one **CPC**. Each
   **image** (LPAR) is its own Hercules process, built from the image's
   activation profile.
-* **HMC**: holds no Hercules. It connects to any number of SEs through each SE's
-  API token, shows all their CPCs, and relays their status and messages live.
+* **HMC**: runs no partitions. It connects to any number of SEs through each SE's
+  API token, shows all their CPCs, and relays their status and messages live. It
+  needs Hercules only for its optional Shared DASD Server, which shares volumes
+  among partitions of different CPCs.
+
+The [user's guide](docs/HERC-SE-Guide.pdf) (PDF) has this README with every
+screenshot, plus a reference of every task, console action and message.
 
 ## Install
 
@@ -25,7 +30,12 @@ right, and a Views / Work Area / Tasks layout.
 pip install -r requirements.txt     # aiohttp
 ```
 
-Set `HERCULES_BIN` if Hercules is installed somewhere else.
+Set `HERCULES_BIN` if Hercules is installed somewhere else. `build-hercules.sh`
+(and the container's Dockerfile) patch three things in Hercules' shared device
+support: the server listens on 127.0.0.1 only, a shared CKD device whose server
+cannot be reached does not crash its partition, and a restarted server numbers
+its clients so that partitions reconnecting to it keep their own identity. The
+HMC needs Hercules too if you use its [Shared DASD Server](#shared-dasd-server-hmc-hercules-extension).
 
 ## Initial setup
 
@@ -78,7 +88,7 @@ area (right), with resizable borders.
 | CPC Configuration (HMC: Configuration) | Details (SE), System I/O Configuration Analyzer | `devlist` |
 | CP Toolbox (SE) | Start, Stop (single CPs), Alter/Display, Store Status, PSW Restart, Interrupt, Stop on CP Address Match, Hercules Command | `cpu`, `start`, `stop`, `psw`, `gpr`, `cr`, `r`, `v`, `store`, `b`, `s-` |
 | Object Definition (HMC) | Add Object Definition, Change Object Definition, Remove Object Definition | |
-| Monitor | Monitors Dashboard, System Activity | `qproc`, `devlist` |
+| Monitor | Monitors Dashboard, System Activity, Customize Activity Profiles | `qproc`, `devlist`, `maxrates` |
 | Service | Backup Critical Data, Restore Critical Data (HMC console action: Backup Critical Console Data) | |
 
 Every task list also has Hardware Messages and Operating System Messages.
@@ -161,6 +171,7 @@ Every task list also has Hardware Messages and Operating System Messages.
   | ![Customize Automatic Activation](screenshots/46-auto-activation.png) | ![Set up a Scheduled Operation](screenshots/47-scheduled-operations.png) |
   | ![Export/Import Profiles](screenshots/48-profile-data.png) | ![Backup Critical Data](screenshots/49-backup-critical.png) |
   | ![Restore Critical Data](screenshots/50-restore-critical.png) | |
+
 * **Logical partition time offset** (image profile: *Clock type assignment* on
   the General page, and the Time Offset page) sets the partition's clock ahead
   of or behind the CPC's time by hours and quarter hours, written to the
@@ -172,6 +183,7 @@ Every task list also has Hardware Messages and Operating System Messages.
   effect at the next activation.
 
   ![Time Offset page](screenshots/51-time-offset.png)
+
 * **Stop on CP Address Match** (System Programmer; CP Toolbox) stops all CPs
   of the image when a CP is about to run an instruction at a main storage
   address, with Hercules' instruction break (`b`). Hercules stops only the CP
@@ -183,6 +195,7 @@ Every task list also has Hardware Messages and Operating System Messages.
   Details show the condition as *Test mode*.
 
   ![Stop on CP Address Match](screenshots/52-address-match.png)
+
 * **Load** has the guide's *Store status* option (Normal load only: Hercules
   `store` before the `ipl`) and a *Time-out value* of 60-600 seconds, also on the
   Load page of the image profile. The load ends when the processor leaves the IPL
@@ -225,12 +238,24 @@ Every task list also has Hardware Messages and Operating System Messages.
   and an Activity Details notebook with a Processors page and a Channels page.
   Hercules does not measure channel busy time, so channel activity is the I/O
   rate (I/O operations per second, from `devlist`) against the highest rate seen.
+  The details also show each partition's peak MIPS and I/O rate, from Hercules'
+  own `maxrates` (the highest it observed in its current reporting interval).
+* **Customize Activity Profiles** (Monitor; viewing is open to everyone who can
+  use System Activity, changing takes Customize Activation Profiles) keeps the
+  CPC's system activity profiles. A profile chooses which partitions System
+  Activity shows (none checked: all), whether it lists their logical processors,
+  which channel paths it shows (none checked: all), and the processor (%) and
+  channel (SIO/s) thresholds above which a bar turns orange. DEFAULT cannot be
+  deleted; the assigned profile is the one System Activity opens with, and its
+  Activity profile list switches to any other. Export/Import Profile Data and
+  Backup Critical Data include them.
 
 | | |
 |---|---|
 | ![Load with store status and time-out](screenshots/37-load.png) | ![Logical Processor Add](screenshots/38-lp-add.png) |
 | ![Processor types in the image profile](screenshots/45-processor-types.png) | |
 | ![Monitors Dashboard](screenshots/40-monitors-dashboard.png) | ![System Activity](screenshots/41-system-activity.png) |
+| ![System Activity details with an activity profile](screenshots/72-activity-details.png) | ![Customize Activity Profiles](screenshots/73-activity-profiles.png) |
 
 * **Integrated 3270 Console** and **Integrated ASCII Console** (HMC only, in the
   Recovery task list): one console of each kind per image. The browser connects to
@@ -263,8 +288,27 @@ Every task list also has Hardware Messages and Operating System Messages.
   session is through a browser, so it is allowed to the System Programmer.
 
   ![3270 emulator session](screenshots/36-3270-emulator.png)
+
 * **Operating System Messages** is the SCLP console (Linux `ttysclp0`). Commands
   are sent as SCP commands; tick *Priority* for priority messages.
+* **Automatic Operator** (*Automatic Operator...* in Operating System Messages; a
+  Hercules extension, not a task of the guides) keeps rules that answer the
+  image's messages, operating system console output included, with Hercules'
+  `hao`. A rule has a regular expression to match and an answer: a reply to the
+  operating system (an SCP command), a priority message, or a Hercules command;
+  `$1`-`$9` in the answer stand for the expression's groups (e.g. match
+  `^IEE800D REPLY ([0-9]+)`, reply `R $1,U`). Every enabled rule that matches
+  answers, in order; the Hits column counts the matches, and Hardware Messages
+  shows each one (HHC00081I). Paste a message into *Test* to see which rules
+  would answer it. The rules are kept in the image profile (so Export/Import
+  Profile Data and backups keep them) and given to Hercules when the image is
+  activated, or at once when they are saved while it is active; a rule Hercules
+  refuses is reported as SE0070W. Hercules uses POSIX extended expressions: the
+  SE turns `\d` and `\D` into `[0-9]` and `[^0-9]` for it. Everyone who can read
+  the messages can see the rules; System Programmer and Service change them.
+
+  ![Automatic Operator](screenshots/75-automatic-operator.png)
+
 * **Status:** each object's acceptable statuses are set on the Acceptable Status
   page of its Details (default: Operating; *Save as default* applies to every
   object of that type). The Views area turns red when an object goes to an
@@ -338,6 +382,7 @@ Every task list also has Hardware Messages and Operating System Messages.
   | ![Network Diagnostic Information](screenshots/58-network-diag.png) | ![View Security Logs](screenshots/59-security-logs.png) |
   | ![Tip of the Day](screenshots/60-tip-of-the-day.png) | ![What's New](screenshots/61-whats-new.png) |
   | ![Password Profiles](screenshots/64-password-profiles.png) | |
+
 * You cannot log off while task windows are open. Closing the workplace window
   logs off too, back to the logon window.
 * **Window List** (Ctrl+Esc, or Window List on any window's system menu), as on
@@ -446,6 +491,7 @@ Programmer to operate the hardware.
     |---|---|
     | ![Card specific advanced facilities](screenshots/27-osa-advanced-facilities.png) | ![Edit OAT entry (as TCP/IP)](screenshots/28-osa-sf.png) |
     | ![Source file with validation messages](screenshots/29-osa-sf-source-file.png) | |
+
 * **OSC channels (OSA-ICC).** A channel path whose devices are all 3270 displays
   and 3287 printers (`0700.2 3270`, `0702 3287`) is an OSC channel: the OSA-ICC
   console controller, a TN3270E server. The Support Element is the card: while the
@@ -497,6 +543,7 @@ Programmer to operate the hardware.
   |---|---|
   | ![OSC card specific advanced facilities](screenshots/30-osc-advanced-facilities.png) | ![Display client connections](screenshots/31-osc-client-connections.png) |
   | ![Edit session configuration](screenshots/32-osc-edit-session.png) | ![OSA-ICC source file](screenshots/33-osc-source-file.png) |
+
 * **OSC channels in 3215 mode (OSA-ICC 3215 support).** A channel path of 3215
   consoles that the activation profile names under *OSA-ICC 3215 channels* (on
   the I/O page; CHPARM=40 on a real machine) is an OSC channel in 3215 mode, for
@@ -532,6 +579,7 @@ Programmer to operate the hardware.
   | | |
   |---|---|
   | ![3215 mode: Display client connections](screenshots/34-osc3215-client-connections.png) | ![3215 mode: Edit session configuration](screenshots/35-osc3215-edit-session.png) |
+
 * **System I/O Configuration Analyzer** (System Programmer, Service; CPC
   Configuration): the I/O configuration of the CPC's active images as a table,
   with the guide's views: PCHID Control Unit, PCHID Partition, Control Unit, Link
@@ -546,6 +594,7 @@ Programmer to operate the hardware.
   as in the guide; File > Save writes the view as a CSV file.
 
   ![System I/O Configuration Analyzer](screenshots/42-sioc.png)
+
 * **Change Management > System Information** (everyone): the CPC's machine type,
   model and serial number, the Hercules build that emulates it, the host machine
   (processor, cores, memory, load, data disk) and each image's CPs, storage,
@@ -559,6 +608,7 @@ Programmer to operate the hardware.
   Hercules process uses. From the HMC, use Single Object Operations.
 
   ![Storage Information](screenshots/62-storage-info.png)
+
 * **Service > Global OSA Status** (SE; System Programmer, Service
   Representative): every networking OSA channel on the CPC (OSD and OSE; OSC
   channels are consoles) with its PCHID, status, CSS.CHPID, partition, card,
@@ -612,6 +662,34 @@ Service Representative manage the library; the Operator roles can also mount and
 unload media. Files can be anywhere the SE's user can read, but only files in the
 media library are offered in these windows.
 
+### DASD shadow files (Hercules extension)
+
+**DASD Shadow Files** (System Programmer, Service; SE: CPC Configuration, HMC:
+Operational Customization; on an image) is not a task of the operations guides:
+it uses Hercules' shadow files to checkpoint a DASD volume before a risky change.
+Once a shadow file is added, the volume (and any older shadow file) is only read,
+and every write goes to the newest shadow file.
+
+* **Checkpoint** adds a shadow file (`sf+`). Several can be stacked.
+* **Back Out** removes the newest shadow file without merging it (`sf- nomerge`):
+  the changes made since that checkpoint are gone.
+* **Commit** merges the newest shadow file into the one below it, and the last
+  one into the volume (`sf- merge`).
+* **Compress** and **Check** (Shadow File menu) run Hercules' `sfc` and `sfk`.
+
+The volume must be compressed (`.cckd`, CCKD or CFBA; New DASD makes compressed
+volumes by default). When an image is activated, the SE names the shadow files of
+each such volume (Hercules' `sf=` option): they are kept in
+`<data>/shadows/<image>/<volume>-<devnum>_<n>.<ext>` and opened again the next
+time the image is activated, so a checkpoint survives deactivation. While the
+image is not active, only Back Out can be done (it deletes the newest file).
+Shared devices (on the shared I/O controller), volumes mounted with Mount Media
+since activation, and device statements that already name `sf=` get no shadow
+files from the SE. Do not change a volume outside the image while it has shadow
+files: they hold only the tracks changed since the checkpoint.
+
+![DASD Shadow Files](screenshots/74-shadow-files.png)
+
 ### Shared I/O
 
 A reset profile's **Shared I/O** page (Customize Activation Profiles) lists DASD
@@ -647,6 +725,43 @@ password: anyone who reaches the port can read and write the DASD.
 127.0.0.1 only; partitions on the same machine connect through its Unix socket.
 After starting the controller the SE checks where it listens and posts a warning
 hardware message (SE0063W) if it is reachable from the network.
+
+### Shared DASD Server (HMC, Hercules extension)
+
+Shared I/O shares volumes among the partitions of one CPC. The HMC's **Shared
+DASD Server** (Console Actions, System Programmer; Service Representative can
+look) shares them among partitions of *different* CPCs, as a DASD control unit
+cabled to several CPCs would. It is not in the operations guides.
+
+The HMC runs its own device controller (a Hercules process with no CPs, like the
+SE's) for volumes it keeps in its `shared-dasd` folder, next to its configuration.
+**Volumes** creates them (dasdinit: 3390 or 3380, compressed or not) and deletes
+unused ones. **Devices** gives each volume a device number, a DASD type, an
+optional `cu=` and a candidate list of `CPC.IMAGE` names (or every partition of
+every CPC). **Server** starts and stops the controller (by default it starts with
+the HMC) and shows the connections from each CPC.
+
+No new network port is opened, and nothing is reachable without an SE's API
+token. The HMC gives each SE the devices its partitions may use; the SE listens
+on a loopback port for them, and a candidate partition is activated with a client
+statement (`0C00 3390 127.0.0.1:port:0C00`). When Hercules connects, the SE asks
+the HMC over its event stream, and the HMC opens a websocket back to the SE (with
+the token) and joins it to its controller. So the HMC needs no route *to* the
+partitions, only the one it already has to each SE.
+
+Like the IOCDS, a changed candidate list reaches a partition when it is next
+activated. A partition activated while the server is stopped, or while its SE has
+no connection to the HMC, is activated without those devices (hardware message
+SE0064W says so): activate it again once the server is running. Stopping or
+restarting the server (or the HMC) under active partitions is allowed, but I/O
+they start to its devices meanwhile ends in an equipment check, which the
+operating system sees as a device error; once the server is back the devices
+work again without reactivating the partitions. The SE's **Shared I/O** task
+has an HMC page listing what each HMC gives the CPC.
+
+| Shared DASD Server | Shared device |
+|---|---|
+| ![Shared DASD Server](screenshots/76-shared-dasd-server.png) | ![Shared device](screenshots/77-shared-dasd-device.png) |
 
 ### IOCP Mode
 
@@ -745,6 +860,10 @@ boots under Hercules and runs interactively in Operating System Messages.
 * Shared I/O: build Hercules with `build-hercules.sh` (or use the container), so
   the Shared Device Server listens on 127.0.0.1 only. The SE warns (SE0063W) when
   it does not.
+* The HMC's Shared DASD Server listens on 127.0.0.1 too (HMC0013W warns when it
+  does not), and each SE's listener for it is on 127.0.0.1. As with Shared I/O,
+  any local user of the SE or HMC host who can open those ports can reach the
+  shared volumes: run them on hosts whose users you trust with the DASD.
 * An OSC channel's physical ports accept TN3270E clients from anywhere that can
   reach the address they listen on, with no logon of their own: what a client sees
   is the operating system's console or terminal. Use client IP addresses and IP

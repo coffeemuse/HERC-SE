@@ -184,6 +184,7 @@ class SharedIO:
     async def _start(self, name: str, cfg: dict):
         port = cfg["port"]
         with socket.socket() as s:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             try:
                 s.bind(("127.0.0.1", port))
             except OSError:

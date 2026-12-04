@@ -29,9 +29,13 @@ from .media import MediaLibrary, chpid_type, device_class, option, parse_devlist
 from .osa import OsaFacilities
 from .reset import ResetProfiles
 from .shared_io import SharedIO
+from .hmc_shared import SEEndpoint
 from . import iocp
 from .schedule import Scheduler
 from .profile_data import ProfileData
+from .activity import ActivityProfiles
+from .shadow import ShadowFiles
+from .hao import AutomaticOperator, check_rules
 from . import backup
 from . import processors as ptypes
 
@@ -151,9 +155,13 @@ class SupportElement:
         self.osa = OsaFacilities(self)
         self.reset = ResetProfiles(self)
         self.shared_io = SharedIO(self)
+        self.hmc_shared = SEEndpoint(self)
         self.io_config = iocp.IOConfig(self)
         self.schedule = Scheduler(self)
         self.profile_data = ProfileData(self)
+        self.activity = ActivityProfiles(self)
+        self.shadow = ShadowFiles(self)
+        self.hao = AutomaticOperator(self)
         self.backup = backup.SEBackup(self)
         self._load_watch: dict = {}
 
@@ -262,14 +270,24 @@ class SupportElement:
             lines = [d["statement"] for d in devs if d["statement"]]
             lines += [l for l in prof.get("devices", []) if len(l.split()) > 1 and l.split()[1].upper() == "SYSG"]
         own = {d["devnum"] for d in profile_devices(lines)}
-        return lines + [l for l in self.shared_io.client_lines(name) if l.split()[0] not in own], problems
+        lines += [l for l in self.shared_io.client_lines(name) if l.split()[0] not in own]
+        own |= {l.split()[0] for l in self.shared_io.client_lines(name)}
+        for l in self.hmc_shared.client_lines(name, usable_only=True):
+            if l.split()[0] in own:
+                problems.append(f"Device {l.split()[0]} of the HMC's Shared DASD Server is not given to {name}: "
+                                "the partition defines that device number itself")
+            else:
+                own.add(l.split()[0])
+                lines.append(l)
+        problems += self.hmc_shared.problems(name)
+        return lines, problems
 
     def image_devices(self, name: str) -> list:
         """An image's devices (profile_devices entries), with the channel path
         the IOCDS gives each in IOCP Mode, and shared ones marked."""
         prof = self.config.data["images"].get(name, {})
         lines, _ = self.device_lines(name)
-        shared = {l.split()[0].upper() for l in self.shared_io.client_lines(name)}
+        shared = {l.split()[0].upper() for l in self.shared_io.client_lines(name) + self.hmc_shared.client_lines(name)}
         devs = profile_devices(lines, prof.get("osc3215", []))
         cfg = self.io_config.active()
         if cfg is not None and name in cfg["partitions"]:
@@ -314,9 +332,13 @@ class SupportElement:
         self.osa.routes(r)
         self.reset.routes(r)
         self.shared_io.routes(r)
+        self.hmc_shared.routes(r)
         self.io_config.routes(r)
         self.schedule.routes(r)
         self.profile_data.routes(r)
+        self.activity.routes(r)
+        self.shadow.routes(r)
+        self.hao.routes(r)
         self.backup.routes(r)
         r.add_get("/api/cpcs/{cpc}/images/{image}/profile", self.get_profile)
         r.add_put("/api/cpcs/{cpc}/images/{image}/profile", self.put_profile)
@@ -570,7 +592,8 @@ class SupportElement:
         cfg = self.io_config.active()
         if cfg is not None and img.name not in cfg["partitions"]:
             raise RuntimeError(f"Partition {img.name} is not defined in the active IOCDS {self.cpc.get('iocds_active')}")
-        prof["devices"], problems = self.device_lines(img.name)
+        lines, problems = self.device_lines(img.name)
+        prof["devices"] = self.shadow.add_sf(img.name, lines)     # DASD shadow files (Hercules extension)
         if self.shared_io.client_lines(img.name):
             await self.shared_io.ensure(img.name)
         img.mounted = {}
@@ -581,6 +604,8 @@ class SupportElement:
         await img.activate(prof)
         for text in problems:
             await img._hw("SE0064W", f"I/O configuration: {text}")
+        if self.hao.rules(img.name):
+            await self.hao.apply(img)                              # Automatic Operator (Hercules extension)
         await self.osa.osc.start(img)
         ld = profile.get("load", {})
         if load and profile.get("auto_load") and ld.get("address"):
@@ -922,6 +947,8 @@ class SupportElement:
             raise ValueError("A profile is a set of values")
         prof = dict(DEFAULT_PROFILE)
         prof.update(base)
+        if "hao" in body:
+            prof["hao"] = check_rules(body["hao"])
         prof["description"] = clean(body.get("description", prof["description"]), "Description", 64)
         if body.get("archmode", prof["archmode"]) not in ("z/Arch", "ESA/390", "S/370"):
             raise ValueError("Architecture mode must be z/Arch, ESA/390 or S/370")
@@ -1123,6 +1150,7 @@ class SupportElement:
         """The SE starting is the CPC's power being restored."""
         if self.console.configured:
             await self.reset.power_restored()
+        await self.hmc_shared.start()
         self.schedule.start()
 
     async def shutdown(self, app):
@@ -1134,6 +1162,7 @@ class SupportElement:
                 except Exception:
                     pass
         await self.shared_io.stop()
+        await self.hmc_shared.stop()
 
 
 def free_port() -> int:

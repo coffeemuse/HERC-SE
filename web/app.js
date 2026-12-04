@@ -869,7 +869,7 @@ function groupMenu(e, g) {
 
 // The tasks the logged-on user's roles allow (the server's list).  Task
 // lists show only those; a list with nothing but the message tasks is left out.
-const TASK_PERM = { new_profile: "customize_profiles", mount: "mount_media" };
+const TASK_PERM = { new_profile: "customize_profiles", mount: "mount_media", activity_profiles: "activity" };
 const can = (id) => (S.session.tasks || []).includes(TASK_PERM[id] || id);
 
 function taskLists() {
@@ -927,22 +927,22 @@ const TASK_LISTS = {
     daily: { name: "Daily", tasks: [...MSG, "activate", "reset_normal", "deactivate", "start_all", "stop_all", "details"] },
     recovery: { name: "CPC Recovery", tasks: [...MSG, "start_all", "stop_all", "reset_normal", "reset_clear", "load", "load_media", "mount", "power_on_reset", "psw_restart", "interrupt"] },
     custom: { name: "CPC Operational Customization", tasks: [...MSG, "profiles", "new_profile", "lp_add", "auto_activation", "scheduled_operations", "profile_data", "osa_facilities"] },
-    config: { name: "CPC Configuration", tasks: [...MSG, "details", "media_library", "sioc", "storage_info", "shared_io", "io_config"] },
+    config: { name: "CPC Configuration", tasks: [...MSG, "details", "media_library", "shadow_files", "sioc", "storage_info", "shared_io", "io_config"] },
     chpid: { name: "CHPID Operations", tasks: [...MSG, "configure_chpid", "chpid_pd", "osa_facilities", "details"] },
     change: { name: "Change Management", tasks: [...MSG, "system_info"] },
     toolbox: { name: "CP Toolbox", tasks: [...MSG, "start_cp", "stop_cp", "display", "store_status", "psw_restart", "interrupt", "address_match", "hercules"] },
-    monitor: { name: "Monitor", tasks: [...MSG, "monitors_dashboard", "activity"] },
+    monitor: { name: "Monitor", tasks: [...MSG, "monitors_dashboard", "activity", "activity_profiles"] },
     service: { name: "Service", tasks: [...MSG, "backup_critical", "restore_critical", "global_osa"] },
   },
   hmc: {
     daily: { name: "Daily", tasks: [...MSG, "activate", "reset_normal", "deactivate", "start_all", "stop_all", "grouping", "details"] },
     recovery: { name: "Recovery", tasks: [...MSG, "console3270", "consoleAscii", "load", "load_media", "mount", "power_on_reset", "psw_restart", "reset_clear", "reset_normal", "single_object", "start_all", "stop_all", "interrupt"] },
-    custom: { name: "Operational Customization", tasks: [...MSG, "profiles", "new_profile", "lp_add", "auto_activation", "scheduled_operations", "profile_data", "media_library", "osa_facilities"] },
+    custom: { name: "Operational Customization", tasks: [...MSG, "profiles", "new_profile", "lp_add", "auto_activation", "scheduled_operations", "profile_data", "media_library", "shadow_files", "osa_facilities"] },
     chpid: { name: "CHPID Operations", tasks: [...MSG, "configure_chpid", "chpid_pd", "osa_facilities", "details"] },
     change: { name: "Change Management", tasks: [...MSG, "system_info"] },
     objdef: { name: "Object Definition", tasks: [...MSG, "add_object", "change_object", "remove_object"] },
     config: { name: "Configuration", tasks: [...MSG, "sioc"] },
-    monitor: { name: "Monitor", tasks: [...MSG, "monitors_dashboard", "activity"] },
+    monitor: { name: "Monitor", tasks: [...MSG, "monitors_dashboard", "activity", "activity_profiles"] },
     service: { name: "Service", tasks: [...MSG, "backup_critical", "restore_critical"] },
   },
 };
@@ -990,6 +990,8 @@ const TASKS = {
   details: { label: "Details", icon: ICONS.details, target: ["cpc", "image", "cp", "chpid"], help: "Status and properties of the selected objects" },
   activity: { label: "System Activity", icon: ICONS.activity, target: "any", help: "Processor and channel activity of the selected CPCs (or all): a summary line per CPC, and for one CPC the activity of each partition, CP and channel path" },
   sioc: { label: "System Input/Output Configuration Analyzer", icon: ICONS.sioc, target: "cpc", help: "The CPC's I/O configuration (channel paths, partitions, control units and devices) in several views, filtered and sorted; File, Save Data writes it as a CSV file" },
+  shadow_files: { label: "DASD Shadow Files", icon: ICONS.shadowFiles, target: "image", help: "Hercules extension: checkpoints of the selected images' compressed DASD volumes. Add a shadow file before a risky change, then back the change out or commit it" },
+  activity_profiles: { label: "Customize Activity Profiles", icon: ICONS.activityProfiles, target: "cpc", help: "The CPC's system activity profiles: which partitions, processors and channel paths System Activity shows, and the thresholds above which activity is shown as high usage; assign the profile System Activity opens with" },
   monitors_dashboard: { label: "Monitors Dashboard", icon: ICONS.dashboard, target: "any", help: "An overview of the selected CPCs (or all): processor usage, channel activity and MIPS, with the details of each partition; Open Activity shows their system activity" },
   profiles: { label: "Customize Activation Profiles", icon: ICONS.profile, target: "both", help: "For a CPC, its reset and image profiles, and which reset profile is assigned as its activation profile; for an image, its image profile: processors, storage, load, I/O" },
   new_profile: { label: "New Image Profile", icon: ICONS.addobj, target: "cpc", help: "Define a new image on the selected CPC" },
@@ -1051,7 +1053,7 @@ async function runTask(id, sel = selected()) {
   ({ single_object: singleObject, add_object: addObject, change_object: (sel) => sel.filter((o) => o.kind === "cpc").forEach((o) => changeObject(o.cpc.id.split(":")[0])), remove_object: objectDefs, hwmsg: openHwMessages, osmsg: openOsMessages,
      console3270: (s) => openConsoles(s, "3270"), consoleAscii: (s) => openConsoles(s, "ascii"), grouping: groupingTask,
      load: openLoad, load_media: openLoadMedia, lp_add: openLpAdd, details: openDetails, mount: mountMedia, media_library: mediaLibrary,
-     configure_chpid: configureChpids, osa_facilities: (s) => osaFacilities(s), chpid_pd: (s) => s.forEach((o) => chpidDetails(o, true)), system_info: systemInfo, storage_info: storageInfo, shared_io: sharedIoWindow, io_config: ioConfigWindow, global_osa: globalOsaStatus, activity: openActivity, monitors_dashboard: monitorsDashboard, sioc: (sel) => sel.forEach((o) => siocAnalyzer(o.cpc)),
+     configure_chpid: configureChpids, osa_facilities: (s) => osaFacilities(s), chpid_pd: (s) => s.forEach((o) => chpidDetails(o, true)), system_info: systemInfo, storage_info: storageInfo, shared_io: sharedIoWindow, io_config: ioConfigWindow, global_osa: globalOsaStatus, shadow_files: (sel) => sel.filter((o) => o.kind === "image").forEach((o) => shadowFiles(o.cpc, o.image.name)), activity: openActivity, activity_profiles: (sel) => sel.filter((o) => o.kind === "cpc").forEach((o) => activityProfiles(o.cpc)), monitors_dashboard: monitorsDashboard, sioc: (sel) => sel.forEach((o) => siocAnalyzer(o.cpc)),
      power_on_reset: porWindow, auto_activation: autoActivation, scheduled_operations: scheduledOperations, profile_data: (sel) => sel.filter((o) => o.kind === "cpc").forEach((o) => profileData(o.cpc)),
      backup_critical: (sel) => sel.filter((o) => o.kind === "cpc").forEach((o) => backupWindow(o.cpc, false)),
      restore_critical: (sel) => sel.filter((o) => o.kind === "cpc").forEach((o) => backupWindow(o.cpc, true)), profiles: openProfiles, new_profile: newProfile, display: openDisplay, address_match: addressMatch, hercules: openHercules })[id](sel);
@@ -1280,6 +1282,7 @@ async function osWindow(o) {
       h("div", { style: { display: "flex", gap: "6px", alignItems: "center", paddingTop: "6px" } },
         h("label", {}, "Command:"), cmd, h("label", {}, prio, "Priority"),
         h("button", { class: "default", onclick: send }, "Send"),
+        h("button", { title: "Hercules extension: rules that answer messages", onclick: () => automaticOperator(o) }, "Automatic Operator..."),
         h("button", { onclick: () => win.close() }, "Close"))),
   });
   if (!S.osLoaded.has(key)) {
@@ -1295,6 +1298,106 @@ async function osWindow(o) {
   S.listeners.add(listener);
   openOsWindows.set(key, win);
   cmd.focus();
+}
+
+// Automatic Operator (Hercules extension): rules that watch the image's
+// messages, operating system console output included, and answer one with a
+// reply to the operating system, a priority message or a Hercules command.
+// Hercules matches POSIX extended regular expressions; $1-$9 in the answer
+// stand for the target's groups.  The rules are kept in the image profile.
+const HAO_ACTIONS = { reply: "Reply to the operating system", priority: "Priority message", command: "Hercules command" };
+async function automaticOperator(o) {
+  const T = `Automatic Operator - ${objName(o)}`;
+  const path = imgPath(o.cpc.id, o.image.name, "hao");
+  let data;
+  try { data = await api("GET", path); } catch (e) { return showError(e.message, T); }
+  let rules = data.rules.map((r) => ({ ...r })), chosen = rules.length ? 0 : -1, dirty = false;
+  const edit = can("automatic_operator");
+  const body = h("tbody"), note = h("span", { class: "hint" });
+  const sample = h("input", { type: "text", style: { flex: 1 }, placeholder: "Paste a message here to see which rule answers it" });
+  const result = h("div", { class: "hint", style: { minHeight: "1.2em" } });
+  function fill() {
+    body.replaceChildren(...rules.map((r, i) => h("tr", { class: (i === chosen ? "sel" : "") + (r.enabled ? "" : " dim"), onclick: () => { chosen = i; fill(); }, ondblclick: () => edit && ruleDialog(i) },
+      h("td", {}, String(i + 1)), h("td", {}, r.enabled ? "Yes" : "No"), h("td", { class: "mono" }, r.target),
+      h("td", {}, HAO_ACTIONS[r.action]), h("td", { class: "mono" }, r.text), h("td", {}, r.description || ""),
+      h("td", { class: "num" }, r.hits == null ? "-" : String(r.hits)))));
+    note.textContent = dirty ? "Changed: Save to keep the rules" + (data.active ? " and give them to Hercules." : ".")
+      : data.active ? "The image is active: Hercules has these rules." : "The rules are given to Hercules when the image is activated.";
+    test();
+  }
+  function test() {
+    const msg = sample.value;
+    if (!msg) { result.textContent = ""; return; }
+    const hits = [];
+    for (const [i, r] of rules.entries()) {
+      if (!r.enabled) continue;
+      let m;
+      try { m = new RegExp(r.target).exec(msg); } catch { continue; }
+      if (m) hits.push(`rule ${i + 1}: ${HAO_ACTIONS[r.action].toLowerCase()} "${r.text.replace(/\$(\d)/g, (_, g) => m[+g] ?? "")}"`);
+    }
+    result.textContent = hits.length ? "Answered by " + hits.join("; ") : "No enabled rule matches this message.";
+  }
+  sample.oninput = test;
+  function ruleDialog(i) {
+    const r = i == null ? { target: "", action: "reply", text: "", enabled: true, description: "" } : rules[i];
+    const target = h("input", { type: "text", value: r.target, class: "mono", style: { width: "100%" } });
+    const action = h("select", {}, Object.entries(HAO_ACTIONS).map(([v, t]) => h("option", { value: v, selected: v === r.action }, t)));
+    const text = h("input", { type: "text", value: r.text, class: "mono", style: { width: "100%" } });
+    const desc = h("input", { type: "text", value: r.description || "", maxlength: 64, style: { width: "100%" } });
+    const on = h("input", { type: "checkbox", checked: r.enabled });
+    const w = WM.create({
+      title: i == null ? "Add Rule" : `Change Rule ${i + 1}`, width: 560, height: 300, noMin: true,
+      content: (c) => c.append(h("div", { class: "form" },
+        ...field("Description", desc),
+        ...field("Message to match", target), h("div", {}), h("div", { class: "hint" }, "A regular expression, e.g. ^IEE800D REPLY (\\d+) "),
+        ...field("Answer with", action),
+        ...field("Answer", text), h("div", {}), h("div", { class: "hint" }, "$1-$9: the expression's groups, e.g. R $1,U"),
+        h("div", {}), h("label", {}, on, " Enabled")),
+        h("div", { style: { flex: 1 } }),
+        h("div", { class: "buttons right" },
+          h("button", { class: "default", onclick: () => {
+            if (!target.value.trim() || !text.value.trim()) return showError("Give the message to match and the answer.", w.title);
+            try { new RegExp(target.value); } catch (e) { return showError("The message to match is not a valid regular expression: " + e.message, w.title); }
+            const nr = { ...r, target: target.value, action: action.value, text: text.value, description: desc.value, enabled: on.checked, hits: i == null ? null : r.hits };
+            if (i == null) { rules.push(nr); chosen = rules.length - 1; } else rules[i] = nr;
+            dirty = true; w.close(); fill();
+          } }, "OK"),
+          h("button", { onclick: () => w.close() }, "Cancel"))),
+    });
+  }
+  const move = (d) => { const j = chosen + d; if (chosen < 0 || j < 0 || j >= rules.length) return; [rules[chosen], rules[j]] = [rules[j], rules[chosen]]; chosen = j; dirty = true; fill(); };
+  async function save() {
+    try {
+      data = await api("PUT", path, { rules: rules.map(({ hits, ...r }) => r) });
+      rules = data.rules.map((r) => ({ ...r })); dirty = false; fill();
+      if (data.errors?.length) showError("Hercules did not take every rule:\n\n" + data.errors.join("\n"), T);
+    } catch (e) { showError(e.message, T); }
+  }
+  async function refresh() { try { data = await api("GET", path); if (!dirty) rules = data.rules.map((r) => ({ ...r })); fill(); } catch (e) { showError(e.message, T); } }
+  const win = WM.create({
+    title: T, width: 980, height: 440, icon: ICONS.osmsg,
+    menu: [["Rule", () => [
+      ["Add...", () => ruleDialog(null), { disabled: !edit }],
+      ["Change...", () => chosen >= 0 && ruleDialog(chosen), { disabled: !edit || chosen < 0 }],
+      ["Delete", () => { rules.splice(chosen, 1); chosen = Math.min(chosen, rules.length - 1); dirty = true; fill(); }, { disabled: !edit || chosen < 0 }],
+      null,
+      ["Move Up", () => move(-1), { disabled: !edit || chosen < 1 }],
+      ["Move Down", () => move(1), { disabled: !edit || chosen < 0 || chosen >= rules.length - 1 }]]],
+      ["View", () => [["Refresh", refresh]]]],
+    content: (c) => c.append(
+      h("div", { class: "ext-banner" }, "Hercules extension: this task is not in the operations guides."),
+      h("p", {}, "Each rule watches this image's messages, operating system console output included. Every enabled rule whose expression matches a message answers it, in order. Hits count the matches since the rules were given to Hercules."),
+      h("div", { class: "listbox sunken", style: { flex: 1 } }, h("table", { class: "details" },
+        h("thead", {}, h("tr", {}, ...["#", "Enabled", "Message to match", "Answer with", "Answer", "Description", "Hits"].map((x) => h("th", {}, x)))), body)),
+      h("div", { style: { display: "flex", gap: "6px", alignItems: "center", marginTop: "6px" } }, h("label", {}, "Test:"), sample),
+      result,
+      h("div", { class: "buttons right" }, ...[note, h("span", { style: { flex: 1 } }),
+        edit && h("button", { onclick: () => ruleDialog(null) }, "Add..."),
+        edit && h("button", { class: "default", onclick: save }, "Save"),
+        h("button", { onclick: () => win.close() }, "Close")].filter(Boolean))),
+  });
+  fill();
+  return win;
 }
 
 // ------------------------------------------------------------------ load
@@ -3034,10 +3137,10 @@ function cpcActivity(cpc) {
   };
 }
 
-function actBar(pct, label, chan) {
+function actBar(pct, label, chan, high) {
   if (pct == null) return h("div", { class: "bar sunken nodata" }, h("span", {}, "Not available"));
   const w = Math.max(0, Math.min(100, pct));
-  return h("div", { class: "bar sunken" + (chan ? " chan" : "") }, h("div", { style: { width: w + "%" } }), h("span", {}, label ?? Math.round(pct) + "%"));
+  return h("div", { class: "bar sunken" + (chan ? " chan" : "") + (high ? " high" : ""), title: high ? "Above the activity profile's threshold" : "" }, h("div", { style: { width: w + "%" } }), h("span", {}, label ?? Math.round(pct) + "%"));
 }
 
 // Peaks of I/O rates while activity windows are open, so a green bar has a
@@ -3130,28 +3233,49 @@ function systemActivity(cpcList) {
 }
 
 // System Activity details for one CPC: its partitions, their CPs, and the
-// I/O rate of each channel path, from the devices' I/O counts (polled).
+// I/O rate of each channel path, from the devices' I/O counts (polled), as
+// the chosen system activity profile selects them.  Bars above the profile's
+// thresholds are shown as high usage; each partition's peak MIPS and I/O rate
+// come from Hercules (maxrates).
 function activityDetails(cpcIn) {
   const procs = h("div"), chans = h("div");
   const last = new Map();      // image -> {t, io: {chpid: count}}
   const rates = new Map();     // "image chpid" -> SIO/s
+  let peaks = {};              // image -> current maxrates interval
+  let profs = { profiles: { DEFAULT: { partitions: [], chpids: [], cps: true, proc_threshold: 90, chan_threshold: 0 } }, assigned: "DEFAULT" };
+  const pick = h("select", { onchange: () => fill() });
   const cpc = () => S.cpcs.find((c) => c.id === cpcIn.id) || cpcIn;
-  function fill() {
-    const c = cpc();
-    const rows = [];
-    for (const i of activeImages(c)) {
-      rows.push(h("tr", {}, h("td", {}, h("b", {}, i.name)), h("td", {}, actBar(cpUtil(i.cpus))), h("td", {}, `${(i.mips || 0).toFixed(1)} MIPS, ${i.sios || 0} SIO/s`)));
-      for (const [cp, v] of Object.entries(i.cpus || {}))
-        rows.push(h("tr", {}, h("td", { style: { paddingLeft: "18px" } }, `${cp} (${v.state})`), h("td", {}, actBar(v.state === "stopped" ? 0 : v.util)), h("td", {})));
-    }
-    procs.replaceChildren(rows.length ? h("table", { class: "details" }, h("tr", {}, h("th", { style: { width: "160px" } }, "Partition / CP"), h("th", { style: { width: "220px" } }, "Processor activity"), h("th", {}, "")), rows)
-      : h("p", { class: "hint" }, "No partition is active: activity data is not available."));
-    const crow = [...rates.entries()].sort();
-    const top = Math.max(1, ...crow.map(([, r]) => r));
-    chans.replaceChildren(crow.length ? h("table", { class: "details" }, h("tr", {}, h("th", { style: { width: "160px" } }, "Partition / CHPID"), h("th", { style: { width: "220px" } }, "Channel activity"), h("th", {}, "")),
-      crow.map(([k, r]) => h("tr", {}, h("td", {}, k), h("td", {}, actBar((100 * r) / top, `${r.toFixed(1)} SIO/s`, true)), h("td", {}))))
-      : h("p", { class: "hint" }, "Measuring channel activity..."));
+  const base = `/api/cpcs/${encodeURIComponent(cpcIn.id)}`;
+  const prof = () => profs.profiles[pick.value] || profs.profiles[profs.assigned] || Object.values(profs.profiles)[0];
+  const wanted = (list, x) => !list.length || list.includes(x);
+  async function loadProfiles(keep) {
+    try { profs = await api("GET", base + "/activity_profiles"); } catch { /* the DEFAULT above */ }
+    const cur = keep && profs.profiles[pick.value] ? pick.value : profs.assigned;
+    pick.replaceChildren(...Object.keys(profs.profiles).sort().map((n) => h("option", { value: n, selected: n === cur }, n + (n === profs.assigned ? " (assigned)" : ""))));
+    fill();
   }
+  function fill() {
+    const c = cpc(), p = prof();
+    const rows = [];
+    for (const i of activeImages(c).filter((x) => wanted(p.partitions, x.name))) {
+      const u = cpUtil(i.cpus), pk = peaks[i.name];
+      rows.push(h("tr", {}, h("td", {}, h("b", {}, i.name)), h("td", {}, actBar(u, null, false, p.proc_threshold && u >= p.proc_threshold)),
+        h("td", {}, `${(i.mips || 0).toFixed(1)} MIPS, ${i.sios || 0} SIO/s`),
+        h("td", { title: pk && pk.from ? `Since ${pk.from}` : "" }, pk ? `${pk.mips.toFixed(1)} MIPS, ${pk.sios} SIO/s` : "")));
+      if (p.cps) for (const [cp, v] of Object.entries(i.cpus || {})) {
+        const cu = v.state === "stopped" ? 0 : v.util;
+        rows.push(h("tr", {}, h("td", { style: { paddingLeft: "18px" } }, `${cp} (${v.state})`), h("td", {}, actBar(cu, null, false, p.proc_threshold && cu >= p.proc_threshold)), h("td", {}), h("td", {})));
+      }
+    }
+    procs.replaceChildren(rows.length ? h("table", { class: "details" }, h("tr", {}, h("th", { style: { width: "150px" } }, "Partition / CP"), h("th", { style: { width: "200px" } }, "Processor activity"), h("th", {}, "Now"), h("th", {}, "Peak (Hercules)")), rows)
+      : h("p", { class: "hint" }, activeImages(c).length ? "No active partition is in this activity profile." : "No partition is active: activity data is not available."));
+    const crow = [...rates.entries()].filter(([k]) => { const [img, ch] = k.split(" "); return wanted(p.partitions, img) && wanted(p.chpids, ch); }).sort();
+    const top = Math.max(1, ...crow.map(([, r]) => r));
+    chans.replaceChildren(crow.length ? h("table", { class: "details" }, h("tr", {}, h("th", { style: { width: "150px" } }, "Partition / CHPID"), h("th", { style: { width: "200px" } }, "Channel activity"), h("th", {}, "")),
+      crow.map(([k, r]) => h("tr", {}, h("td", {}, k), h("td", {}, actBar((100 * r) / top, `${r.toFixed(1)} SIO/s`, true, p.chan_threshold && r >= p.chan_threshold)), h("td", {}))))
+      : h("p", { class: "hint" }, rates.size ? "No channel path of this activity profile is in use." : "Measuring channel activity..."));
+  }
+  let tick = 0;
   async function poll() {
     for (const i of activeImages(cpc())) {
       let r;
@@ -3164,6 +3288,12 @@ function activityDetails(cpcIn) {
       last.set(i.name, { t, io });
     }
     for (const k of [...rates.keys()]) if (!activeImages(cpc()).some((i) => k.startsWith(i.name + " "))) rates.delete(k);
+    if (tick++ % 5 === 0) {
+      try {
+        const m = await api("GET", base + "/maxrates");
+        peaks = Object.fromEntries(Object.entries(m.partitions).map(([n, v]) => [n, v.intervals[v.intervals.length - 1]]).filter(([, v]) => v));
+      } catch { peaks = {}; }
+    }
     fill();
   }
   const iv = setInterval(poll, 3000);
@@ -3171,13 +3301,144 @@ function activityDetails(cpcIn) {
   const listener = (ev) => { if (ev.type === "status" || ev.type === "inventory") { clearTimeout(timer); timer = setTimeout(fill, 300); } };
   const nb = notebook([{ title: "Processor Activity", tab: "Processors", el: procs }, { title: "Channel Activity", tab: "Channels", el: chans }]);
   const win = WM.create({
-    title: `System Activity - ${cpcIn.name}`, width: 640, height: 480, icon: ICONS.activity,
+    title: `System Activity - ${cpcIn.name}`, width: 700, height: 500, icon: ICONS.activity,
     onClose: () => { clearInterval(iv); S.listeners.delete(listener); },
-    content: (c) => c.append(nb.el, h("p", { class: "hint" }, "Channel activity is the I/O rate of each channel path, against the busiest one; Hercules does not measure channel busy time.")),
+    content: (c) => c.append(
+      h("div", { class: "form" }, ...field("Activity profile", h("div", {}, ...[pick, " ",
+        can("activity_profiles") && h("button", { onclick: () => activityProfiles(cpcIn, () => loadProfiles(true)) }, "Customize...")].filter(Boolean)))),
+      nb.el,
+      h("p", { class: "hint" }, "Channel activity is the I/O rate of each channel path, against the busiest one; Hercules does not measure channel busy time. Orange: above the activity profile's threshold. Peak: the highest rates Hercules observed in its current interval.")),
   });
   S.listeners.add(listener);
-  fill();
+  loadProfiles(false);
   poll();
+  return win;
+}
+
+// DASD Shadow Files (Hercules extension): checkpoints of an image's
+// compressed DASD volumes.  Hercules' sf+ adds a shadow file that takes every
+// write from then on; sf- backs the newest out (nomerge) or commits it
+// (merge).  With the image not active, only a back-out (deleting the newest
+// file) can be done.
+async function shadowFiles(cpc, name) {
+  const T = `DASD Shadow Files - ${name}`;
+  const base = imgPath(cpc.id, name, "shadow");
+  let data = null, chosen = null;
+  const body = h("tbody"), state = h("p", { class: "hint" });
+  const kb = (n) => (n >= 1048576 ? (n / 1048576).toFixed(1) + " MB" : Math.ceil(n / 1024) + " KB");
+  async function fill() {
+    try { data = await api("GET", base); } catch (e) { return showError(e.message, T); }
+    if (!data.devices.some((d) => d.devnum === chosen)) chosen = data.devices.find((d) => d.eligible)?.devnum || null;
+    body.replaceChildren(...data.devices.map((d) => {
+      const tr = h("tr", { class: (d.devnum === chosen ? "sel" : "") + (d.eligible ? "" : " dim"), onclick: () => { chosen = d.devnum; fill(); } },
+        h("td", {}, d.devnum), h("td", {}, d.type), h("td", { title: d.file }, d.file ? d.file.split("/").pop() : "-"),
+        h("td", {}, d.eligible ? (d.shadows.length ? `${d.shadows.length} (${d.shadows.map((x) => `${x.n}: ${kb(x.size)}${x.mode ? " " + x.mode : ""}`).join(", ")})` : "None") : "Not available"),
+        h("td", {}, d.eligible ? (d.shadows.length ? `Writes go to shadow file ${d.shadows.length}` : "Writes go to the volume") : d.reason));
+      return tr;
+    }));
+    state.textContent = data.active ? "The image is active: every operation is done by Hercules at once."
+      : "The image is not active: shadow files are opened again when it is activated. Only Back Out (delete the newest shadow file) can be done now.";
+  }
+  async function op(o, confirmText) {
+    const d = data?.devices.find((x) => x.devnum === chosen);
+    if (!d) return showError("Select a device.", T);
+    if (!d.eligible) return showError(`Device ${d.devnum} cannot have shadow files: ${d.reason}.`, T);
+    if (confirmText && !(await messageBox(T, confirmText(d), [["Yes", true], ["No", false]]))) return;
+    try {
+      const r = await api("POST", `${base}/${d.devnum}/${o}`);
+      await fill();
+      const out = (r.output || []).filter((l) => !/HHC0033[3-9]I|HHC0034[01]I/.test(l)).map((l) => l.replace(/^\S+ /, ""));
+      messageBox(T, r.text + (out.length ? "\n\n" + out.slice(0, 12).join("\n") : ""), [["OK", null]], { width: 560, height: out.length ? 320 : 190 });
+    } catch (e) { await fill(); showError(e.message, T); }
+  }
+  const win = WM.create({
+    title: T, width: 760, height: 400, icon: ICONS.shadowFiles,
+    menu: [["Shadow File", () => [
+      ["Checkpoint (add a shadow file)", () => op("checkpoint"), { disabled: !data?.active }],
+      ["Back Out newest...", () => op("backout", (d) => `Back out shadow file ${d.shadows.length} of device ${d.devnum}? Every change made to the volume since that checkpoint is lost.`)],
+      ["Commit newest...", () => op("commit", (d) => `Commit shadow file ${d.shadows.length} of device ${d.devnum}: merge it into ${d.shadows.length > 1 ? "shadow file " + (d.shadows.length - 1) : "the volume"}?`), { disabled: !data?.active }],
+      null,
+      ["Compress", () => op("compress"), { disabled: !data?.active }],
+      ["Check", () => op("check"), { disabled: !data?.active }]]],
+      ["View", () => [["Refresh", fill]]]],
+    content: (c) => c.append(
+      h("div", { class: "ext-banner" }, "Hercules extension: this task is not in the operations guides."),
+      h("p", {}, "A shadow file is a checkpoint of a compressed DASD volume: once one is added, the volume (and any older shadow file) is only read, and every change goes to the newest shadow file. Back Out removes the newest shadow file and its changes; Commit merges it into the one below, and the last one into the volume."),
+      h("div", { class: "listbox sunken", style: { flex: 1 } }, h("table", { class: "details" },
+        h("thead", {}, h("tr", {}, ...["Device", "Type", "Volume", "Shadow files", "Status"].map((x) => h("th", {}, x)))), body)),
+      state,
+      h("div", { class: "buttons right" },
+        h("button", { onclick: () => op("checkpoint") }, "Checkpoint"),
+        h("button", { onclick: () => op("backout", (d) => `Back out shadow file ${d.shadows.length} of device ${d.devnum}? Every change made to the volume since that checkpoint is lost.`) }, "Back Out"),
+        h("button", { onclick: () => op("commit", (d) => `Commit shadow file ${d.shadows.length} of device ${d.devnum}: merge it into ${d.shadows.length > 1 ? "shadow file " + (d.shadows.length - 1) : "the volume"}?`) }, "Commit"),
+        h("button", { onclick: () => win.close() }, "Close"))),
+  });
+  fill();
+  return win;
+}
+
+// Customize Activity Profiles: the CPC's system activity profiles (SE
+// Operations Guide, Monitor).  Viewing is open to every user who can run
+// System Activity; changing them takes Customize Activation Profiles.
+async function activityProfiles(cpc, changed) {
+  const T = `Customize Activity Profiles - ${cpc.name}`;
+  const base = `/api/cpcs/${encodeURIComponent(cpc.id)}/activity_profiles`;
+  let info;
+  try { info = await api("GET", base); } catch (e) { return showError(e.message, T); }
+  const edit = can("customize_profiles");
+  const list = h("select", { size: 8, style: { width: "170px" }, onchange: () => show(list.value) });
+  const name = h("input", { maxlength: 16, style: { width: "150px" } });
+  const desc = h("input", { maxlength: 50, style: { width: "240px" } });
+  const cps = h("input", { type: "checkbox" });
+  const pth = h("input", { type: "number", min: 0, max: 100, style: { width: "70px" } });
+  const cth = h("input", { type: "number", min: 0, style: { width: "90px" } });
+  const parts = h("div", { class: "listbox sunken checks", style: { height: "110px", width: "200px" } });
+  const chps = h("div", { class: "listbox sunken checks", style: { height: "110px", width: "200px" } });
+  const checks = (box, all, sel, label) => box.replaceChildren(...all.map((x) => h("label", { style: { display: "block" } }, h("input", { type: "checkbox", value: x, checked: sel.includes(x), disabled: !edit }), " " + label(x))));
+  const picked = (box) => [...box.querySelectorAll("input:checked")].map((x) => x.value);
+  function fillList(cur) {
+    list.replaceChildren(...Object.keys(info.profiles).sort().map((n) => h("option", { value: n, selected: n === cur }, n + (n === info.assigned ? " (assigned)" : ""))));
+    show(list.value || "DEFAULT");
+  }
+  function show(n) {
+    const p = info.profiles[n] || info.profiles.DEFAULT;
+    name.value = n; desc.value = p.description || ""; cps.checked = p.cps; pth.value = p.proc_threshold; cth.value = p.chan_threshold;
+    const allParts = [...new Set([...info.partitions, ...p.partitions])].sort(), allCh = [...new Set([...info.chpids, ...p.chpids])].sort();
+    checks(parts, allParts, p.partitions, (x) => x);
+    checks(chps, allCh, p.chpids, (x) => "CHPID " + x);
+  }
+  async function run(method, path, body, done) {
+    try { info = await api(method, base + path, body); fillList(done); changed?.(); } catch (e) { showError(e.message, T); }
+  }
+  const save = () => run("PUT", "/" + encodeURIComponent(name.value.trim().toUpperCase()), {
+    description: desc.value, cps: cps.checked, proc_threshold: Number(pth.value) || 0, chan_threshold: Number(cth.value) || 0,
+    partitions: picked(parts), chpids: picked(chps) }, name.value.trim().toUpperCase());
+  const del = async () => {
+    const n = list.value;
+    if ((await messageBox(T, `Delete system activity profile ${n}?`, [["Delete", true], ["Cancel", false]])) === true) run("DELETE", "/" + encodeURIComponent(n), undefined, "DEFAULT");
+  };
+  const win = WM.create({
+    title: T, width: 620, height: 470, icon: ICONS.activityProfiles,
+    content: (c) => {
+      for (const el of [name, desc, cps, pth, cth]) el.disabled = !edit;
+      c.append(
+        h("p", {}, "A system activity profile chooses what System Activity shows: the partitions (none checked: all), whether their logical processors are listed, the channel paths (none checked: all), and the thresholds above which activity is shown as high usage (0: none). The assigned profile is the one System Activity opens with."),
+        h("div", { style: { display: "flex", gap: "10px", flex: 1, minHeight: 0 } },
+          h("div", {}, h("div", {}, "Profiles"), list),
+          h("div", { class: "form", style: { flex: 1 } },
+            ...field("Profile name", name), ...field("Description", desc),
+            ...field("Logical processors", h("label", {}, cps, " List each partition's processors")),
+            ...field("Processor threshold (%)", pth), ...field("Channel threshold (SIO/s)", cth),
+            h("div", { style: { display: "flex", gap: "10px", gridColumn: "1 / -1" } },
+              h("div", {}, h("div", {}, "Partitions"), parts), h("div", {}, h("div", {}, "Channel paths"), chps)))),
+        h("div", { class: "buttons right" }, ...[
+          edit && h("button", { class: "default", onclick: save }, "Save"),
+          edit && h("button", { onclick: () => run("POST", "/assign", { name: list.value }, list.value) }, "Assign"),
+          edit && h("button", { onclick: del }, "Delete"),
+          h("button", { onclick: () => win.close() }, "Close")].filter(Boolean)));
+    },
+  });
+  fillList(info.assigned);
   return win;
 }
 
@@ -3520,7 +3781,16 @@ async function sharedIoWindow(sel) {
       log.textContent = r.log.join("\n") || "(no messages)";
       startB.disabled = r.running || !r.devices.length || !can("shared_io"); stopB.disabled = !r.running;
     };
-    const fill = async () => { try { show(await api("GET", path)); } catch (e) { showError(e.message, T); } };
+    const hmcBody = h("tbody");
+    const fill = async () => {
+      try { show(await api("GET", path)); } catch (e) { return showError(e.message, T); }
+      try {
+        const hs = await api("GET", `/api/cpcs/${encodeURIComponent(cpc.id)}/hmc-shared`);
+        const rows = hs.flatMap((x) => x.devices.map((d) => h("tr", {}, h("td", {}, x.name), h("td", {}, d.devnum), h("td", {}, d.type), h("td", {}, d.options),
+          h("td", {}, d.partitions === null ? "All partitions" : d.partitions.join(", ")), h("td", {}, x.running ? "Running" : "Not running"), h("td", { class: "num" }, String(x.connections)))));
+        hmcBody.replaceChildren(...(rows.length ? rows : [h("tr", {}, h("td", { colspan: 7 }, "No HMC gives this CPC shared DASD."))]));
+      } catch (e) { hmcBody.replaceChildren(h("tr", {}, h("td", { colspan: 7 }, e.message))); }
+    };
     async function act(what) {
       try { show(await api("POST", `${path}/${what}`)); } catch (e) { showError(e.message, T); }
     }
@@ -3529,6 +3799,10 @@ async function sharedIoWindow(sel) {
         h("div", { class: "listbox sunken", style: { flex: 1, marginTop: "6px" } }, h("table", { class: "details" },
           h("thead", {}, h("tr", {}, ...["Device", "Type", "Image file", "Options", "Candidate partitions", "Active partitions"].map((x) => h("th", {}, x)))), body))) },
       { title: "Controller Messages", tab: "Messages", el: h("div", { class: "nd-page" }, log) },
+      { title: "Shared DASD Servers of HMCs (Hercules extension)", tab: "HMC", el: h("div", { class: "nd-page" },
+        h("p", { class: "hint" }, "Volumes an HMC's Shared DASD Server gives this CPC's partitions, shared with other CPCs. A partition gets them when it is activated while the server is running; the HMC reaches them through this SE (API token)."),
+        h("div", { class: "listbox sunken", style: { flex: 1 } }, h("table", { class: "details" },
+          h("thead", {}, h("tr", {}, ...["HMC", "Device", "Type", "Options", "Candidate partitions", "Server", "Connections"].map((x) => h("th", {}, x)))), hmcBody))) },
     ]);
     const win = WM.create({
       title: T, width: 720, height: 460, icon: ICONS.sharedIo,
@@ -3537,6 +3811,157 @@ async function sharedIoWindow(sel) {
     });
     fill();
   }
+}
+
+// Shared DASD Server (HMC console action; Hercules extension): the HMC's
+// device controller, whose volumes partitions of several CPCs share.  The
+// partitions reach it through their Support Elements (see hmc_shared.py).
+async function sharedDasdServer() {
+  const T = "Shared DASD Server";
+  const path = "/api/shared-dasd";
+  const edit = can("shared_dasd_change");
+  let data = null, devChosen = -1, volChosen = -1;
+  const info = h("div"), conns = h("div", { class: "hint" });
+  const devBody = h("tbody"), volBody = h("tbody");
+  const log = h("pre", { class: "mono sunken", style: { background: "#fff", padding: "6px", margin: 0, userSelect: "text", whiteSpace: "pre-wrap", flex: 1, overflow: "auto" } });
+  const autostart = h("input", { type: "checkbox", disabled: !edit, onchange: () => put({ autostart: autostart.checked }) });
+  const startB = h("button", { onclick: () => act("start") }, "Start"), stopB = h("button", { onclick: () => act("stop") }, "Stop");
+  const cands = (d) => (d.partitions === null ? "All partitions of every CPC" : d.partitions.join(", "));
+  function show(r) {
+    data = r;
+    info.replaceChildren(...[kv([["Device controller", r.running ? "Operating" : "Not operating"],
+      ["Shared device server", `127.0.0.1 port ${r.port} (on this HMC)`], ["Started", r.started ? fmtTime(r.started) : "-"],
+      ["Volume folder", r.folder]]),
+      h("label", { style: { display: "block", margin: "6px 0" } }, autostart, " Start the server when the HMC starts"),
+      r.exposed.length ? h("p", { class: "error" }, `The server listens on ${r.exposed.join(", ")}: any host that reaches this one can use the shared DASD. Build Hercules with build-hercules.sh, which patches it to listen on 127.0.0.1 only.`) : null,
+      r.pending ? h("p", { class: "hint" }, "The devices were changed since the server started: stop and start it to serve the change.") : null,
+      h("p", { class: "hint" }, "Partitions reach the server through their Support Element (with its API token); no other port is opened. A partition gets a device when it is next activated.")].filter(Boolean));
+    autostart.checked = r.autostart;
+    conns.textContent = "Connections: " + (r.connections.length ? r.connections.map((c) => `${c.cpc} ${c.count}`).join(", ") : "none");
+    devChosen = Math.min(devChosen, r.devices.length - 1); volChosen = Math.min(volChosen, r.volumes.length - 1);
+    devBody.replaceChildren(...r.devices.map((d, i) => {
+      const tr = h("tr", { class: i === devChosen ? "sel" : "", onclick: () => { devChosen = i; show(data); }, ondblclick: () => edit && devDialog(i) },
+        h("td", {}, d.devnum), h("td", {}, d.type), h("td", {}, d.file), h("td", {}, d.options), h("td", {}, cands(d)),
+        h("td", {}, d.using.join(", ") || "-"), h("td", {}, d.description || ""));
+      return tr;
+    }));
+    volBody.replaceChildren(...r.volumes.map((v, i) => h("tr", { class: i === volChosen ? "sel" : "", onclick: () => { volChosen = i; show(data); } },
+      h("td", {}, v.name), h("td", { class: "num" }, fmtSize(v.size)), h("td", {}, fmtTime(v.modified)), h("td", {}, v.devices.join(", ") || "-"))));
+    log.textContent = r.log.join("\n") || "(no messages)";
+    startB.disabled = !edit || r.running || !r.devices.length; stopB.disabled = !edit || !r.running;
+  }
+  const fill = async () => { try { show(await api("GET", path)); } catch (e) { showError(e.message, T); } };
+  async function act(what) {
+    if (what === "stop" && data.devices.some((d) => d.using.length)
+      && await messageBox(T, "Active partitions use the shared devices. I/O they start to them while the server is stopped ends in an equipment check (a device error for the operating system); the devices work again when it is started.\n\nStop the server?", [["Stop", "yes"], ["Cancel", null]]) !== "yes") return;
+    try { show(await api("POST", `${path}/${what}`)); } catch (e) { showError(e.message, T); }
+  }
+  async function put(body) {
+    try {
+      const r = await api("PUT", path, body);
+      show(r);
+      const bad = Object.entries(r.problems || {});
+      if (bad.length) showError("Some Support Elements did not take the change:\n\n" + bad.map(([c, e]) => `${c}: ${e}`).join("\n"), T);
+      return true;
+    } catch (e) { showError(e.message, T); return false; }
+  }
+  const strip = (d) => ({ devnum: d.devnum, type: d.type, file: d.file, options: d.options, partitions: d.partitions, description: d.description });
+  function devDialog(i) {
+    const d = i == null ? { devnum: "", type: "3390", file: data.volumes[0]?.name || "", options: "", partitions: [], description: "" } : data.devices[i];
+    const devnum = h("input", { type: "text", value: d.devnum, maxlength: 4, class: "mono", style: { width: "60px" } });
+    const type = h("select", {}, SHARED_DASD.map((t) => h("option", { selected: t === d.type }, t)));
+    const vol = h("select", {}, data.volumes.map((v) => h("option", { selected: v.name === d.file }, v.name)));
+    const opts = h("input", { type: "text", value: d.options, class: "mono", placeholder: "cu=3990", style: { width: "120px" } });
+    const desc = h("input", { type: "text", value: d.description || "", maxlength: 64, style: { width: "100%" } });
+    const all = h("input", { type: "checkbox", checked: d.partitions === null, onchange: () => list.querySelectorAll("input").forEach((x) => { x.disabled = all.checked; }) });
+    const chosen = new Set(d.partitions || []);
+    const list = h("div", { class: "listbox sunken", style: { flex: 1, minHeight: "110px", overflow: "auto", padding: "2px 4px" } },
+      ...data.cpcs.flatMap((c) => [h("div", { style: { fontWeight: "bold", marginTop: "2px" } }, c.name + (c.reachable ? "" : " (no communication)")),
+        ...c.images.map((n) => h("label", { style: { display: "block", marginLeft: "14px" } },
+          h("input", { type: "checkbox", value: `${c.name}.${n}`, checked: chosen.has(`${c.name}.${n}`), disabled: d.partitions === null }), " " + n))]),
+      ...[...chosen].filter((p) => !data.cpcs.some((c) => c.images.some((n) => `${c.name}.${n}` === p)))
+        .map((p) => h("label", { style: { display: "block" } }, h("input", { type: "checkbox", value: p, checked: true }), ` ${p} (not defined now)`)));
+    const w = WM.create({
+      title: i == null ? "Add Shared Device" : `Change Shared Device ${d.devnum}`, width: 520, height: 500, noMin: true,
+      content: (c) => c.append(h("div", { class: "form" },
+        ...field("Device number", devnum, "the same on every partition"),
+        ...field("Device type", type),
+        ...field("Volume", vol),
+        ...field("Options", opts, "control unit, e.g. cu=3990"),
+        ...field("Description", desc),
+        h("label", {}, "Candidate partitions"), h("label", {}, all, " All partitions of every CPC")),
+        list,
+        h("div", { class: "buttons right" },
+          h("button", { class: "default", onclick: async () => {
+            const parts = all.checked ? null : [...list.querySelectorAll("input:checked")].map((x) => x.value);
+            if (parts && !parts.length) return showError("Choose the partitions that may use the device.", w.title);
+            if (!vol.value) return showError("Create a volume first (Volumes page).", w.title);
+            const nd = { devnum: devnum.value.trim().toUpperCase(), type: type.value, file: vol.value, options: opts.value.trim(), partitions: parts, description: desc.value };
+            const devs = data.devices.map(strip);
+            if (i == null) devs.push(nd); else devs[i] = nd;
+            if (await put({ devices: devs })) w.close();
+          } }, "OK"),
+          h("button", { onclick: () => w.close() }, "Cancel"))),
+    });
+  }
+  async function removeDev() {
+    const d = data.devices[devChosen];
+    if (!d || await messageBox(T, `Remove shared device ${d.devnum} (${d.file})?\n\nPartitions keep it until they are next activated; the volume is kept.`, [["Remove", "yes"], ["Cancel", null]]) !== "yes") return;
+    put({ devices: data.devices.filter((_, j) => j !== devChosen).map(strip) });
+  }
+  function volDialog() {
+    const name = h("input", { type: "text", value: "", placeholder: "vol001.cckd", style: { width: "160px" } });
+    const devtype = h("select", {}, h("option", {}, "3390"), h("option", {}, "3380"));
+    const MODELS = { 3390: ["1", "2", "3", "9", "27"], 3380: ["J", "E", "K"] };
+    const model = h("select");
+    const setModels = () => model.replaceChildren(...MODELS[devtype.value].map((m) => h("option", { selected: m === "3" }, m)));
+    devtype.onchange = setModels; setModels();
+    const volser = h("input", { type: "text", maxlength: 6, class: "mono", style: { width: "70px" } });
+    const comp = h("input", { type: "checkbox", checked: true });
+    const w = WM.create({
+      title: "New Shared Volume", width: 440, height: 270, noMin: true,
+      content: (c) => c.append(h("div", { class: "form" },
+        ...field("File name", name), ...field("Device type", devtype), ...field("Model", model), ...field("Volume serial", volser),
+        h("div", {}), h("label", {}, comp, " Compressed (CCKD)")),
+        h("div", { style: { flex: 1 } }),
+        h("div", { class: "buttons right" },
+          h("button", { class: "default", onclick: async (e) => {
+            e.target.disabled = true;
+            try { show(await api("POST", `${path}/volumes`, { name: name.value.trim(), devtype: devtype.value, model: model.value, volser: volser.value.trim(), compressed: comp.checked })); w.close(); }
+            catch (err) { showError(err.message, w.title); e.target.disabled = false; }
+          } }, "Create"),
+          h("button", { onclick: () => w.close() }, "Cancel"))),
+    });
+  }
+  async function deleteVol() {
+    const v = data.volumes[volChosen];
+    if (!v || await messageBox(T, `Delete the volume ${v.name}? Its data is lost.`, [["Delete", "yes"], ["Cancel", null]], { error: true }) !== "yes") return;
+    try { show(await api("DELETE", `${path}/volumes/${encodeURIComponent(v.name)}`)); } catch (e) { showError(e.message, T); }
+  }
+  const table = (heads, body) => h("div", { class: "listbox sunken", style: { flex: 1, marginTop: "6px" } },
+    h("table", { class: "details" }, h("thead", {}, h("tr", {}, ...heads.map((x) => h("th", {}, x)))), body));
+  const nb = notebook([
+    { title: "Device Controller", tab: "Server", el: h("div", { class: "nd-page" }, info, conns,
+      h("div", { class: "buttons" }, startB, stopB)) },
+    { title: "Shared Devices", tab: "Devices", el: h("div", { class: "nd-page" },
+      table(["Device", "Type", "Volume", "Options", "Candidate partitions", "Active partitions", "Description"], devBody),
+      edit ? h("div", { class: "buttons" }, h("button", { onclick: () => devDialog(null) }, "Add..."),
+        h("button", { onclick: () => devChosen >= 0 && devDialog(devChosen) }, "Change..."), h("button", { onclick: removeDev }, "Remove")) : null) },
+    { title: "Volumes", tab: "Volumes", el: h("div", { class: "nd-page" },
+      table(["File", "Size", "Changed", "Devices"], volBody),
+      edit ? h("div", { class: "buttons" }, h("button", { onclick: volDialog }, "New Volume..."), h("button", { onclick: deleteVol }, "Delete")) : null) },
+    { title: "Controller Messages", tab: "Messages", el: h("div", { class: "nd-page" }, log) },
+  ]);
+  const listener = (ev) => { if (ev.type === "shared_dasd" || ev.type === "inventory") fill(); };
+  S.listeners.add(listener);
+  const win = WM.create({
+    title: T, width: 860, height: 500, icon: ICONS.sharedDasd, onClose: () => S.listeners.delete(listener),
+    content: (c) => c.append(h("div", { class: "ext-banner" }, "Hercules extension: this task is not in the operations guides."),
+      nb.el, h("div", { class: "buttons right" }, h("button", { onclick: fill }, "Refresh"),
+        h("button", { class: "default", onclick: () => win.close() }, "OK"))),
+  });
+  fill();
+  return win;
 }
 
 // Input/Output (I/O) Configuration (SE, CPC Configuration): the IOCDS slots
@@ -4060,7 +4485,7 @@ async function profileData(cpc) {
     if (chosen && !data.saved.some((x) => x.id === chosen)) chosen = null;
     chosen = chosen || data.saved[0]?.id || null;
     saved.replaceChildren(...(data.saved.length ? data.saved.map((x) => h("tr", { class: x.id === chosen ? "sel" : "", onclick: () => { chosen = x.id; fillSaved(); } },
-      h("td", {}, when(x.exported)), h("td", {}, x.exported_by), h("td", {}, x.cpc), h("td", {}, `${x.reset.length} reset, ${x.images.length} image`)))
+      h("td", {}, when(x.exported)), h("td", {}, x.exported_by), h("td", {}, x.cpc), h("td", {}, `${x.reset.length} reset, ${x.images.length} image, ${(x.activity || []).length} activity`)))
       : [h("tr", {}, h("td", { colspan: 4 }, "No profile data has been exported to the hard drive."))]));
   };
   fillSaved();
@@ -4081,7 +4506,7 @@ async function profileData(cpc) {
   const win = WM.create({
     title: `${T} - ${cpc.name}`, width: 600, height: 470, icon: ICONS.profileData,
     content: (c) => c.append(
-      h("p", {}, `The CPC has ${data.current.reset.length} reset and ${data.current.images.length} image profile(s). Select an option, then click OK. An import replaces profiles of the same name and keeps the others.`),
+      h("p", {}, `The CPC has ${data.current.reset.length} reset, ${data.current.images.length} image and ${(data.current.activity || []).length} system activity profile(s). Select an option, then click OK. An import replaces profiles of the same name and keeps the others.`),
       h("div", {}, radios.map((r) => h("label", { style: { display: "block", padding: "2px 0" } }, r.b, " ", r.t))),
       savedBox, fileBox, assignRow, err,
       h("div", { class: "buttons right" }, h("button", { class: "default", onclick: ok }, "OK"), h("button", { onclick: () => win.close() }, "Cancel"))),
@@ -4100,7 +4525,7 @@ async function profileData(cpc) {
       if (v === "exp_disk") {
         const r = await api("POST", path("/export"), { target: "disk" });
         await refresh();
-        messageBox(T, `The profiles were exported to the hard drive: ${r.reset.length} reset and ${r.images.length} image profile(s).`, [["OK", null]]);
+        messageBox(T, `The profiles were exported to the hard drive: ${r.reset.length} reset, ${r.images.length} image and ${(r.activity || []).length} system activity profile(s).`, [["OK", null]]);
       } else if (v === "exp_media") {
         const r = await api("POST", path("/export"), { target: "media" });
         const a = h("a", { href: URL.createObjectURL(new Blob([JSON.stringify(r.data, null, 1)], { type: "application/json" })), download: r.filename });
@@ -5199,6 +5624,7 @@ function consoleActions() {
   if (settingsActions().length) a.push([settingsFolderName(), ICONS.settings, () => { S.consoleFolder = "settings"; render(); }]);
   if (se && can("api_settings")) a.push(["SE API Token", ICONS.key, seToken]);
   if (!se && can("backup_console")) a.push(["Backup Critical Console Data", ICONS.backup, () => backupWindow(null, false)]);
+  if (!se && can("shared_dasd")) a.push(["Shared DASD Server", ICONS.sharedDasd, sharedDasdServer]);
   if (!se && !S.session.soo && can("emulators")) a.push(["Configure 3270 Emulators", ICONS.console3270, configureEmulators]);
   a.push(["Logoff", ICONS.logoff, logoff]);
   return sortActions(a);

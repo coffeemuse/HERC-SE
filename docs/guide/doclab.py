@@ -1,0 +1,228 @@
+#!/usr/bin/env python3
+"""The documentation lab: a Support Element and an HMC set up with enough
+configuration for every window of the user's guide to show something real.
+
+    python3 docs/guide/doclab.py DIR          start, set up, and leave running
+    python3 docs/guide/doclab.py DIR --stop   stop a lab started in DIR
+
+DIR must be new (or empty): the consoles keep their configuration and data
+there.  The SEs listen on 9950 (CPC 03E5DE, a 2818-M10) and 9951 (CPC 0714C7,
+a 2828-H06), the HMC on 9960; all use the default user IDs and passwords.  The
+HMC's Shared DASD Server gives volume SHR100 to LINUX01 (03E5DE) and PRODA
+(0714C7).  Run it from the repository root,
+with Hercules in /opt/hercules (or HERCULES_BIN set).  capture.js then takes
+the screenshots.
+"""
+import http.cookiejar
+import json
+import os
+import re
+import signal
+import socket
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+SE_PORT, SE2_PORT, HMC_PORT = 9950, 9951, 9960
+CPC, CPC2 = "03E5DE", "0714C7"
+
+
+class Client:
+    def __init__(self, base):
+        self.base = base
+        self.opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+
+    def __call__(self, method, path, body=None, ok=(200,)):
+        req = urllib.request.Request(self.base + path, method=method, headers={"Content-Type": "application/json"},
+                                     data=json.dumps(body).encode() if body is not None else None)
+        try:
+            with self.opener.open(req, timeout=120) as r:
+                status, data = r.status, json.loads(r.read() or b"{}")
+        except urllib.error.HTTPError as e:
+            status, data = e.code, json.loads(e.read() or b"{}")
+        if ok and status not in ok:
+            sys.exit(f"doclab: {method} {path}: {status} {data}")
+        return data
+
+    def logon(self, user, password="PASSWORD"):
+        self("POST", "/api/logon", {"user": user, "password": password})
+        return self
+
+
+def wait_port(port):
+    for _ in range(100):
+        try:
+            socket.create_connection(("127.0.0.1", port), 0.5).close()
+            return
+        except OSError:
+            time.sleep(0.2)
+    sys.exit(f"doclab: nothing listens on port {port}")
+
+
+def setup_key(log):
+    for _ in range(100):
+        keys = re.findall(r"setup key\s+([0-9A-F]{8})", open(log).read())
+        if keys:
+            return keys[-1]
+        time.sleep(0.2)
+    sys.exit(f"doclab: no setup key in {log}")
+
+
+def start(d):
+    for sub in ("se", "se2", "hmc"):
+        os.makedirs(f"{d}/{sub}", exist_ok=True)
+    env = dict(os.environ)
+    if os.path.isdir("/opt/hercules/bin"):
+        env["PATH"] = "/opt/hercules/bin:" + env["PATH"]
+        env.setdefault("LD_LIBRARY_PATH", "/opt/hercules/lib")
+    se = subprocess.Popen([sys.executable, "-m", "hmcse.se_server", "--port", str(SE_PORT), "--config", d + "/se/se_config.json",
+                           "--data", d + "/se/data", "--background", "zseries"], cwd=ROOT, env=env, start_new_session=True,
+                          stdout=open(d + "/se/console.log", "a"), stderr=subprocess.STDOUT)
+    se2 = subprocess.Popen([sys.executable, "-m", "hmcse.se_server", "--port", str(SE2_PORT), "--config", d + "/se2/se_config.json",
+                            "--data", d + "/se2/data", "--background", "zseries"], cwd=ROOT, env=env, start_new_session=True,
+                           stdout=open(d + "/se2/console.log", "a"), stderr=subprocess.STDOUT)
+    hmc = subprocess.Popen([sys.executable, "-m", "hmcse.hmc_server", "--port", str(HMC_PORT), "--config", d + "/hmc/hmc_config.json"],
+                           cwd=ROOT, env=env, start_new_session=True, stdout=open(d + "/hmc/console.log", "a"), stderr=subprocess.STDOUT)
+    with open(d + "/pids", "w") as f:
+        f.write(f"{se.pid} {se2.pid} {hmc.pid}\n")
+    wait_port(SE_PORT)
+    wait_port(SE2_PORT)
+    wait_port(HMC_PORT)
+
+
+def stop(d):
+    try:
+        pids = open(d + "/pids").read().split()
+    except OSError:
+        return
+    for p in pids:
+        try:
+            os.killpg(int(p), signal.SIGTERM)
+        except (OSError, ValueError):
+            pass
+
+
+OSC = {"server": {"ports": {"0": {"name": "OSC_PORT_0", "host_ip": "127.0.0.1", "port": 3270, "subnet": "255.255.255.0",
+                                  "frame": "DIX", "mtu": 1492}}, "gateway": "0.0.0.0"},
+       "sessions": [{"index": 1, "css": 0, "iid": 1, "device": "0700", "lu": "LNXCONS", "type": 2, "dhd": 60},
+                    {"index": 2, "css": 0, "iid": 1, "device": "0701", "lu": "LNXTERM", "type": 1},
+                    {"index": 3, "css": 0, "iid": 1, "device": "0702", "lu": "LNXPRT", "type": 3}],
+       "validate": True}
+
+
+def configure(d):
+    se = Client(f"http://127.0.0.1:{SE_PORT}")
+    se("POST", "/api/setup", {"setup_key": setup_key(d + "/se/console.log"), "password": "",
+                              "cpc": {"name": "", "type": "2818", "model": "M10", "serial": CPC}})
+    se.logon("SYSPROG")
+    C = f"/api/cpcs/{CPC}"
+    media = d + "/se/data/media"
+    for name, volser in (("lnxsys.cckd", "LNXSYS"), ("data01.cckd", "DATA01"), ("shared.cckd", "SHR001")):
+        se("POST", C + "/media", {"type": "dasd", "name": name, "volser": volser, "devtype": "3390", "model": "1", "compressed": True})
+    se("POST", C + "/media", {"type": "tape", "name": "scratch.aws", "volser": "SCR001", "labels": True})
+    images = {
+        "LINUX01": {"description": "Linux on z (development)", "lparnum": "01", "mainsize": 1024,
+                    "processors": {"CP": [2, 1], "zIIP": [1, 0]}, "mode": "z/VM",
+                    "devices": ["0009 3215", "0700.2 3270", "0702 3287", "0FFF SYSG", "0D00.2 3215",
+                                f"0A80 3390 {media}/lnxsys.cckd", "0580 3490 *",
+                                "0400.3 QETH chpid F0 ifname qeth0 ipaddr 192.168.200.1 netmask 255.255.255.0",
+                                "0E20.2 LCS -n /dev/net/tun 192.168.201.2"],
+                    "osc3215": ["0D"], "console_ascii": "0009",
+                    "load": {"address": "0A80", "loadparm": "", "parm": "", "clear": True, "timeout": 300}},
+        "TEST02": {"description": "Test system", "lparnum": "02", "mainsize": 512, "numcpu": 1,
+                   "devices": ["0009 3215", "0FFF SYSG", f"0A81 3390 {media}/data01.cckd"]},
+    }
+    for name, prof in images.items():
+        se("PUT", f"{C}/images/{name}/profile", dict({"archmode": "z/Arch"}, **prof))
+    se("PUT", C + "/profiles/reset/PRODRST", {
+        "description": "Production: both partitions", "partitions": ["LINUX01", "TEST02"], "load_delay": 0, "iocds": None,
+        "shared_io": {"port": 3990, "devices": [{"statement": f"0B00 3390 {media}/shared.cckd", "partitions": None}]}})
+    se("POST", C + "/profiles/assign", {"name": "PRODRST"})
+    se("PUT", C + "/iocds/A1/source", {"source": open(os.path.join(ROOT, "examples", "two-partitions.iocp")).read()})
+    se("POST", C + "/iocds/A1/build")
+    se("PUT", C + "/activity_profiles/LINUXONLY", {"description": "Linux partition, CPs listed", "partitions": ["LINUX01"],
+                                                    "chpids": [], "cps": True, "proc_threshold": 60, "chan_threshold": 50})
+    se("PUT", f"{C}/images/LINUX01/hao", {"rules": [
+        {"description": "Answer the IPL prompt", "target": r"^IEE800D REPLY (\d+)", "action": "reply", "text": "R $1,U"},
+        {"description": "List a device when it is initialized", "target": r"HHC02245I (\S+) device initialized",
+         "action": "command", "text": "devlist $1"}]})
+    # Activate the CPC: power-on reset with PRODRST (shared I/O controller), then both partitions.
+    se("POST", C + "/actions/activate", {})
+    for _ in range(60):
+        imgs = {i["name"]: i for i in se("GET", "/api/cpcs")[0]["images"]}
+        if all(i.get("state") not in ("not_activated", "activating") for i in imgs.values()):
+            break
+        time.sleep(1)
+    for chp in ("07", "0D"):
+        cfg = dict(OSC) if chp == "07" else {
+            "server": {"name": "OSC3215", "host_ip": "127.0.0.1", "port": 3215, "gateway": "0.0.0.0", "subnet": "255.255.255.0",
+                       "frame": "DIX", "mtu": 576, "reconnect": 180, "noop": 180},
+            "sessions": [{"index": 1, "css": 0, "iid": 1, "device": "0D00", "name": "TPFCON", "attn": 3},
+                         {"index": 2, "css": 0, "iid": 1, "device": "0D01", "name": "TPFCON2", "attn": 3}], "validate": True}
+        r = se("PUT", f"{C}/images/LINUX01/osa/{chp}/config", cfg, ok=None)
+        if r.get("ok"):
+            se("POST", f"{C}/images/LINUX01/actions/osa_activate", {"chpid": chp}, ok=None)
+    se("POST", C + "/backups", {})
+    se("POST", C + "/profile_data/export", {})
+    se("POST", C + "/schedule", {"operation": "activate", "date": time.strftime("%Y-%m-%d", time.localtime(time.time() + 86400 * 3)),
+                                 "time": "06:00", "tz": "UTC", "profile": "PRODRST",
+                                 "repeat": {"weekdays": [1, 2, 3, 4, 5], "interval": 1, "unit": "weeks", "count": 10}}, ok=None)
+    token = json.load(open(d + "/se/se_config.json"))["api_token"]
+
+    # The second CPC: one partition, activated once the HMC gives it the shared volume.
+    se2 = Client(f"http://127.0.0.1:{SE2_PORT}")
+    se2("POST", "/api/setup", {"setup_key": setup_key(d + "/se2/console.log"), "password": "",
+                               "cpc": {"name": "", "type": "2828", "model": "H06", "serial": CPC2}})
+    se2.logon("SYSPROG")
+    C2 = f"/api/cpcs/{CPC2}"
+    se2("PUT", f"{C2}/images/PRODA/profile", {"archmode": "z/Arch", "description": "Production A", "lparnum": "01",
+                                              "mainsize": 512, "numcpu": 1, "devices": ["0009 3215", "0FFF SYSG"]})
+    token2 = json.load(open(d + "/se2/se_config.json"))["api_token"]
+
+    hmc = Client(f"http://127.0.0.1:{HMC_PORT}")
+    hmc("POST", "/api/setup", {"setup_key": setup_key(d + "/hmc/console.log"), "console_name": "HMC1", "password": ""})
+    hmc.logon("ACSADMIN")
+    hmc("POST", "/api/se-definitions", {"url": f"http://127.0.0.1:{SE_PORT}", "token": token, "name": CPC})
+    hmc("POST", "/api/se-definitions", {"url": f"http://127.0.0.1:{SE2_PORT}", "token": token2, "name": CPC2})
+    hmc("PUT", "/api/welcome-text", {"text": "Authorized users only. Activity on this console is logged.",
+                                     "label": "INTERNAL USE ONLY"}, ok=None)
+    hmc.logon("SYSPROG")
+    hmc("PUT", "/api/emulators", {"sessions": [{"host": "127.0.0.1", "port": 3270, "auto": False}]}, ok=None)
+    # The HMC's Shared DASD Server: one volume for a partition of each CPC.
+    for _ in range(50):
+        if len([c for c in hmc("GET", "/api/cpcs") if c["se"]["reachable"]]) == 2:
+            break
+        time.sleep(0.2)
+    hmc("POST", "/api/shared-dasd/volumes", {"name": "shr100.cckd", "devtype": "3390", "model": "1", "volser": "SHR100"})
+    r = hmc("PUT", "/api/shared-dasd", {"port": 3995, "autostart": True, "devices": [
+        {"devnum": "0C00", "type": "3390", "file": "shr100.cckd", "description": "Shared by both CPCs",
+         "partitions": [f"{CPC}.LINUX01", f"{CPC2}.PRODA"]}]})
+    if r.get("problems"):
+        sys.exit(f"doclab: shared DASD: {r['problems']}")
+    hmc("POST", "/api/shared-dasd/start")
+    # The partitions pick up the device when they are next activated.
+    se("POST", f"{C}/images/LINUX01/actions/deactivate", {}, ok=None)
+    se("POST", f"{C}/images/LINUX01/actions/activate", {}, ok=None)
+    se2("POST", f"{C2}/images/PRODA/actions/activate", {}, ok=None)
+    for _ in range(60):
+        if {i["name"]: i["state"] for i in se("GET", "/api/cpcs")[0]["images"]}.get("LINUX01") == "active":
+            break
+        time.sleep(1)
+    se("POST", f"{C}/images/LINUX01/shadow/0A80/checkpoint")      # a DASD shadow file
+    print(f"doclab: SEs http://127.0.0.1:{SE_PORT}/ (CPC {CPC}) and http://127.0.0.1:{SE2_PORT}/ (CPC {CPC2}), HMC http://127.0.0.1:{HMC_PORT}/; data in {d}")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 2:
+        sys.exit(__doc__)
+    d = os.path.abspath(sys.argv[1])
+    if "--stop" in sys.argv:
+        stop(d)
+        sys.exit(0)
+    if os.path.exists(d + "/se/se_config.json"):
+        sys.exit(f"doclab: {d} already holds a lab; give a new directory")
+    start(d)
+    configure(d)

@@ -86,6 +86,8 @@ class HerculesImage:
         self.proc = None
         self.state = "not_activated"
         self.cpus = {}            # "CP00" -> {"state": "operating"|"stopped"|"stopping", "util": int}
+        self.hao_index = []       # Automatic Operator: Hercules' rule index -> profile rule
+        self.hao_hits = {}        # Hercules' rule index -> matches since the rules were given
         self.psw = ""
         self.target_cpu = ""
         self.wait = False
@@ -177,6 +179,7 @@ class HerculesImage:
         self.state = "activating"
         self.engines = processors.engines(processors.of_profile(profile))
         self.cpus = {}
+        self.hao_index, self.hao_hits = [], {}
         self.disabled_wait = None
         self.checkstop = False
         self.addr_match = None
@@ -270,6 +273,10 @@ class HerculesImage:
                 await self._os(line)
 
     async def _handle_hhc(self, line: str):
+        if line.startswith("HHC00081I"):        # Automatic Operator: a rule matched
+            m = re.match(r"HHC00081I Match at index (\d+)", line)
+            if m:
+                self.hao_hits[int(m.group(1))] = self.hao_hits.get(int(m.group(1)), 0) + 1
         m = _QPROC_HDR.match(line)
         if m:
             self.run_numcpu, self.run_maxcpu = int(m.group(1)), int(m.group(2))

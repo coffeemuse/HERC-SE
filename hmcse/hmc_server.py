@@ -17,6 +17,7 @@ from aiohttp import web
 from . import backup, common, netdiag
 from .common import ACTION_TASK, Console, ConfigFile
 from .console import TelnetConsole
+from .hmc_shared import SharedDasdServer
 
 HOST_RE = re.compile(r"^(?=.{1,253}$)[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$")
 
@@ -73,6 +74,7 @@ class SELink:
                 async with self.hmc.http.ws_connect(ws_url, headers=self.headers(), heartbeat=30) as ws:
                     await self.refresh()
                     await self.hmc.publish_inventory()
+                    asyncio.create_task(self.hmc.shared.push(self))
                     if self.lost:
                         self.lost = False
                         await self.hmc.console.console_message(
@@ -84,11 +86,17 @@ class SELink:
                         event = json.loads(msg.data)
                         if event.get("type") == "messenger":
                             continue        # Console Messenger stays on its console
+                        if event.get("type") == "hmc_shared_tunnel":
+                            asyncio.create_task(self.hmc.shared.tunnel(self, event))
+                            continue
                         event["se"] = self.d["id"]
                         if event.get("type") in ("status", "inventory"):
                             self._apply(event)
                         if event.get("type") == "inventory":
+                            names = {c["name"] for c in self.cpcs}
                             await self.refresh()
+                            if {c["name"] for c in self.cpcs} != names:
+                                asyncio.create_task(self.hmc.shared.push(self))
                         await self.hmc.console.hub.publish(event)
             except asyncio.CancelledError:
                 raise
@@ -125,6 +133,7 @@ class HMC:
         self.backup = backup.ConsoleBackup(self)
         self.links: dict[str, SELink] = {}
         self.http: aiohttp.ClientSession | None = None
+        self.shared = SharedDasdServer(self)
 
     def cpc_list(self) -> list[dict]:
         out = []
@@ -185,9 +194,12 @@ class HMC:
         r.add_route("*", "/api/cpcs/{cpc}/iocds{rest:(/.*)?}", self.cpc_forward)
         r.add_route("*", "/api/cpcs/{cpc}/schedule{rest:(/.*)?}", self.cpc_forward)
         r.add_route("*", "/api/cpcs/{cpc}/profile_data{rest:(/.*)?}", self.cpc_forward)
+        r.add_route("*", "/api/cpcs/{cpc}/activity_profiles{rest:(/.*)?}", self.cpc_forward)
+        r.add_get("/api/cpcs/{cpc}/maxrates", self.cpc_forward)
         r.add_route("*", "/api/cpcs/{cpc}/backups{rest:(/.*)?}", self.cpc_backup)
         r.add_post("/api/cpcs/{cpc}/restore", self.cpc_backup)
         self.backup.routes(r)
+        self.shared.routes(r)
         r.add_route("*", "/api/cpcs/{cpc}/media", self.media)
         r.add_route("*", "/api/cpcs/{cpc}/media/{name}", self.media)
         r.add_get("/api/cpcs/{cpc}/media/{name}/ins", self.media_ins)
@@ -208,10 +220,16 @@ class HMC:
         self.http = aiohttp.ClientSession()
         for d in self.config.data["se_definitions"]:
             self.start_link(d)
+        if self.shared.cfg["autostart"] and self.shared.cfg["devices"]:
+            try:
+                await self.shared.start()
+            except RuntimeError as e:
+                await self.console.console_message("HMC0012E", f"The Shared DASD Server did not start: {e}")
 
     async def cleanup(self, app):
         for link in self.links.values():
             link.task.cancel()
+        await self.shared.stop()
         await self.http.close()
 
     async def setup(self, request):
@@ -241,6 +259,10 @@ class HMC:
             task = "profiles" if request.method == "GET" else "customize_profiles"
         elif rest.startswith("osa/"):
             task = "osa_facilities"
+        elif rest == "shadow" or rest.startswith("shadow/"):
+            task = "shadow_files"
+        elif rest == "hao":
+            task = "osmsg" if request.method == "GET" else "automatic_operator"
         elif rest.startswith("messages"):
             task = "osmsg" if request.query.get("kind") == "os" else "hwmsg"
         else:
@@ -454,8 +476,9 @@ class HMC:
     async def cpc_forward(self, request):
         """CPC tasks on the SE that owns the CPC: reset profiles, the CPC's
         activation profile, Activate, Deactivate and Power-on reset of the
-        CPC, its Automatic Activation setting, its scheduled operations and
-        Export/Import Profile Data."""
+        CPC, its Automatic Activation setting, its scheduled operations,
+        Export/Import Profile Data, its system activity profiles and the
+        partitions' peak rates."""
         if "action" in request.match_info:
             action = request.match_info["action"]
             task = {"activate": "activate", "deactivate": "deactivate", "power_on_reset": "power_on_reset"}.get(action)
@@ -470,6 +493,11 @@ class HMC:
             task, rest = "io_config", "iocds" + request.match_info.get("rest", "")
         elif re.match(r"^/api/cpcs/[^/]+/profile_data(/|$)", request.path):
             task, rest = "profile_data", "profile_data" + request.match_info.get("rest", "")
+        elif re.match(r"^/api/cpcs/[^/]+/activity_profiles(/|$)", request.path):
+            task = "activity" if request.method == "GET" else "customize_profiles"
+            rest = "activity_profiles" + request.match_info.get("rest", "")
+        elif request.path.endswith("/maxrates"):
+            task, rest = "activity", "maxrates"
         else:
             task = "profiles" if request.method == "GET" else "customize_profiles"
             rest = "profiles" + request.match_info.get("rest", "")
@@ -635,6 +663,7 @@ class HMC:
         link = self.links.pop(id_, None)
         if link:
             link.task.cancel()
+            await self.shared.withdraw(link)
         self.console.log_event(user, f"Removed object definition {id_}")
         await self.publish_inventory()
         return web.json_response({"ok": True})

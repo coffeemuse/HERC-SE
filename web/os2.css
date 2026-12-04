@@ -231,6 +231,7 @@ table.details tr.sev-W td:first-child { color: #9a6a00; font-weight: bold; }
 .bar > span { position: absolute; right: 4px; top: -1px; font-size: 11px; }
 .bar.chan > div { background: linear-gradient(#5ad070, #1f8a35); }
 .bar.nodata { background: #c02020; }
+.bar.high > div { background: linear-gradient(#f0a040, #c05010); }   /* above the profile's threshold */
 .bar.nodata > span { color: #fff; }
 details.dash > summary { cursor: default; padding: 2px 0; font-weight: bold; }
 
@@ -346,3 +347,8 @@ table.details td select, table.details td input[type=text] { font: inherit; }
 .wn-head { margin: 8px 0 4px; }
 .wn-list { margin: 0 0 6px; padding-left: 22px; }
 .wn-list li { margin: 2px 0; }
+
+/* Hercules extensions: features with no task in the operations guides */
+.ext-banner { background: #fff8d0; border: 1px solid #b09020; padding: 3px 6px; margin-bottom: 6px; font-size: 12px; }
+table.details tr.dim td { color: #777; }
+table.details tr.sel.dim td { color: #ddd; }
