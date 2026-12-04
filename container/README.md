@@ -1,8 +1,11 @@
 # Test containers
 
 Two Support Elements, each with its own Hercules, and one HMC, on one Docker
-network. These files are kept on the `docker` branch (`main` plus this folder),
-which follows `main`; the other branches do not carry them.
+network. These files are kept on the `docker` branch (`main` plus this folder);
+`docker-dev` is `dev` plus the same folder, to try the development branch.
+GitHub Actions keep both in step: a push to `main` or `dev` is merged into
+`docker` or `docker-dev`, and a change to this folder on `docker` is copied to
+`docker-dev`. Change these files on `docker`.
 
 ## Start
 
