@@ -1,0 +1,10 @@
+*  HERC-SE example: two partitions sharing an OSA-ICC (OSC) channel
+         ID    MSG1='SHAREDICC Two partitions, one OSA-ICC',                   *
+               MSG2='Example IOCDS for HERC-SE',SYSTEM=(2828,1)
+         RESOURCE PARTITION=((CSS(0),(PRODA,1),(PRODB,2)))
+         CHPID PATH=(CSS(0),05),SHARED,TYPE=CNC
+         CHPID PATH=(CSS(0),E0),SHARED,PART=((PRODA,PRODB)),TYPE=OSC
+         CNTLUNIT CUNUMBR=000C,PATH=((CSS(0),05)),UNIT=3505
+         IODEVICE ADDRESS=0009,CUNUMBR=000C,UNIT=3215
+         CNTLUNIT CUNUMBR=0700,PATH=((CSS(0),E0)),UNIT=OSC
+         IODEVICE ADDRESS=(0700,2),CUNUMBR=0700,UNIT=3270-X

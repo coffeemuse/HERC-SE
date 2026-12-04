@@ -9,10 +9,33 @@
 const { chromium } = require("playwright");
 const path = require("path");
 
-const SE = "http://127.0.0.1:9950/", HMC = "http://127.0.0.1:9960/";
+const SE = "http://127.0.0.1:9950/", SE2 = "http://127.0.0.1:9951/", HMC = "http://127.0.0.1:9960/";
+const net = require("net");
 const last = ".window:last-of-type";
 const cpc = (name) => `S.cpcs.find((c) => c.name === "${name}")`;
 const image = (c, n) => `({ kind: "image", cpc: ${cpc(c)}, image: ${cpc(c)}.images.find((i) => i.name === "${n}") })`;
+
+const chan = (c, n, chpid) => `({ kind: "chpid", cpc: ${cpc(c)}, image: ${cpc(c)}.images.find((i) => i.name === "${n}"), chpid: "${chpid}" })`;
+
+// A TN3270 client for an OSA-ICC port: answers the negotiation with the LU
+// name in the terminal type (IBM-3278-2@LU), then stays connected.
+function tn3270(port, lu) {
+  return new Promise((resolve) => {
+    const s = net.connect(port, "127.0.0.1");
+    s.on("data", (b) => {
+      for (let i = 0; i + 2 < b.length; i++) {
+        if (b[i] !== 255) continue;
+        if (b[i + 1] === 253 && b[i + 2] === 40) s.write(Buffer.from([255, 252, 40]));
+        else if (b[i + 1] === 253 && b[i + 2] === 24) s.write(Buffer.from([255, 251, 24]));
+        else if (b[i + 1] === 253) s.write(Buffer.from([255, 251, b[i + 2]]));
+        else if (b[i + 1] === 250 && b[i + 2] === 24 && b[i + 3] === 1)
+          s.write(Buffer.concat([Buffer.from([255, 250, 24, 0]), Buffer.from(`IBM-3278-2@${lu}`), Buffer.from([255, 240])]));
+      }
+    });
+    s.on("error", () => {});
+    setTimeout(() => resolve(s), 2500);
+  });
+}
 
 const SHOTS = {
   "72-activity-details": [SE, async (p) => {
@@ -47,6 +70,16 @@ const SHOTS = {
     await p.click(`${last} button >> text=Change...`);
     await p.waitForTimeout(400);
   }],
+  "78-shared-osc-sessions": [SE2, async (p) => {
+    await p.evaluate(`oscEditSessions(${chan("0714C7", "PRODB", "E0")})`);
+    await p.waitForTimeout(1500);
+  }],
+  "79-shared-osc-clients": [SE2, async (p) => {
+    const a = await tn3270(3272, "PRODACON"), b = await tn3270(3272, "PRODBCON");
+    await p.evaluate(`oscClients(${chan("0714C7", "PRODA", "E0")})`);
+    await p.waitForTimeout(1500);
+    p.done = () => { a.destroy(); b.destroy(); };
+  }],
 };
 
 async function logon(browser, url) {
@@ -75,6 +108,7 @@ async function logon(browser, url) {
       await page.evaluate(() => { for (const w of [...WM.windows]) if (w !== S.workplace) w.close(); });
       await steps(page);
       await page.screenshot({ path: path.join(out, `${name}.png`) });
+      if (page.done) page.done();
       console.log(page.errors.length ? `${name}: page errors: ${page.errors.join("; ")}` : `${name}.png`);
       failed += page.errors.length ? 1 : 0;
     } catch (e) {

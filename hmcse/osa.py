@@ -935,7 +935,8 @@ class OsaFacilities:
     async def clients(self, request):
         """OSC: Display client connections."""
         img, chpid, devs, profile = self.osc_req(request)
-        return web.json_response({"chpid": chpid, "rows": await self.osc.clients(img, chpid)})
+        return web.json_response({"chpid": chpid, "rows": await self.osc.clients(img, chpid),
+                                  "shared": bool(self.osc.share(img.name, chpid))})
 
     async def active(self, request):
         """OSC: Display active sessions configuration and active server configuration."""
