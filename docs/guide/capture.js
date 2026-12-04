@@ -106,6 +106,10 @@ const SHOTS = {
     await p.evaluate(`osaEditOat(${chan("0714C7", "PRODB", "D0")})`);
     await p.waitForTimeout(1500);
   }],
+  "85-shared-tape": [SE2, async (p) => {
+    await p.evaluate(`mountWindow(${image("0714C7", "PRODB")})`);
+    await p.waitForTimeout(3000);
+  }],
 };
 
 async function logon(browser, url) {

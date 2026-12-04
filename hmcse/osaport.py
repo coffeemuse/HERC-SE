@@ -103,6 +103,7 @@ class OsaPorts:
         self.se = se
         self.task = None
         self.kick = asyncio.Event()
+        self.rlock = asyncio.Lock()
         self.state = {}            # key -> what reconcile last found (status())
         self.routes = {}           # tun name -> set of guest IP addresses routed to it
         self.uplinks = {}          # bridge -> uplink joined to it
@@ -294,7 +295,12 @@ class OsaPorts:
 
     async def reconcile(self):
         """Make the host's bridges, and the interfaces on them, what the
-        shared channels and their partitions' states call for."""
+        shared channels and their partitions' states call for.  One at a
+        time: the loop and a Shared port settings window can both ask."""
+        async with self.rlock:
+            await self._reconcile()
+
+    async def _reconcile(self):
         chans = self.channels()
         wanted = {sh["bridge"] for sh in chans}
         can = has_net_admin()

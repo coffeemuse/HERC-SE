@@ -41,6 +41,7 @@ itself (HHC*nnnnn*) appear too, under the image that issued them: see the Hercul
 | SE0081W | Hercules listens for an image's CTC connections on a network address: anyone who reaches it could take a connection. | Build Hercules with `build-hercules.sh`, or use the container. |
 | SE0082W | The SE cannot listen for a CTC connection to another CPC: its loopback address and port are in use by another program. | Free the port, or change the connection on the HMC so that it gets other ports. |
 | SE0083W | The SE could not join a shared OSA-Express channel's partitions on its port (a host bridge): it lacks the CAP_NET_ADMIN capability, the bridge or the uplink could not be set up, or a layer-3 partition cannot be routed because IP forwarding is off. | Start the SE with CAP_NET_ADMIN (the container does), correct the uplink in **Shared port settings**, or set `net.ipv4.ip_forward=1`. |
+| SE0084W | A tape drive was attached with no tape at activation or Configure Channel Path On: its file is mounted on another partition's drive (or on another drive of this partition). A tape file is used by one partition at a time. | When the other partition unloads the tape (Mount Media, or its operating system's rewind and unload) or is deactivated, mount it with **Mount Media**. |
 
 ## Hardware Management Console
 

@@ -5194,6 +5194,7 @@ function mountMedia(sel) {
   for (const o of imgs) mountWindow(o);
 }
 
+const CONFIGURED = "\u0000configured";
 function mountWindow(o) {
   let devs = [], lib = { files: [] }, sel = null;
   const body = h("tbody");
@@ -5203,17 +5204,21 @@ function mountWindow(o) {
     body.replaceChildren(...devs.filter((d) => d.class !== "other").map((d) => h("tr", {
       class: d.devnum === sel?.devnum ? "sel" : "", onclick: () => { sel = d; fill(); fillMedia(); },
     }, h("td", {}, d.devnum), h("td", {}, d.type), h("td", {}, KIND_NAMES[d.class]),
-      h("td", {}, d.media || (d.file ? d.file : d.class === "tape" ? "(no tape)" : "")))));
+      h("td", {}, d.media || (d.file ? d.file : d.class === "tape" ? "(no tape)" : "")),
+      h("td", {}, d.held_by ? `${d.configured.split("/").pop()} on ${d.held_by}` : ""))));
   };
   const fillMedia = () => {
     const kind = sel?.class;
     const files = lib.files.filter((m) => !kind || m.kind === kind || m.kind === "other");
-    media.replaceChildren(...files.map((m) => h("option", { value: m.name, selected: m.name === sel?.media }, `${m.name}  (${fmtSize(m.size)})`)));
+    // A tape's own file (image profile or IOCDS device map) when it is not in the library.
+    const own = kind === "tape" && sel.configured && !lib.files.some((m) => m.path === sel.configured)
+      ? [h("option", { value: CONFIGURED, selected: sel.file === sel.configured }, `${sel.configured.split("/").pop()}  (the device's configured file)`)] : [];
+    media.replaceChildren(...own, ...files.map((m) => h("option", { value: m.name, selected: m.name === sel?.media }, `${m.name}  (${fmtSize(m.size)})`)));
     options.value = sel?.options || "";
   };
   const reload = async () => {
     try {
-      [{ devices: devs }, lib] = await Promise.all([api("GET", imgPath(o.cpc.id, o.image.name, "devices")), api("GET", mediaPath(o.cpc))]);
+      [{ devices: devs }, lib] = await Promise.all([api("GET", imgPath(o.cpc.id, o.image.name, "devices?holders=1")), api("GET", mediaPath(o.cpc))]);
     } catch (e) { return showError(e.message, "Mount Media"); }
     sel = devs.find((d) => d.devnum === sel?.devnum) || devs.find((d) => d.class === "tape") || null;
     fill(); fillMedia();
@@ -5223,7 +5228,8 @@ function mountWindow(o) {
     if (!unload && !media.value) return showError("The media library has no file for this device. Use the Media Library task to upload or create one.", "Mount Media");
     try {
       await api("POST", imgPath(o.cpc.id, o.image.name, "actions/mount"),
-        unload ? { devnum: sel.devnum } : { devnum: sel.devnum, media: media.value, options: options.value });
+        unload ? { devnum: sel.devnum } : media.value === CONFIGURED ? { devnum: sel.devnum, configured: true, options: options.value }
+          : { devnum: sel.devnum, media: media.value, options: options.value });
       setTimeout(reload, 600);
     } catch (e) { showError(e.message, "Mount Media"); }
   };
@@ -5231,8 +5237,9 @@ function mountWindow(o) {
     title: `Mount Media - ${o.cpc.name}.${o.image.name}`, width: 640, height: 440, icon: ICONS.mount,
     content: (c) => c.append(
       h("div", { class: "listbox sunken" }, h("table", { class: "details" },
-        h("thead", {}, h("tr", {}, h("th", {}, "Device"), h("th", {}, "Type"), h("th", {}, "Class"), h("th", {}, "Mounted"))), body)),
+        h("thead", {}, h("tr", {}, h("th", {}, "Device"), h("th", {}, "Type"), h("th", {}, "Class"), h("th", {}, "Mounted"), h("th", {}, "In use elsewhere"))), body)),
       h("div", { class: "form", style: { marginTop: "8px" } }, ...field("Media", media), ...field("Options", options, "Hercules device options")),
+      h("p", { class: "hint" }, "A tape file is used by one partition at a time: one that another partition's drive holds cannot be mounted until it is unloaded there."),
       h("div", { class: "buttons right" },
         h("button", { class: "default", onclick: () => act(false) }, "Mount"),
         h("button", { onclick: () => act(true) }, "Unload"),

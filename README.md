@@ -680,7 +680,8 @@ Programmer to operate the hardware.
     partition keeps its own unconnected interface and the SE says so
     (SE0083W). In profile mode (no IOCDS) each image's OSA channels stay its
     own. The example `examples/shared-osa.iocp` defines partitions PRODA and
-    PRODB sharing OSA-ICC channel E0, OSE channel D0 and OSD channel D1.
+    PRODB sharing OSA-ICC channel E0, OSE channel D0 and OSD channel D1, and
+    tape drives 0580-0581 on channel 06.
 
   | | |
   |---|---|
@@ -746,7 +747,28 @@ The HMC passes everything through to the right SE, streaming large files.
   mounted on each. Select a device and a file, then **Mount**; **Unload** empties a
   tape drive. Options are passed to Hercules (e.g. `ro`, or `ascii eof` for a card
   reader). This uses Hercules' `devinit`, so the operating system sees the volume
-  change as it would on real hardware.
+  change as it would on real hardware. For a tape drive whose own file is not
+  in the media library, the Media list also offers *the device's configured
+  file* (from its image profile or the IOCDS's device map).
+* **Serially shared tape.** A tape file is used by one partition at a time, as a
+  tape drive on a shared channel is assigned to one partition at a time on a real
+  machine (Hercules' ASSIGN works only inside one Hercules process, and two that
+  write one tape file damage it). The SE asks the active images which files
+  their tape drives hold now:
+  * Activation and Configure Channel Path On attach a tape drive whose file
+    another image holds with no tape, and say so (SE0084W). In IOCP Mode, give a
+    tape drive on a shared channel a file in the device map: the first partition
+    activated has it.
+  * Mount Media refuses a tape file another partition's drive holds, and names
+    the partition and device; its *In use elsewhere* column shows them too.
+  * The tape is free again once it is unloaded: by Mount Media, by the operating
+    system rewinding and unloading it (Hercules then closes the file), or by
+    deactivating the partition. Then mount it in the other partition.
+
+  This covers the partitions of one CPC; a tape file kept where two SEs can
+  reach it is not locked between them.
+
+  ![Mount Media: a tape drive whose file another partition holds](screenshots/85-shared-tape.png)
 
 * **Load from Removable Media or Server** (System Programmer, Service; Recovery,
   on an active image): the guide's task for loading an operating system or

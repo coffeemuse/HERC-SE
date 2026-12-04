@@ -12,7 +12,8 @@ HMC's Shared DASD Server gives volume SHR100 to LINUX01 (03E5DE) and PRODA
 (0714C7).  CPC 0714C7 runs in IOCP Mode (examples/shared-osa.iocp): PRODA and
 PRODB share OSA-ICC channel E0, on port 3272, and OSA-Express channels D0
 (OSE) and D1 (OSD), whose shared ports are host bridges (this needs the
-CAP_NET_ADMIN capability).  LINUX01 0E40 has a CTC
+CAP_NET_ADMIN capability), and tape drives 0580-0581 on channel 06: PRODA has
+the device map's tape, backup.aws, and PRODB's 0580 waits for it.  LINUX01 0E40 has a CTC
 connection to TEST02 0E41 (the CTC page of the image profile), and the HMC
 connects LINUX01 0E60 to PRODA 0E60 (CTC Connections).  Run it from the repository root,
 with Hercules in /opt/hercules (or HERCULES_BIN set).  capture.js then takes
@@ -195,7 +196,10 @@ def configure(d):
     # channels D0 (OSE) and D1 (OSD).
     se2("PUT", C2 + "/iocds/A0/source", {"source": open(os.path.join(ROOT, "examples", "shared-osa.iocp")).read()})
     se2("POST", C2 + "/iocds/A0/build")
-    se2("PUT", C2 + "/iocp-devmap", {"map": {"0D00": {"file": "", "options": "-n /dev/net/tun"},
+    # Tape drive 0580 on shared channel 06: one tape file, used by one partition at a time.
+    se2("POST", C2 + "/media", {"type": "tape", "name": "backup.aws", "volser": "BKP001", "labels": True})
+    se2("PUT", C2 + "/iocp-devmap", {"map": {"0580": {"file": d + "/se2/data/media/backup.aws", "options": ""},
+                                            "0D00": {"file": "", "options": "-n /dev/net/tun"},
                                             "0D10": {"file": "", "options": "ipaddr 192.168.200.1 netmask 255.255.255.0"}}})
     se2("PUT", C2 + "/profiles/reset/SHRICC", {"description": "Both partitions, IOCDS A0", "partitions": ["PRODA", "PRODB"],
                                                   "load_delay": 0, "iocds": "A0"})
