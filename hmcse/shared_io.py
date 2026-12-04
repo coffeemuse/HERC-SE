@@ -138,7 +138,13 @@ class SharedIO:
         """The reset profile's Shared I/O page was changed since the reset."""
         name = self.se.cpc.get("last_reset_profile") or ""
         prof = self.se.reset.profiles().get(name) or {}
-        return bool(self.se.cpc.get("operating")) and prof.get("shared_io") != self.se.cpc.get("shared_io")
+        if not self.se.cpc.get("operating"):
+            return False
+        slot = self.se.cpc.get("iocds_active")
+        if slot:        # IOCP Mode: the IOCDS was rebuilt since the reset
+            built = self.se.io_config.slots.get(slot, {}).get("built_at") or 0
+            return built > (self.se.cpc.get("last_reset_at") or 0)
+        return prof.get("shared_io") != self.se.cpc.get("shared_io")
 
     def for_image(self, image: str) -> list[dict]:
         """The shared devices an image is in the candidate list of."""

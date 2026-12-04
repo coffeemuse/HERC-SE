@@ -33,6 +33,7 @@ their own version under Console Actions → What's New.
 - The Media Library, Mount Media and Add Device.
 - System I/O Configuration Analyzer, Monitors Dashboard and a reworked System Activity.
 - Integrated 3270 and ASCII Consoles (HMC).
+- IOCP Mode: Input/Output (I/O) Configuration with IOCDSs A0-A3 built from IOCP statements, a device map, and the IOCDS chosen in the reset profile defining every partition's I/O.
 - Shared I/O: DASD shared by several partitions through a device controller (a Hercules shared device server), from the reset profile's Shared I/O page.
 
 ### Workplace

@@ -648,6 +648,64 @@ password: anyone who reaches the port can read and write the DASD.
 After starting the controller the SE checks where it listens and posts a warning
 hardware message (SE0063W) if it is reachable from the network.
 
+### IOCP Mode
+
+The CPC's I/O can also be defined as on a real mainframe, from IOCP statements
+instead of each image profile's I/O page. **Input/Output (I/O) Configuration**
+(SE: CPC Configuration; System Programmer and Service) lists the four IOCDSs,
+A0-A3. Its **Options** menu follows the SE guide: *Open Source File* (an editor
+with *Check*, which builds without writing, and *Build Data Set*), *Import* and
+*Export Source File*, *Delete Source File*, *Build Data Set*, *Copy
+Configuration*, *Erase Data Set*, and *Enable/Disable Write Protection*.
+**View** shows what an IOCDS defines: *Channel Path Configuration*, *Partition
+Images Configured* (and creates image profiles for partitions that have none,
+copied from another profile), *Devices* and the last build's messages.
+
+| IOCDS list | Source file |
+|---|---|
+| ![Input/Output Configuration](screenshots/67-io-config.png) | ![IOCP source](screenshots/68-iocp-source.png) |
+
+The statements HERC-SE uses:
+
+* `ID MSG1= MSG2=`: the IOCDS name (first word of MSG1) and description.
+* `RESOURCE PARTITION=((CSS(0),(T1,1),(T2,2)))`: the partitions. Each runs with
+  the image profile of the same name.
+* `CHPID PATH=(CSS(0),10),TYPE=FC,SHARED,PART=((T1),(T2))`: channel paths with
+  access and candidate lists. The SE shows each device on the IOCDS's channel
+  path and type.
+* `CNTLUNIT CUNUMBR= PATH= UNIT=` and `IODEVICE ADDRESS=(0A80,4) UNIT=3390B
+  CUNUMBR= PARTITION=/NOTPART=`: control units and devices. DASD (3390, 3380,
+  FBA), tape, 3270 and 3287 (OSC), 3215, readers, punches and printers, OSA
+  (QETH on OSD paths in groups of three, LCS on OSE in pairs) and CTCs.
+
+Fixed-format input works as in IOCP (column 72 continues a statement, 73-80
+are sequence numbers); a statement also continues after a line ending in a
+comma. What HERC-SE does not emulate (HiperSockets, coupling links, FCP, PAV
+aliases, OSA diagnostic devices, SWITCH) is reported as information and left
+out, without failing the build. See `examples/two-partitions.iocp`.
+
+IOCP does not say which file a device uses, so the **Device Map** menu keeps
+that for the CPC by device number: a DASD's image file (required), a tape or
+card deck (optional), an OSA's Hercules options (`ifname`, `ipaddr` and so on)
+or a CTC's (required). OSA Advanced Facilities' MAC address and OAT changes go
+into the map too.
+
+![Device Map](screenshots/70-iocp-devmap.png)
+
+To use an IOCDS, select it as the reset profile's **Input/Output Configuration
+Data Set** (General page): an IOCDS, *the active IOCDS* (the one of the last
+power-on reset), or *None* for the image profiles' I/O pages. A power-on reset
+(or Activate) with the profile makes it the active IOCDS. Every partition is
+then activated with the IOCDS's devices; its image profile's I/O page is not
+used, except for a SYSG integrated console. A partition the IOCDS does not
+define cannot be activated. DASD that more than one partition can use becomes
+a shared device of the [Shared I/O](#shared-io) controller automatically. A
+rebuilt IOCDS takes effect at the next power-on reset.
+
+| Reset profile | Channel paths |
+|---|---|
+| ![Reset profile IOCDS](screenshots/71-reset-iocds.png) | ![Channel Path Configuration](screenshots/69-iocds-chpids.png) |
+
 ## Testing with Linux
 
 `make-ubuntu-ins.py` writes a `.ins` file for an s390x kernel and initrd. Use its

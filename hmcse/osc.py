@@ -1356,7 +1356,7 @@ class OscFacilities:
     def channels(self, img):
         profile = self.se.config.data["images"].get(img.name, {})
         chans = {}
-        for d in profile_devices(profile.get("devices", []), profile.get("osc3215", [])):
+        for d in self.se.image_devices(img.name):
             chans.setdefault(d["chpid"], []).append(d)
         return {c: ds for c, ds in chans.items() if osc_mode(ds)}
 

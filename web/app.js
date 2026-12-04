@@ -927,7 +927,7 @@ const TASK_LISTS = {
     daily: { name: "Daily", tasks: [...MSG, "activate", "reset_normal", "deactivate", "start_all", "stop_all", "details"] },
     recovery: { name: "CPC Recovery", tasks: [...MSG, "start_all", "stop_all", "reset_normal", "reset_clear", "load", "load_media", "mount", "power_on_reset", "psw_restart", "interrupt"] },
     custom: { name: "CPC Operational Customization", tasks: [...MSG, "profiles", "new_profile", "lp_add", "auto_activation", "scheduled_operations", "profile_data", "osa_facilities"] },
-    config: { name: "CPC Configuration", tasks: [...MSG, "details", "media_library", "sioc", "storage_info", "shared_io"] },
+    config: { name: "CPC Configuration", tasks: [...MSG, "details", "media_library", "sioc", "storage_info", "shared_io", "io_config"] },
     chpid: { name: "CHPID Operations", tasks: [...MSG, "configure_chpid", "chpid_pd", "osa_facilities", "details"] },
     change: { name: "Change Management", tasks: [...MSG, "system_info"] },
     toolbox: { name: "CP Toolbox", tasks: [...MSG, "start_cp", "stop_cp", "display", "store_status", "psw_restart", "interrupt", "address_match", "hercules"] },
@@ -965,6 +965,7 @@ const TASKS = {
   chpid_pd: { label: "Channel Problem Determination", icon: ICONS.chpidPd, target: "chpid", help: "The devices on the selected channel paths: status, what is mounted and the I/O count" },
   osa_facilities: { label: "OSA Advanced Facilities", icon: ICONS.osa, target: ["chpid", "image", "cpc"], help: "Advanced facilities of an OSA channel (Hercules QETH or LCS, or a channel of 3270 devices): code level, card trace, port status and parameters, MAC address; for an OSE channel, OSA/SF configuration of the OSA Address Table (OAT); for an OSC channel, the OSA-ICC TN3270E server and session configuration, client connections and debug utilities" },
   global_osa: { label: "Global OSA Status", icon: ICONS.globalOsa, target: ["cpc"], help: "Every networking OSA channel (OSD, OSE) on the CPC with its PCHID, status, CHPID and port; Details for one" },
+  io_config: { label: "Input/Output (I/O) Configuration", icon: ICONS.ioConfig, target: ["cpc"], help: "The CPC's IOCDSs (A0-A3): open, import and build IOCP source files, write protection, the channel paths, partitions and devices an IOCDS defines, and the device map of the files its devices use. A reset profile that names an IOCDS defines each partition's I/O from it (IOCP Mode)" },
   shared_io: { label: "Shared I/O", icon: ICONS.sharedIo, target: ["cpc"], help: "The device controller of the DASD that partitions share (the reset profile's Shared I/O page): its devices, the partitions using them, start and stop" },
   storage_info: { label: "Storage Information", icon: ICONS.storageInfo, target: ["cpc"], help: "The storage installed for the CPC (the host's memory), and each partition's storage: in its profile, and while it is active, as Hercules has it" },
   system_info: { label: "System Information", icon: ICONS.sysinfo, target: ["cpc", "image"], help: "The CPC's machine type, model and serial number, the Hercules build, the host machine's processors and storage, and each image's resources" },
@@ -1050,7 +1051,7 @@ async function runTask(id, sel = selected()) {
   ({ single_object: singleObject, add_object: addObject, change_object: (sel) => sel.filter((o) => o.kind === "cpc").forEach((o) => changeObject(o.cpc.id.split(":")[0])), remove_object: objectDefs, hwmsg: openHwMessages, osmsg: openOsMessages,
      console3270: (s) => openConsoles(s, "3270"), consoleAscii: (s) => openConsoles(s, "ascii"), grouping: groupingTask,
      load: openLoad, load_media: openLoadMedia, lp_add: openLpAdd, details: openDetails, mount: mountMedia, media_library: mediaLibrary,
-     configure_chpid: configureChpids, osa_facilities: (s) => osaFacilities(s), chpid_pd: (s) => s.forEach((o) => chpidDetails(o, true)), system_info: systemInfo, storage_info: storageInfo, shared_io: sharedIoWindow, global_osa: globalOsaStatus, activity: openActivity, monitors_dashboard: monitorsDashboard, sioc: (sel) => sel.forEach((o) => siocAnalyzer(o.cpc)),
+     configure_chpid: configureChpids, osa_facilities: (s) => osaFacilities(s), chpid_pd: (s) => s.forEach((o) => chpidDetails(o, true)), system_info: systemInfo, storage_info: storageInfo, shared_io: sharedIoWindow, io_config: ioConfigWindow, global_osa: globalOsaStatus, activity: openActivity, monitors_dashboard: monitorsDashboard, sioc: (sel) => sel.forEach((o) => siocAnalyzer(o.cpc)),
      power_on_reset: porWindow, auto_activation: autoActivation, scheduled_operations: scheduledOperations, profile_data: (sel) => sel.filter((o) => o.kind === "cpc").forEach((o) => profileData(o.cpc)),
      backup_critical: (sel) => sel.filter((o) => o.kind === "cpc").forEach((o) => backupWindow(o.cpc, false)),
      restore_critical: (sel) => sel.filter((o) => o.kind === "cpc").forEach((o) => backupWindow(o.cpc, true)), profiles: openProfiles, new_profile: newProfile, display: openDisplay, address_match: addressMatch, hercules: openHercules })[id](sel);
@@ -3360,6 +3361,19 @@ function resetProfileWindow(cpc, data, name, onSaved) {
   const unit = h("select", { disabled: !edit }, h("option", { value: "s" }, "seconds"), h("option", { value: "m" }, "minutes"));
   const orders = new Map(data.images.map((i) => [i.name, h("input", { type: "number", min: 1, max: 99, style: { width: "4em" }, disabled: !edit })]));
   const shared = sharedIoPage(data, edit);
+  // Input/Output Configuration Data Set: an IOCDS (IOCP Mode), the active
+  // one, or HERC-SE's own way, each image profile's I/O page
+  const iocds = h("select", { disabled: !edit }, h("option", { value: "" }, "None: each image profile's I/O page"),
+    ...["A0", "A1", "A2", "A3"].map((x) => h("option", { value: x }, x)), h("option", { value: "ACTIVE" }, "The active IOCDS"));
+  const iocdsInfo = h("span", { class: "hint" });
+  api("GET", iocdsPath(cpc)).then((r) => {
+    for (const o of iocds.options) {
+      const sl = r.slots.find((x) => x.slot === o.value);
+      if (sl) o.textContent = `${sl.slot}  ${sl.name || "(blank)"}  ${sl.status}${sl.partitions.length ? "  Partitions: " + sl.partitions.join(", ") : ""}`;
+      if (o.value === "ACTIVE") o.textContent = `The active IOCDS (currently ${r.active || "none"})`;
+    }
+  }).catch(() => {});
+  iocds.onchange = () => { iocdsInfo.textContent = iocds.value ? "IOCP Mode: the IOCDS defines every partition's I/O at power-on reset; DASD that several partitions can use is shared automatically." : ""; };
   function load(pname) {
     const p = data.reset.find((x) => x.name === pname);
     desc.value = p.description;
@@ -3367,6 +3381,7 @@ function resetProfileWindow(cpc, data, name, onSaved) {
     if (d >= 60 && d % 60 === 0) { delay.value = d / 60; unit.value = "m"; } else { delay.value = d; unit.value = "s"; }
     for (const [n, inp] of orders) { const i = p.partitions.indexOf(n); inp.value = i >= 0 ? i + 1 : ""; }
     shared.load(p.shared_io);
+    iocds.value = p.iocds || ""; iocds.onchange();
   }
   load(name);
   tmpl.onchange = () => { load(tmpl.value); nameIn.value = tmpl.value; };
@@ -3375,7 +3390,7 @@ function resetProfileWindow(cpc, data, name, onSaved) {
         ...field("Profile name", h("span", {}, nameIn, " ", tmpl), "enter a new name to save a copy; the list opens another profile as a template"),
         ...field("Description", desc),
         ...field("Mode", h("span", {}, "Logically partitioned")),
-        ...field("Input/output configuration", h("span", {}, "The image profiles (each image's I/O page)")),
+        ...field("Input/Output Configuration Data Set", iocds), h("div", {}), iocdsInfo,
         ...field("Load delay for power sequencing", h("span", {}, delay, " ", unit), "0 to 59 seconds or 1 to 100 minutes, before the partitions are loaded")) },
     { title: "Partitions", el: h("div", {},
         h("p", { class: "hint" }, "Partitions are activated in the order of their numbers. Delete a partition's number not to activate it with the CPC."),
@@ -3408,7 +3423,7 @@ function resetProfileWindow(cpc, data, name, onSaved) {
     const exists = data.reset.some((p) => p.name === pname);
     if (exists && pname !== name && !(await messageBox(T, `Replace the reset profile ${pname}?`, [["Yes", true], ["No", false]]))) return;
     try {
-      await api("PUT", profPath(cpc, "/reset/" + encodeURIComponent(pname)), { description: desc.value, partitions: nums.map((x) => x[1]), load_delay: d, shared_io: shared.value() });
+      await api("PUT", profPath(cpc, "/reset/" + encodeURIComponent(pname)), { description: desc.value, partitions: nums.map((x) => x[1]), load_delay: d, shared_io: shared.value(), iocds: iocds.value || null });
       if (andAssign) await api("POST", profPath(cpc, "/assign"), { name: pname });
       win.close();
       messageBox(T, `Reset profile ${pname} was saved${andAssign ? " and assigned to the CPC as its activation profile" : ""}.`);
@@ -3522,6 +3537,254 @@ async function sharedIoWindow(sel) {
     });
     fill();
   }
+}
+
+// Input/Output (I/O) Configuration (SE, CPC Configuration): the IOCDS slots
+// A0-A3 and their IOCP source files (SE guide, CPC Configuration; IOCP User's
+// Guide).  A reset profile that names an IOCDS defines every partition's I/O
+// from it at power-on reset (IOCP Mode); the device map gives the files.
+const iocdsPath = (cpc, rest = "") => `/api/cpcs/${encodeURIComponent(cpc.id)}/iocds${rest}`;
+const IOCP_SEV = { E: "Error", W: "Warning", I: "Information" };
+
+function iocpMessages(msgs) {
+  return h("div", { class: "listbox sunken", style: { flex: 1, minHeight: "80px" } }, h("table", { class: "details" },
+    h("thead", {}, h("tr", {}, ...["Severity", "Line", "Message"].map((x) => h("th", {}, x)))),
+    h("tbody", {}, msgs.map((m) => h("tr", { class: m.severity === "E" ? "sec-bad" : "" },
+      h("td", {}, IOCP_SEV[m.severity] || m.severity), h("td", { class: "num" }, m.line || "-"), h("td", {}, m.text))))));
+}
+
+async function ioConfigWindow(sel) {
+  for (const cpc of uniqueCpcs(sel)) {
+    const T = `Input/Output Configuration - ${cpc.name}`;
+    let data = null, chosen = "A0";
+    const body = h("tbody"), status = h("div", { class: "hint", style: { marginTop: "4px" } });
+    async function fill() {
+      try { data = await api("GET", iocdsPath(cpc)); } catch (e) { return showError(e.message, T); }
+      body.replaceChildren(...data.slots.map((s) => {
+        const tr = h("tr", { class: s.slot === chosen ? "sel" : "", onclick: () => { chosen = s.slot; body.querySelectorAll("tr.sel").forEach((x) => x.classList.remove("sel")); tr.classList.add("sel"); },
+          ondblclick: () => openSource(chosen) },
+          h("td", {}, s.slot), h("td", {}, s.name), h("td", {}, s.type), h("td", {}, s.status + (s.active ? " (active)" : "")),
+          h("td", {}, s.write_protected ? "Yes" : "No"), h("td", {}, s.built ? fmtTime(s.built) : ""),
+          h("td", {}, s.source ? (s.source_newer ? "Changed since build" : "Yes") : "No"),
+          h("td", {}, s.partitions.join(", ")), h("td", {}, s.description));
+        return tr;
+      }));
+      status.textContent = data.active ? `Active IOCDS: ${data.active} (power-on reset with a reset profile that names it). The image profiles' I/O pages are not used while it is active.`
+        : "No IOCDS is active: the image profiles' I/O pages define each partition's devices. Choose an IOCDS on a reset profile's General page to use IOCP Mode.";
+    }
+    const row = () => data?.slots.find((s) => s.slot === chosen);
+    async function act(method, rest, payload, done) {
+      try { const r = await api(method, iocdsPath(cpc, `/${chosen}${rest}`), payload); await fill(); done?.(r); } catch (e) { showError(e.message, T); }
+    }
+    async function buildDataSet() {
+      const s = row();
+      if (!s.source) return showError(`IOCDS ${chosen} has no source file. Open or import one first.`, T);
+      if (s.active && !(await messageBox(T, `IOCDS ${chosen} is the active IOCDS. Its new data set is used at the next power-on reset. Build it?`, [["Yes", true], ["No", false]]))) return;
+      try {
+        const r = await api("POST", iocdsPath(cpc, `/${chosen}/build`));
+        await fill();
+        buildResult(chosen, r);
+      } catch (e) { showError(e.message, T); }
+    }
+    function buildResult(slot, r) {
+      const n = (sev) => r.messages.filter((m) => m.severity === sev).length;
+      const w = WM.create({
+        title: `Build Data Set - ${cpc.name} IOCDS ${slot}`, width: 680, height: 380, icon: ICONS.ioConfig,
+        content: (c) => c.append(h("p", { class: r.ok ? "" : "error" }, r.written ? `IOCDS ${slot} was built and written: ${n("W")} warnings, ${n("I")} informational messages.`
+          : `IOCDS ${slot} was not written: ${n("E")} errors.`), iocpMessages(r.messages),
+          h("div", { class: "buttons right" }, h("button", { class: "default", onclick: () => w.close() }, "OK"))),
+      });
+    }
+    function importSource() {
+      const input = h("input", { type: "file", accept: ".txt,.iocp,.ioc,.jcl,text/plain" });
+      input.addEventListener("change", async () => {
+        const f = input.files[0]; if (!f) return;
+        if (f.size > 512 * 1024) return showError("The file is larger than 512 KB.", T);
+        await act("PUT", "/source", { source: await f.text(), imported: true }, () => messageBox(T, `${f.name} was imported as the source file of IOCDS ${chosen}. Build the data set to use it.`));
+      });
+      input.click();
+    }
+    async function exportSource() {
+      try { const r = await api("GET", iocdsPath(cpc, `/${chosen}`)); if (!r.text) return showError(`IOCDS ${chosen} has no source file.`, T); saveText(`${cpc.name}-IOCDS-${chosen}.txt`, r.text); }
+      catch (e) { showError(e.message, T); }
+    }
+    async function copyTo() {
+      const to = h("select", {}, data.slots.filter((s) => s.slot !== chosen).map((s) => h("option", { value: s.slot }, `${s.slot} ${s.name}`)));
+      const w = WM.create({
+        title: "Copy Configuration", width: 380, height: 180, noMin: true,
+        content: (c) => c.append(h("div", { class: "form" }, ...field(`Copy IOCDS ${chosen} to`, to)), h("div", { style: { flex: 1 } }),
+          h("div", { class: "buttons right" }, h("button", { class: "default", onclick: () => { w.close(); act("POST", "/copy", { to: to.value }); } }, "Copy"),
+            h("button", { onclick: () => w.close() }, "Cancel"))),
+      });
+    }
+    async function confirmDo(text, fn) { if (await messageBox(T, text, [["Yes", true], ["No", false]])) fn(); }
+    const openSource = (slot) => iocpEditor(cpc, slot, fill);
+    const win = WM.create({
+      title: T, width: 860, height: 400, icon: ICONS.ioConfig,
+      menu: [
+        ["Options", [["Open Source File", () => openSource(chosen)], ["Import Source File...", importSource], ["Export Source File", exportSource],
+          ["Delete Source File", () => confirmDo(`Delete the source file of IOCDS ${chosen}? Its data set is kept.`, () => act("DELETE", "/source"))],
+          null, ["Build Data Set", buildDataSet], ["Copy Configuration...", copyTo],
+          ["Erase Data Set", () => confirmDo(`Erase the data set of IOCDS ${chosen}?`, () => act("POST", "/erase"))],
+          null, ["Enable Write Protection", () => act("POST", "/protect", { on: true })], ["Disable Write Protection", () => act("POST", "/protect", { on: false })],
+          null, ["Exit", () => win.close()]]],
+        ["View", [["Channel Path Configuration", () => iocdsView(cpc, chosen, "chpids")], ["Partition Images Configured", () => iocdsView(cpc, chosen, "partitions")],
+          ["Devices", () => iocdsView(cpc, chosen, "devices")], ["Build Messages", async () => {
+            try { const r = await api("GET", iocdsPath(cpc, `/${chosen}`)); buildResult(chosen, { ok: r.status === "Valid", written: r.status === "Valid", messages: r.messages }); } catch (e) { showError(e.message, T); }
+          }]]],
+        ["Device Map", [["Edit Device Map...", () => iocpDeviceMap(cpc, chosen)]]],
+      ],
+      content: (c) => c.append(
+        h("div", { class: "listbox sunken", style: { flex: 1 } }, h("table", { class: "details" },
+          h("thead", {}, h("tr", {}, ...["Data set", "Name", "Type", "Status", "Write protected", "Date and time", "Source file", "Partitions", "Description"].map((x) => h("th", {}, x)))), body)),
+        status),
+    });
+    fill();
+  }
+}
+
+// Open Source File: edit a slot's IOCP statements; Check builds them without
+// writing, Build Data Set saves, builds and writes.
+async function iocpEditor(cpc, slot, onChange) {
+  const T = `IOCP Source File - ${cpc.name} IOCDS ${slot}`;
+  let r;
+  try { r = await api("GET", iocdsPath(cpc, `/${slot}`)); } catch (e) { return showError(e.message, T); }
+  const text = h("textarea", { class: "mono", spellcheck: "false", wrap: "off", style: { flex: 2, width: "100%", resize: "none", whiteSpace: "pre" } });
+  text.value = r.text || IOCP_TEMPLATE;
+  const pos = h("span", { class: "hint" });
+  const where = () => { const before = text.value.slice(0, text.selectionStart).split("\n"); pos.textContent = `Line ${before.length}, column ${before.at(-1).length + 1}`; };
+  ["keyup", "click", "input"].forEach((ev) => text.addEventListener(ev, where));
+  const msgs = h("div", { style: { flex: 1, display: "flex", flexDirection: "column", minHeight: 0 } });
+  let dirty = !r.text;
+  text.addEventListener("input", () => { dirty = true; });
+  const showMsgs = (m, ok, head) => msgs.replaceChildren(h("div", { class: ok ? "hint" : "error" }, head), iocpMessages(m));
+  async function save() {
+    await api("PUT", iocdsPath(cpc, `/${slot}/source`), { source: text.value });
+    dirty = false; onChange?.();
+  }
+  async function checkIt() {
+    try { const c = await api("POST", iocdsPath(cpc, `/${slot}/check`), { source: text.value }); showMsgs(c.messages, c.ok, c.ok ? "The statements build without errors (nothing was written)." : "The statements have errors."); }
+    catch (e) { showError(e.message, T); }
+  }
+  async function build() {
+    try {
+      await save();
+      const b = await api("POST", iocdsPath(cpc, `/${slot}/build`));
+      showMsgs(b.messages, b.ok, b.written ? `IOCDS ${slot} was built and written.` : `IOCDS ${slot} was not written.`);
+      onChange?.();
+    } catch (e) { showError(e.message, T); }
+  }
+  const win = WM.create({
+    title: T, width: 820, height: 600, icon: ICONS.ioConfig,
+    onClose: () => !dirty || confirm("Close without saving the source file?"),
+    content: (c) => c.append(text, h("div", { class: "buttons", style: { justifyContent: "space-between" } }, pos,
+      h("span", { class: "hint" }, "Columns 72 (continuation) and 73-80 (sequence numbers) follow IOCP's rules; a statement also continues after a line ending in a comma.")),
+      msgs, h("div", { class: "buttons right" },
+        h("button", { onclick: async () => { try { await save(); } catch (e) { showError(e.message, T); } } }, "Save"),
+        h("button", { onclick: checkIt }, "Check"), h("button", { class: "default", onclick: build }, "Build Data Set"),
+        h("button", { onclick: () => win.close() }, "Close"))),
+  });
+  if (r.messages?.length) showMsgs(r.messages, r.status === "Valid", "Messages of the last build:");
+  where();
+}
+
+const IOCP_TEMPLATE = `*  IOCP statements for HERC-SE.  Each partition named in RESOURCE runs
+*  with the image profile of the same name; DASD that more than one
+*  partition can use is shared through the shared I/O device controller.
+         ID    MSG1='NEWIOCDS',MSG2='New I/O configuration'
+         RESOURCE PARTITION=((CSS(0),(LP1,1),(LP2,2)))
+         CHPID PATH=(CSS(0),10),SHARED,TYPE=FC
+         CNTLUNIT CUNUMBR=0A80,PATH=((CSS(0),10)),UNIT=2107
+         IODEVICE ADDRESS=(0A80,4),CUNUMBR=0A80,UNIT=3390B
+`;
+
+// View menu: what an IOCDS defines.
+async function iocdsView(cpc, slot, what) {
+  let r;
+  try { r = await api("GET", iocdsPath(cpc, `/${slot}`)); } catch (e) { return showError(e.message, "Input/Output Configuration"); }
+  if (!r.summary) return showError(`IOCDS ${slot} has no data set. Build it first.`, "Input/Output Configuration");
+  const s = r.summary;
+  const table = (cols, rows) => h("div", { class: "listbox sunken", style: { flex: 1 } }, h("table", { class: "details" },
+    h("thead", {}, h("tr", {}, ...cols.map((x) => h("th", {}, x)))), h("tbody", {}, rows.map((cells) => h("tr", {}, ...cells.map((x) => h("td", {}, x)))))));
+  let title, content, extra = null;
+  if (what === "chpids") {
+    title = "Channel Path Configuration";
+    content = table(["CSS.CHPID", "Type", "Shared", "Access list", "Candidate list", "PCHID"],
+      s.chpids.map((c) => [c.id, c.type, c.shared ? "Yes" : "No", c.access.join(", "), c.candidate.join(", "), c.pchid]));
+  } else if (what === "devices") {
+    title = "Devices";
+    content = table(["Device", "Unit", "Class", "Control units", "Channel path type", "Partitions"],
+      s.devices.map((d) => [d.devnum, d.unit, d.class, d.cus.join(", "), d.chpid_type, d.partitions.join(", ") + (d.class === "dasd" && d.partitions.length > 1 ? " (shared)" : "")]));
+  } else {
+    title = "Partition Images Configured";
+    const images = (await api("GET", iocdsPath(cpc))).images;
+    const missing = s.partitions.filter((p) => !images.includes(p.name)).map((p) => p.name);
+    content = table(["Partition", "CSS", "MIF image ID", "Devices", "Image profile"],
+      s.partitions.map((p) => [p.name, String(p.css), p.mif, String(p.devices), images.includes(p.name) ? "Yes" : "None: cannot be activated"]));
+    if (missing.length && can("customize_profiles")) {
+      const from = h("select", {}, h("option", { value: "" }, "(defaults)"), images.map((n) => h("option", {}, n)));
+      extra = h("div", { class: "form", style: { marginTop: "6px" } }, ...field("Copy new image profiles from", from),
+        h("div", {}), h("button", { onclick: async () => {
+          try { const c = await api("POST", iocdsPath(cpc, `/${slot}/images`), { copy_from: from.value }); w.close(); messageBox("Image Profile Configuration", `Image profiles created: ${c.created.join(", ") || "none"}.`); refreshCpcs(); }
+          catch (e) { showError(e.message, "Image Profile Configuration"); }
+        } }, `Create image profiles for ${missing.join(", ")}`));
+    }
+  }
+  const w = WM.create({
+    title: `${title} - ${cpc.name} IOCDS ${slot}`, width: 760, height: 420, icon: ICONS.ioConfig,
+    content: (c) => c.append(...[h("p", { class: "hint", style: { margin: "0 0 6px" } }, `${r.name}: ${r.description || ""}`), content, extra].filter(Boolean),
+      h("div", { class: "buttons right" }, h("button", { class: "default", onclick: () => w.close() }, "OK"))),
+  });
+}
+
+// The device map: what IOCP does not say (a DASD's image file, a tape or
+// card deck, an OSA's or CTC's Hercules options), by device number.
+async function iocpDeviceMap(cpc, slot) {
+  const T = `Device Map - ${cpc.name}`;
+  let r, m, lib = { dir: "", files: [] };
+  try { [r, m] = await Promise.all([api("GET", iocdsPath(cpc, `/${slot}`)), api("GET", `/api/cpcs/${encodeURIComponent(cpc.id)}/iocp-devmap`)]); }
+  catch (e) { return showError(e.message, T); }
+  try { lib = await api("GET", `/api/cpcs/${encodeURIComponent(cpc.id)}/media`); } catch { /* no media library access */ }
+  const map = m.map;
+  const devs = r.summary ? r.summary.devices.filter((d) => ["dasd", "tape", "reader", "punch", "printer", "osa", "ctc"].includes(d.class)) : [];
+  // an OSA interface is a group of devices (three for OSD, two for OSE);
+  // its options belong to the first
+  let osaLead = null, osaLeft = 0;
+  for (const d of devs) {
+    if (d.class !== "osa") { osaLeft = 0; continue; }
+    if (osaLeft > 0 && parseInt(d.devnum, 16) === parseInt(osaLead.devnum, 16) + (osaLead.size - osaLeft)) { d.partOf = osaLead.devnum; osaLeft--; continue; }
+    osaLead = d; d.size = d.chpid_type === "OSE" ? 2 : 3; osaLeft = d.size - 1;
+  }
+  const known = new Set(devs.map((d) => d.devnum));
+  const others = Object.keys(map).filter((k) => !known.has(k)).sort();
+  const list = h("datalist", { id: "iocp-media" }, lib.files.map((f) => h("option", { value: `${lib.dir}/${f.name}` })));
+  const rows = [];
+  const row = (devnum, unit, cls, parts) => {
+    const file = h("input", { type: "text", value: map[devnum]?.file || "", list: "iocp-media", style: { width: "100%" },
+      placeholder: cls === "dasd" ? "required: the image file" : cls === "osa" || cls === "ctc" ? "" : "optional" });
+    const opts = h("input", { type: "text", value: map[devnum]?.options || "", style: { width: "100%" },
+      placeholder: cls === "osa" ? "e.g. ifname tap0 ipaddr ..." : cls === "ctc" ? "required: e.g. 31880 otherhost 31890" : "" });
+    rows.push([devnum, file, opts]);
+    return h("tr", {}, h("td", {}, devnum), h("td", {}, unit), h("td", {}, parts), h("td", { style: { width: "45%" } }, file), h("td", { style: { width: "25%" } }, opts));
+  };
+  const body = h("tbody", {}, ...devs.map((d) => d.partOf
+      ? h("tr", {}, h("td", {}, d.devnum), h("td", {}, d.unit), h("td", {}, d.partitions.join(", ")), h("td", { colspan: 2, class: "hint" }, `Part of the OSA interface of ${d.partOf}`))
+      : row(d.devnum, d.unit, d.class, d.partitions.join(", "))),
+    ...others.map((k) => row(k, "(not in this IOCDS)", "", "")));
+  async function save() {
+    const out = {};
+    for (const [devnum, file, opts] of rows) if (file.value.trim() || opts.value.trim()) out[devnum] = { file: file.value.trim(), options: opts.value.trim() };
+    try { await api("PUT", `/api/cpcs/${encodeURIComponent(cpc.id)}/iocp-devmap`, { map: out }); win.close(); }
+    catch (e) { showError(e.message, T); }
+  }
+  const win = WM.create({
+    title: T, width: 900, height: 520, icon: ICONS.ioConfig,
+    content: (c) => c.append(list,
+      h("p", { class: "hint", style: { margin: "0 0 6px" } }, `The devices of IOCDS ${slot} that need a file or Hercules options. The map is kept for the CPC, by device number; changes take effect when a partition is next activated (shared DASD: at the next power-on reset). Pick a file from the media library or give a full path.`),
+      h("div", { class: "listbox sunken", style: { flex: 1 } }, h("table", { class: "details" },
+        h("thead", {}, h("tr", {}, ...["Device", "Unit", "Partitions", "File", "Options"].map((x) => h("th", {}, x)))), body)),
+      h("div", { class: "buttons right" }, h("button", { class: "default", onclick: save }, "Save"), h("button", { onclick: () => win.close() }, "Cancel"))),
+  });
 }
 
 // Power-on reset (SE Operations Guide, CPC Recovery): initializes the CPC.
@@ -4070,7 +4333,9 @@ async function profileWindow(cpc, name, isNew) {
         h("div", {}), h("label", {}, f.ldstore, "Store status before a normal load"),
         ...field("Time-out value", f.ldtmo, "60 to 600 seconds"),
         h("div", {}), h("label", {}, f.autoload, "Load during activation")) },
-    { title: "I/O Configuration", tab: "I/O", el: h("div", {}, h("p", { class: "hint" }, "Hercules device statements, one per line: device number, device type, arguments."), f.devices,
+    { title: "I/O Configuration", tab: "I/O", el: h("div", {}, h("p", { class: "hint" }, "Hercules device statements, one per line: device number, device type, arguments."),
+        cpc.iocds ? h("p", { class: "error" }, `IOCP Mode: IOCDS ${cpc.iocds} is active, so its devices are used, not these (except a SYSG integrated console). Use the Input/Output (I/O) Configuration task to change the I/O.`) : null,
+        f.devices,
         h("div", { class: "buttons" }, h("button", { onclick: () => addDevice(cpc, f.devices) }, "Add Device...")),
         h("div", { class: "form", style: { marginTop: "8px" } },
           ...field("Integrated ASCII console substitute", f.conAscii, "a 3215 or 1052 (not -C) used while Hercules has no SYSC; blank: the first one"),

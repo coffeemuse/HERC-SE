@@ -29,6 +29,7 @@ from .media import MediaLibrary, chpid_type, device_class, option, parse_devlist
 from .osa import OsaFacilities
 from .reset import ResetProfiles
 from .shared_io import SharedIO
+from . import iocp
 from .schedule import Scheduler
 from .profile_data import ProfileData
 from . import backup
@@ -150,6 +151,7 @@ class SupportElement:
         self.osa = OsaFacilities(self)
         self.reset = ResetProfiles(self)
         self.shared_io = SharedIO(self)
+        self.io_config = iocp.IOConfig(self)
         self.schedule = Scheduler(self)
         self.profile_data = ProfileData(self)
         self.backup = backup.SEBackup(self)
@@ -212,6 +214,7 @@ class SupportElement:
             "status": self.cpc_status(),
             "activation_profile": self.reset.assigned,
             "last_reset_profile": self.cpc.get("last_reset_profile", ""),
+            "iocds": self.cpc.get("iocds_active") or "",
             "auto_activation": bool(self.cpc.get("auto_activation")),
             "se": {"name": self.config.data.get("console_name", ""), "reachable": True},
             "images": images,
@@ -233,21 +236,51 @@ class SupportElement:
                 status = "Stopped"
             else:
                 status = "Operating"
-            out.append({"id": chpid, "status": status, "devices": devs, "type": chpid_type(types[chpid])})
+            ctype = chpid_type(types[chpid])
+            cfg = self.io_config.active()
+            if cfg is not None and name in cfg["partitions"]:
+                ctype = cfg["chpids"].get(f"{cfg['partitions'][name]['css']}.{chpid}", {}).get("type", ctype)
+            out.append({"id": chpid, "status": status, "devices": devs, "type": ctype})
         return out
 
-    def image_devices(self, name: str) -> list:
-        """An image's devices: its profile's, and the shared devices of the
-        reset profile whose candidate list it is in."""
+    def device_lines(self, name: str) -> tuple[list, list]:
+        """The device statements an image is activated with, and any problems:
+        its image profile's I/O page, or in IOCP Mode the active IOCDS's
+        devices for the partition (with the device map's files; the SYSG
+        integrated console stays in the profile, as IOCP does not define it),
+        then the shared I/O devices it is in the candidate list of."""
         prof = self.config.data["images"].get(name, {})
-        own = profile_devices(prof.get("devices", []), prof.get("osc3215", []))
-        have = {d["devnum"] for d in own}
-        return own + [dict(d, shared=True) for d in profile_devices(self.shared_io.client_lines(name)) if d["devnum"] not in have]
+        cfg = self.io_config.active()
+        problems = []
+        if cfg is None:
+            lines = list(prof.get("devices", []))
+        elif name not in cfg["partitions"]:
+            lines = []
+            problems.append(f"Partition {name} is not defined in the active IOCDS {self.cpc.get('iocds_active')}")
+        else:
+            devs, problems = iocp.partition_devices(cfg, name, self.io_config.devmap)
+            lines = [d["statement"] for d in devs if d["statement"]]
+            lines += [l for l in prof.get("devices", []) if len(l.split()) > 1 and l.split()[1].upper() == "SYSG"]
+        own = {d["devnum"] for d in profile_devices(lines)}
+        return lines + [l for l in self.shared_io.client_lines(name) if l.split()[0] not in own], problems
+
+    def image_devices(self, name: str) -> list:
+        """An image's devices (profile_devices entries), with the channel path
+        the IOCDS gives each in IOCP Mode, and shared ones marked."""
+        prof = self.config.data["images"].get(name, {})
+        lines, _ = self.device_lines(name)
+        shared = {l.split()[0].upper() for l in self.shared_io.client_lines(name)}
+        devs = profile_devices(lines, prof.get("osc3215", []))
+        cfg = self.io_config.active()
+        if cfg is not None and name in cfg["partitions"]:
+            chpids = {d["devnum"]: d["partitions"][name] for d in cfg["devices"] if name in d["partitions"]}
+            devs = [dict(d, chpid=chpids.get(d["devnum"], d["chpid"])) for d in devs]
+        return [dict(d, shared=d["devnum"] in shared) for d in devs]
 
     def device_files(self, name: str) -> dict:
         """devnum -> file for an image's devices: its profile, as changed by
         Mount Media since it was activated."""
-        files = {d["devnum"]: d["file"] for d in profile_devices(self.config.data["images"].get(name, {}).get("devices", []))}
+        files = {d["devnum"]: d["file"] for d in self.image_devices(name)}
         files.update(self.images[name].mounted)
         return files
 
@@ -281,6 +314,7 @@ class SupportElement:
         self.osa.routes(r)
         self.reset.routes(r)
         self.shared_io.routes(r)
+        self.io_config.routes(r)
         self.schedule.routes(r)
         self.profile_data.routes(r)
         self.backup.routes(r)
@@ -364,10 +398,10 @@ class SupportElement:
             if not re.match(r"^[0-9A-F]{3,4}$", devnum):
                 return web.json_response({"error": "Give a device number"}, status=400)
             devnum = devnum.zfill(4)
-            devs = {d["devnum"]: d for d in profile_devices(profile.get("devices", []))}
+            devs = {d["devnum"]: d for d in self.image_devices(img.name) if not d["shared"]}
             if devnum not in devs:
                 if any(d["devnum"] == devnum for d in self.image_devices(img.name)):
-                    return web.json_response({"error": f"Device {devnum} is a shared device: its media is the reset profile's Shared I/O"}, status=409)
+                    return web.json_response({"error": f"Device {devnum} is a shared device: its image file is set by the shared I/O configuration (the reset profile's Shared I/O page, or the IOCDS's device map)"}, status=409)
                 return web.json_response({"error": f"Device {devnum} is not in the image's I/O configuration"}, status=400)
             if devs[devnum]["chpid"] in img.offline_chpids:
                 return web.json_response({"error": f"Channel path {devs[devnum]['chpid']} of device {devnum} is configured off. Configure it on first."}, status=409)
@@ -533,17 +567,20 @@ class SupportElement:
         prof["cpumodel"] = profile.get("cpumodel") or self.cpc.get("type", "3906")
         prof["lparname"] = img.name
         prof["cnslport"] = free_port()
-        shared = self.shared_io.client_lines(img.name)
-        if shared:
+        cfg = self.io_config.active()
+        if cfg is not None and img.name not in cfg["partitions"]:
+            raise RuntimeError(f"Partition {img.name} is not defined in the active IOCDS {self.cpc.get('iocds_active')}")
+        prof["devices"], problems = self.device_lines(img.name)
+        if self.shared_io.client_lines(img.name):
             await self.shared_io.ensure(img.name)
-            own = {d["devnum"] for d in profile_devices(prof.get("devices", []))}
-            prof["devices"] = list(prof.get("devices", [])) + [l for l in shared if l.split()[0] not in own]
         img.mounted = {}
         img.offline_chpids = set()
         img.osa_debug = set()
         img.osa_disabled = set()
         await self.osa.osc.stop(img)      # cards left from an image that ended on its own
         await img.activate(prof)
+        for text in problems:
+            await img._hw("SE0064W", f"I/O configuration: {text}")
         await self.osa.osc.start(img)
         ld = profile.get("load", {})
         if load and profile.get("auto_load") and ld.get("address"):
@@ -857,7 +894,7 @@ class SupportElement:
                            "numcpu": prof.get("numcpu", 1), "mainsize": prof.get("mainsize", 0),
                            "processors": ptypes.describe(ptypes.of_profile(prof)), "mode": prof.get("mode", ptypes.DEFAULT_MODE),
                            "cpu_id": f"{prof.get('lparnum', '01')}{self.cpc.get('serial', '')[-4:]} {prof.get('cpumodel') or self.cpc.get('type', '')}",
-                           "devices": len(profile_devices(prof.get("devices", []))),
+                           "devices": len(self.image_devices(name)),
                            "chpids": [c["id"] for c in self.chpids(name)]})
         return web.json_response({
             "cpc": dict(self.cpc), "se": {"name": self.config.data.get("console_name", ""), "version": __version__},
@@ -1003,7 +1040,7 @@ class SupportElement:
         if not img.running or not img.cnslport:
             return await fail("The image is not activated. Activate it, then Load the operating system.")
         prof = self.config.data["images"].get(img.name, {})
-        devs = console_devices(prof.get("devices", []))
+        devs = console_devices(self.device_lines(img.name)[0])
         substitute = False
         if kind == "3270":
             # the SCLP 3270 interface: Hercules' SYSG device (one per image)
@@ -1017,7 +1054,7 @@ class SupportElement:
             live = {d["devnum"]: d["type"].upper() for d in parse_devlist(await img.query("devlist"))}
             sysc = [d for d in devs["ascii"] if live.get(d) == "SYSC"]
             wanted = prof.get("console_ascii", "")
-            on_osc = {d["devnum"] for d in profile_devices(prof.get("devices", []), prof.get("osc3215", [])) if d["osc3215"]}
+            on_osc = {d["devnum"] for d in self.image_devices(img.name) if d["osc3215"]}
             subs = [d for d in devs["substitute"] if d not in on_osc]
             devnum = sysc[0] if sysc else (wanted if wanted in subs else (subs[0] if subs else ""))
             substitute = not sysc

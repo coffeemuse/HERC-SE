@@ -70,6 +70,7 @@ TASK_ROLES = {
     "system_info": _ALL,                    # System Information
     "password_profiles": {_AC},             # Password Profiles (console action)
     "global_osa": _SYS,                     # Global OSA Status (SE, Service)
+    "io_config": _SYS,                      # Input/Output (I/O) Configuration: IOCDS (SE, CPC Configuration)
     "shared_io": _OPS,                      # Shared I/O device controller (SE, CPC Configuration)
     "storage_info": _OPS,                   # Storage Information (SE, CPC Configuration)
     "osa_facilities": _SYS,                 # OSA Advanced Facilities

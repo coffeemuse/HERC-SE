@@ -694,7 +694,7 @@ class OsaFacilities:
         for name, img in sorted(self.se.images.items()):
             profile = self.se.config.data["images"].get(name, {})
             paths = {}
-            for d in profile_devices(profile.get("devices", []), profile.get("osc3215", [])):
+            for d in self.se.image_devices(name):
                 paths.setdefault(d["chpid"], []).append(d)
             for chpid, path in sorted(paths.items()):
                 if osc_mode(path):
@@ -765,7 +765,7 @@ class OsaFacilities:
     def channel(self, img, chpid, online=True):
         profile = self.se.config.data["images"][img.name]
         chpid = str(chpid).upper().zfill(2)
-        path = [d for d in profile_devices(profile.get("devices", []), profile.get("osc3215", [])) if d["chpid"] == chpid]
+        path = [d for d in self.se.image_devices(img.name) if d["chpid"] == chpid]
         if path and osc_mode(path):
             devs = path            # an OSC (OSA-ICC) channel
         else:
@@ -1215,27 +1215,36 @@ class OsaFacilities:
             return {"reset": True}
         return bad(404, f"Unknown task {action}")
 
-    @staticmethod
-    def set_statement(profile, devs, mac=None, oat=None):
+    def set_statement(self, profile, devs, mac=None, oat=None):
         """Change the MAC address (mac) or OAT file (oat) options of a card's
-        device statement; "" removes the option."""
+        device statement; "" removes the option.  In IOCP Mode the options
+        are the card's entry in the device map."""
         lcs = devs[0]["type"].upper() == "LCS"
+        if self.se.io_config.active() is not None:
+            dm = self.se.io_config.devmap
+            entry = dm.setdefault(devs[0]["devnum"], {"file": "", "options": ""})
+            entry["options"] = " ".join(self.edit_args(entry.get("options", "").split(), lcs, mac, oat))
+            return
         for i, line in enumerate(profile["devices"]):
             if devs[0]["devnum"] not in [x["devnum"] for x in profile_devices([line])]:
                 continue
             parts = line.split()
-            args = parts[2:]
-            if mac is not None:
-                if lcs:
-                    args = set_lcs_option(args, "mac", mac)
-                else:
-                    low = [a.lower() for a in args]
-                    if "hwaddr" in low:
-                        j = low.index("hwaddr")
-                        del args[j:j + 2]
-                    if mac:
-                        args += ["hwaddr", mac]
-            if oat is not None and lcs:
-                args = set_lcs_option(args, "oat", oat)
-            profile["devices"][i] = " ".join(parts[:2] + args)
+            profile["devices"][i] = " ".join(parts[:2] + self.edit_args(parts[2:], lcs, mac, oat))
             return
+
+    @staticmethod
+    def edit_args(args, lcs, mac=None, oat=None):
+        args = list(args)
+        if mac is not None:
+            if lcs:
+                args = set_lcs_option(args, "mac", mac)
+            else:
+                low = [a.lower() for a in args]
+                if "hwaddr" in low:
+                    j = low.index("hwaddr")
+                    del args[j:j + 2]
+                if mac:
+                    args += ["hwaddr", mac]
+        if oat is not None and lcs:
+            args = set_lcs_option(args, "oat", oat)
+        return args

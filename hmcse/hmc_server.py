@@ -182,6 +182,7 @@ class HMC:
         r.add_route("*", "/api/cpcs/{cpc}/profiles{rest:(/.*)?}", self.cpc_forward)
         r.add_post("/api/cpcs/{cpc}/actions/{action}", self.cpc_forward)
         r.add_route("*", "/api/cpcs/{cpc}/auto_activation", self.cpc_forward)
+        r.add_route("*", "/api/cpcs/{cpc}/iocds{rest:(/.*)?}", self.cpc_forward)
         r.add_route("*", "/api/cpcs/{cpc}/schedule{rest:(/.*)?}", self.cpc_forward)
         r.add_route("*", "/api/cpcs/{cpc}/profile_data{rest:(/.*)?}", self.cpc_forward)
         r.add_route("*", "/api/cpcs/{cpc}/backups{rest:(/.*)?}", self.cpc_backup)
@@ -465,6 +466,8 @@ class HMC:
             task, rest = "auto_activation", "auto_activation"
         elif re.match(r"^/api/cpcs/[^/]+/schedule(/|$)", request.path):
             task, rest = "scheduled_operations", "schedule" + request.match_info.get("rest", "")
+        elif re.match(r"^/api/cpcs/[^/]+/iocds(/|$)", request.path):
+            task, rest = "io_config", "iocds" + request.match_info.get("rest", "")
         elif re.match(r"^/api/cpcs/[^/]+/profile_data(/|$)", request.path):
             task, rest = "profile_data", "profile_data" + request.match_info.get("rest", "")
         else:

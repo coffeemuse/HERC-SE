@@ -27,6 +27,7 @@ images whose profiles say Load during activation.
 """
 
 import asyncio
+import json
 import re
 import time
 
@@ -85,7 +86,8 @@ class ResetProfiles:
             "assigned": self.assigned,
             "last_reset": self.se.cpc.get("last_reset_profile", ""),
             "reset": [{"name": n, "description": p.get("description", ""), "partitions": self.partitions(n),
-                       "load_delay": int(p.get("load_delay") or 0), "shared_io": p.get("shared_io")}
+                       "load_delay": int(p.get("load_delay") or 0), "shared_io": p.get("shared_io"),
+                       "iocds": p.get("iocds") or ""}
                       for n, p in sorted(self.profiles().items(), key=lambda kv: (kv[0] != DEFAULT, kv[0]))],
             "images": [{"name": n, "description": imgs[n].get("description", ""), "lparnum": imgs[n].get("lparnum", "")}
                        for n in self.image_order()],
@@ -216,6 +218,11 @@ class ResetProfiles:
         if not 0 <= delay <= MAX_LOAD_DELAY:
             raise ValueError("The load delay is 0 to 59 seconds or 1 to 100 minutes")
         entry = {"description": desc, "partitions": seen, "load_delay": delay}
+        iocds = str(body.get("iocds") or "").upper()
+        if iocds:
+            if iocds not in ("A0", "A1", "A2", "A3", "ACTIVE"):
+                raise ValueError("The IOCDS is A0-A3, or ACTIVE for the active IOCDS")
+            entry["iocds"] = iocds
         from .shared_io import parse
         shared = parse(body.get("shared_io"), images)
         if shared:
@@ -307,13 +314,40 @@ class ResetProfiles:
         await asyncio.gather(*(self.se.deactivate_image(img) for img in imgs))
         return [i.name for i in imgs]
 
+    def _iocds(self, name):
+        """(IOCDS slot or None, its built configuration) for a reset profile;
+        ValueError when it names one that cannot be used."""
+        slot = self.profiles()[name].get("iocds") or None
+        if slot == "ACTIVE":
+            slot = self.se.cpc.get("iocds_active")
+            if not slot:
+                raise ValueError(f"Reset profile {name} uses the active IOCDS, but there is none: "
+                                 "choose an IOCDS on its General page")
+        if not slot:
+            return None, None
+        cfg = self.se.io_config.slots[slot].get("config")
+        if not cfg:
+            raise ValueError(f"IOCDS {slot} has no data set. Build it in the Input/Output (I/O) Configuration task.")
+        return slot, cfg
+
     async def _por(self, tid, name, user):
         await self._event(tid, step=f"Power-on reset with reset profile {name}")
+        try:
+            slot, cfg = self._iocds(name)
+        except ValueError as e:
+            return False, str(e)
+        if slot:
+            await self._event(tid, step=f"Loading IOCDS {slot}")
         ended = await self._end_all(tid)
         if self.se.shared_io.running:
             await self._event(tid, step="Ending the shared I/O device controller")
             await self.se.shared_io.stop()
         shared = self.profiles()[name].get("shared_io")
+        if slot:
+            from .iocp import shared_io as iocds_shared
+            shared = iocds_shared(cfg, self.se.io_config.devmap, (shared or {}).get("port") or 3990)
+        self.se.cpc["iocds_active"] = slot
+        self.se.cpc["iocp_config"] = json.loads(json.dumps(cfg)) if cfg else None
         self.se.cpc["last_reset_profile"] = name
         self.se.cpc["last_reset_at"] = time.time()
         self.se.cpc["operating"] = True
@@ -328,6 +362,8 @@ class ResetProfiles:
             except RuntimeError as e:
                 return False, f"Power-on reset with reset profile {name} completed, but shared I/O did not start: {e}"
             note = f"; shared I/O: {len(shared['devices'])} devices on port {shared['port']}"
+        if slot:
+            note = f"; IOCDS {slot}" + note
         return True, (f"Power-on reset with reset profile {name} completed" +
                       (f"; images ended: {', '.join(ended)}" if ended else "") + note)
 
@@ -349,6 +385,12 @@ class ResetProfiles:
             if not ok:
                 return False, text
         parts = self.partitions(name)
+        cfg = self.se.io_config.active()
+        if cfg is not None:
+            missing = [n for n in parts if n not in cfg["partitions"]]
+            if missing:
+                notes.append(f"Not in IOCDS {self.se.cpc.get('iocds_active')}, not activated: {', '.join(missing)}")
+            parts = [n for n in parts if n in cfg["partitions"]]
         todo = [n for n in parts if not self.se.images[n].running]
         failed, loads, loaded = [], [], []
         for n in todo:
