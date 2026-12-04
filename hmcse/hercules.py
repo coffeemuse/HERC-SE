@@ -62,6 +62,9 @@ def build_config(profile: dict) -> str:
         # machine connects to it.
         f"CNSLPORT  127.0.0.1:{int(profile['cnslport'])}" if profile.get("cnslport") else "",
         "OSTAILOR  " + profile.get("ostailor", "LINUX"),
+        # Licensed mode (Hercules extension): RESTRICTED stops the CPs when a
+        # licensed operating system (z/OS, z/VM, z/VSE, z/TPF) starts.
+        "PGMPRDOS  " + ("LICENSED" if profile.get("pgmprdos") == "LICENSED" else "RESTRICTED"),
         *clock_offset(profile.get("time_offset")),
     ]
     lines = [l for l in lines if l]
@@ -113,6 +116,7 @@ class HerculesImage:
         self.cnslport = None
         self.console_sessions = {}   # kind -> user holding the console
         self.mounted = {}            # devnum -> file mounted by Mount Media since activation
+        self.removable = None        # the media library software assigned for the OS (sclproot), if any
         self.offline_chpids = set()  # channel paths configured off since activation
         self.osa_debug = set()       # OSA channel paths with the card trace on
         self.osa_disabled = set()    # OSA channel paths whose port is disabled
@@ -139,6 +143,7 @@ class HerculesImage:
             "disabled_wait": self.disabled_wait,
             "activated_at": self.activated_at,
             "address_match": self.addr_match,
+            "removable_media": self.removable if self.running else None,
         }
 
     def status_text(self) -> str:

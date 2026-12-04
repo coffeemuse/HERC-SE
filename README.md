@@ -83,7 +83,7 @@ area (right), with resizable borders.
 | Task list | Tasks | Hercules command used |
 |---|---|---|
 | Daily | Activate, Reset Normal, Deactivate, Start All, Stop All, Details (HMC: also Grouping) | starts/ends Hercules (for a CPC, per its reset profile), `sysreset`, `startall`, `stopall` |
-| CPC Recovery (HMC: Recovery) | Start All, Stop All, Reset Normal, Reset Clear, Load, Load from Removable Media or Server, Power-on Reset, PSW Restart, Interrupt (HMC: also the integrated consoles, Single Object Operations) | `sysclear`, `iplc`/`ipl`, `store`, `sclproot`, `restart`, `ext` |
+| CPC Recovery (HMC: Recovery) | Start All, Stop All, Reset Normal, Reset Clear, Load, Load from Removable Media or Server, Change Removable Media, Power-on Reset, PSW Restart, Interrupt (HMC: also the integrated consoles, Single Object Operations) | `sysclear`, `iplc`/`ipl`, `store`, `sclproot`, `restart`, `ext` |
 | CPC Operational Customization | Customize Activation Profiles, New Image Profile, Logical Processor Add, Automatic Activation, Customize Scheduled Operations, Export/Import Profile Data | generates `hercules.cnf`; `maxcpu`, `engines`, `cf` |
 | CPC Configuration (HMC: Configuration) | Details (SE), System I/O Configuration Analyzer | `devlist` |
 | CP Toolbox (SE) | Start, Stop (single CPs), Alter/Display, Store Status, PSW Restart, Interrupt, Stop on CP Address Match, Hercules Command | `cpu`, `start`, `stop`, `psw`, `gpr`, `cr`, `r`, `v`, `store`, `b`, `s-` |
@@ -183,6 +183,15 @@ Every task list also has Hardware Messages and Operating System Messages.
   effect at the next activation.
 
   ![Time Offset page](screenshots/51-time-offset.png)
+
+* **Licensed mode** (image profile, General page; a Hercules extension). By
+  default Hercules runs a partition in restricted mode (`PGMPRDOS RESTRICTED`):
+  when a licensed IBM operating system (z/OS or OS/390, z/VM, z/VSE, z/TPF)
+  starts, Hercules stops all its processors (HHC00131). *Licensed mode* writes
+  `PGMPRDOS LICENSED` to the image's `hercules.cnf`, so that partition may run
+  them; each partition has its own setting, and it takes effect at the next
+  activation. Turn it on only if you hold a license to run the operating
+  system on this machine. Linux and other free systems run in either mode.
 
 * **Stop on CP Address Match** (System Programmer; CP Toolbox) stops all CPs
   of the image when a CP is about to run an instruction at a main storage
@@ -405,7 +414,7 @@ setup creates five default user IDs, each with the user role of the same name:
 |---|---|---|---|
 | OPERATOR | PASSWORD | Operator | Messages, Activate, Deactivate, Reset Normal/Clear, Load, Mount Media, Storage Information, integrated consoles, view activation profiles |
 | ADVANCED | PASSWORD | Advanced Operator | Operator tasks, plus Start/Stop All, PSW Restart, Interrupt, CP Start/Stop, Object Locking Settings |
-| SYSPROG | PASSWORD | System Programmer | Advanced Operator tasks, plus Customize/Delete Activation Profiles (with the partition time offset), Media Library, Store Status, Power-on Reset, Automatic Activation, Customize Scheduled Operations, Export/Import Profile Data, Backup Critical Data (and Console Data, HMC), Alter/Display, Stop on CP Address Match, Logical Processor Add, Load from Removable Media or Server, System I/O Configuration Analyzer, Hercules commands, OSA Advanced Facilities (with OSA/SF and OSA-ICC), Grouping, SE API token, View Security Logs, Configure 3270 Emulators (HMC) |
+| SYSPROG | PASSWORD | System Programmer | Advanced Operator tasks, plus Customize/Delete Activation Profiles (with the partition time offset), Media Library, Store Status, Power-on Reset, Automatic Activation, Customize Scheduled Operations, Export/Import Profile Data, Backup Critical Data (and Console Data, HMC), Alter/Display, Stop on CP Address Match, Logical Processor Add, Load from Removable Media or Server, Change Removable Media, System I/O Configuration Analyzer, Hercules commands, OSA Advanced Facilities (with OSA/SF and OSA-ICC), Grouping, SE API token, View Security Logs, Configure 3270 Emulators (HMC) |
 | ACSADMIN | PASSWORD | Access Administrator | User Profiles, Password Profiles, Create Welcome Text, View Security Logs, Add/Change/Remove Object Definition, Grouping, SE API token. It cannot operate the hardware. |
 | SERVICE | SERVMODE | Service Representative | Hardware tasks as the system programmer, except customizing profiles and Grouping; Add and Change Object Definition, Restore Critical Data, View Security Logs |
 
@@ -656,6 +665,22 @@ The HMC passes everything through to the right SE, streaming large files.
   load. There is no FTP source: put the files in the media library instead.
 
   ![Load from Removable Media or Server](screenshots/39-load-media.png)
+
+* **Change Removable Media** (System Programmer, Service; Recovery, on an active
+  image; SE and HMC): changes the disc in an image's virtual DVD drive while it
+  runs, as an operator does when an installer asks for the next DVD. For
+  example, a z/VM installation loaded from the base product media asks for the
+  RSU media: select the RSU's ISO image in the media library and click
+  *Change*. The SE unpacks it as for a load and points the image's SCLP disk I/O
+  at it (`sclproot <data>/software/<name>`); the image is not loaded again, and
+  the operating system reads the new media the next time it reads the drive.
+  *Remove* takes the media out (`sclproot NONE`). The window shows which media
+  is in the drive: the one Load from Removable Media or Server assigned, or
+  the last one changed to. The media stays assigned until it is removed, the
+  image is deactivated, or it is loaded from removable media without
+  *assign*. Each change is a hardware message (SE0080I) and a console event.
+
+  ![Change Removable Media](screenshots/80-change-removable-media.png)
 
 Who can do what follows Access Removable Media in the guide: System Programmer and
 Service Representative manage the library; the Operator roles can also mount and

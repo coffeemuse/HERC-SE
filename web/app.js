@@ -925,7 +925,7 @@ const MSG = ["hwmsg", "osmsg"];
 const TASK_LISTS = {
   se: {
     daily: { name: "Daily", tasks: [...MSG, "activate", "reset_normal", "deactivate", "start_all", "stop_all", "details"] },
-    recovery: { name: "CPC Recovery", tasks: [...MSG, "start_all", "stop_all", "reset_normal", "reset_clear", "load", "load_media", "mount", "power_on_reset", "psw_restart", "interrupt"] },
+    recovery: { name: "CPC Recovery", tasks: [...MSG, "start_all", "stop_all", "reset_normal", "reset_clear", "load", "load_media", "change_media", "mount", "power_on_reset", "psw_restart", "interrupt"] },
     custom: { name: "CPC Operational Customization", tasks: [...MSG, "profiles", "new_profile", "lp_add", "auto_activation", "scheduled_operations", "profile_data", "osa_facilities"] },
     config: { name: "CPC Configuration", tasks: [...MSG, "details", "media_library", "shadow_files", "sioc", "storage_info", "shared_io", "io_config"] },
     chpid: { name: "CHPID Operations", tasks: [...MSG, "configure_chpid", "chpid_pd", "osa_facilities", "details"] },
@@ -936,7 +936,7 @@ const TASK_LISTS = {
   },
   hmc: {
     daily: { name: "Daily", tasks: [...MSG, "activate", "reset_normal", "deactivate", "start_all", "stop_all", "grouping", "details"] },
-    recovery: { name: "Recovery", tasks: [...MSG, "console3270", "consoleAscii", "load", "load_media", "mount", "power_on_reset", "psw_restart", "reset_clear", "reset_normal", "single_object", "start_all", "stop_all", "interrupt"] },
+    recovery: { name: "Recovery", tasks: [...MSG, "console3270", "consoleAscii", "load", "load_media", "change_media", "mount", "power_on_reset", "psw_restart", "reset_clear", "reset_normal", "single_object", "start_all", "stop_all", "interrupt"] },
     custom: { name: "Operational Customization", tasks: [...MSG, "profiles", "new_profile", "lp_add", "auto_activation", "scheduled_operations", "profile_data", "media_library", "shadow_files", "osa_facilities"] },
     chpid: { name: "CHPID Operations", tasks: [...MSG, "configure_chpid", "chpid_pd", "osa_facilities", "details"] },
     change: { name: "Change Management", tasks: [...MSG, "system_info"] },
@@ -984,6 +984,7 @@ const TASKS = {
   grouping: { label: "Grouping", icon: ICONS.grouping, target: "both", help: "Create, change or delete user-defined groups of CPCs and images" },
   console3270: { label: "Integrated 3270 Console", icon: ICONS.console3270, target: "image", hmcOnly: true, help: "The image's integrated 3270 console (the SCLP 3270 interface, Hercules' SYSG device), through the SE (one per image)" },
   consoleAscii: { label: "Integrated ASCII Console", icon: ICONS.consoleAscii, target: "image", hmcOnly: true, help: "The image's integrated ASCII console (the SCLP ASCII interface, SYSC), through the SE (one per image). Hercules has no SYSC device yet, so a 3215 or 1052 line-mode console stands in for it" },
+  change_media: { label: "Change Removable Media", icon: ICONS.loadMedia, target: "image", help: "Put other software of the media library in the virtual DVD drive of an active image (the media assigned for the operating system's use), for example the z/VM RSU when the installation asks for it, or take the media out. The image is not loaded again." },
   load_media: { label: "Load from Removable Media or Server", icon: ICONS.loadMedia, target: "image", help: "Load system software or a utility program from software in the media library: an ISO image of a CD/DVD, or an archive, with .ins files. Optionally assign the media for the operating system's use (SCLP disk I/O)." },
   lp_add: { label: "Logical Processor Add", icon: ICONS.cpAdd, target: "image", help: "Add initial or reserved processors (CPs, zIIPs, IFLs, ICFs, and zAAPs where the machine has them) to an image: on the running system without reactivating it, in its activation profile, or both" },
   store_status: { label: "Store Status", icon: ICONS.store, target: ["image", "cp"], action: "store_status", help: "Store CP status at the save areas" },
@@ -1052,7 +1053,7 @@ async function runTask(id, sel = selected()) {
   }
   ({ single_object: singleObject, add_object: addObject, change_object: (sel) => sel.filter((o) => o.kind === "cpc").forEach((o) => changeObject(o.cpc.id.split(":")[0])), remove_object: objectDefs, hwmsg: openHwMessages, osmsg: openOsMessages,
      console3270: (s) => openConsoles(s, "3270"), consoleAscii: (s) => openConsoles(s, "ascii"), grouping: groupingTask,
-     load: openLoad, load_media: openLoadMedia, lp_add: openLpAdd, details: openDetails, mount: mountMedia, media_library: mediaLibrary,
+     load: openLoad, load_media: openLoadMedia, change_media: openChangeMedia, lp_add: openLpAdd, details: openDetails, mount: mountMedia, media_library: mediaLibrary,
      configure_chpid: configureChpids, osa_facilities: (s) => osaFacilities(s), chpid_pd: (s) => s.forEach((o) => chpidDetails(o, true)), system_info: systemInfo, storage_info: storageInfo, shared_io: sharedIoWindow, io_config: ioConfigWindow, global_osa: globalOsaStatus, shadow_files: (sel) => sel.filter((o) => o.kind === "image").forEach((o) => shadowFiles(o.cpc, o.image.name)), activity: openActivity, activity_profiles: (sel) => sel.filter((o) => o.kind === "cpc").forEach((o) => activityProfiles(o.cpc)), monitors_dashboard: monitorsDashboard, sioc: (sel) => sel.forEach((o) => siocAnalyzer(o.cpc)),
      power_on_reset: porWindow, auto_activation: autoActivation, scheduled_operations: scheduledOperations, profile_data: (sel) => sel.filter((o) => o.kind === "cpc").forEach((o) => profileData(o.cpc)),
      backup_critical: (sel) => sel.filter((o) => o.kind === "cpc").forEach((o) => backupWindow(o.cpc, false)),
@@ -1505,6 +1506,50 @@ function openLoadMedia(sel) {
         relock("load_media", [o]);
         progress(T, [o], () => runLoad(o, "load_media", { media, ins, assign: lib2.checked }, 600));
       }
+    }
+  }).catch((e) => showError(e.message, T));
+}
+
+// Change Removable Media: the virtual DVD drive of an active image.  The
+// media assigned for the operating system's use (Load from Removable Media
+// or Server, or this task) is changed to other software of the media
+// library, or taken out, while the image runs: as an operator changes the
+// disc in the drive when the operating system asks for the next one.
+function openChangeMedia(sel) {
+  const objs = expandImages(sel);
+  const T = "Change Removable Media";
+  if (objs.length !== 1) return showError("Select one image.", T);
+  const o = objs[0];
+  const live = () => S.cpcs.find((c) => c.id === o.cpc.id)?.images.find((i) => i.name === o.image.name) || o.image;
+  if (live().state !== "active")
+    return showError(`Image ${o.image.name} is not active: activate it, then use Load from Removable Media or Server.`, T);
+  api("GET", `/api/cpcs/${encodeURIComponent(o.cpc.id)}/media`).then((lib) => {
+    const soft = lib.files.filter((f) => f.kind === "software");
+    const cur = live().removable_media || "";
+    const pick = h("select", { size: 8, style: { width: "100%" } },
+      soft.map((f, i) => h("option", { value: f.name, selected: cur ? f.name === cur : i === 0 }, `${f.name}  (${fmtSize(f.size)})${f.name === cur ? "  - in the drive" : ""}`)));
+    const win = WM.create({
+      title: `${T} - ${objName(o)}`, width: 560, height: 420, icon: ICONS.loadMedia,
+      content: (c) => c.append(
+        kv([["Image:", objName(o)], ["Media in the drive:", cur || "None"]]),
+        h("p", {}, "Select the media to put in the image's drive (software in the media library):"),
+        soft.length ? pick : h("p", { class: "hint" }, "There is no software in the media library. Upload an ISO image or an archive with the Media Library task."),
+        h("p", { class: "hint" }, "The operating system reads the new media the next time it reads the drive; the image is not loaded again. " +
+          "The media stays assigned for the operating system's use until it is removed, the image is deactivated, or it is loaded without assigning media."),
+        h("div", { style: { flex: 1 } }),
+        h("div", { class: "buttons right" },
+          h("button", { class: "default", onclick: () => go(pick.value), disabled: !soft.length }, "Change"),
+          h("button", { onclick: () => go(""), disabled: !cur }, "Remove"),
+          h("button", { onclick: () => win.close() }, "Cancel"))),
+    });
+    async function go(media) {
+      if (media === undefined || (media && media === cur && !(await messageBox(T, `${media} is already in the drive. Put it in again?`, [["Yes", true], ["No", false]])))) return;
+      win.close();
+      progress(T, [o], async (x, say) => {
+        if (media) say(`Reading ${media}...`);
+        const r = await api("POST", imgPath(o.cpc.id, o.image.name, "actions/change_media"), { media });
+        return r.media ? `${r.media} is in the drive` : "The drive is empty";
+      });
     }
   }).catch((e) => showError(e.message, T));
 }
@@ -4675,6 +4720,7 @@ async function profileWindow(cpc, name, isNew) {
   const f = {
     desc: T("p-desc", prof.description, { style: { width: "100%" }, maxlength: 64 }),
     lparnum: T("p-lparnum", prof.lparnum, { maxlength: 2, style: { width: "4em" } }),
+    licensed: h("input", { id: "p-lic", type: "checkbox", checked: prof.pgmprdos === "LICENSED" }),
     ostailor: h("select", { id: "p-ost" }, ["LINUX", "OS/390", "Z/OS", "VSE", "VM", "Z/VM", "QUIET", "NULL"].map((v) => h("option", { selected: v === prof.ostailor }, v))),
     arch: h("select", { id: "p-arch" }, ["z/Arch", "ESA/390", "S/370"].map((v) => h("option", { selected: v === prof.archmode }, v))),
     pmode: h("select", { id: "p-mode" }, Object.keys(PMODES).map((v) => h("option", { selected: v === (prof.mode || "ESA/390") }, v))),
@@ -4736,6 +4782,8 @@ async function profileWindow(cpc, name, isNew) {
     { title: "General", el: h("div", { class: "form" }, ...field("Profile name", h("b", {}, name)), ...field("Description", f.desc),
         ...field("Partition number", f.lparnum, "hex, 01-7F"), ...field("Mode", f.pmode, "decides the processor types"),
         ...field("Operating system", f.ostailor, "tailors Hercules tracing"),
+        ...field("Licensed mode", h("label", {}, f.licensed, " Run licensed operating systems (z/OS, z/VM, z/VSE, z/TPF)"),
+          "Hercules extension (PGMPRDOS LICENSED). Off, Hercules stops the partition's processors when such a system starts. Turn it on only if you hold a license to run that system here; it takes effect at the next activation."),
         h("div", {}, "Clock type assignment"), h("div", {},
           h("label", { style: { display: "block" } }, clockStd, " Standard time of day"),
           h("label", { style: { display: "block" } }, clockOff, " Logical partition time offset"))) },
@@ -4777,6 +4825,7 @@ async function profileWindow(cpc, name, isNew) {
   async function save() {
     const body = {
       description: f.desc.value, lparnum: f.lparnum.value, ostailor: f.ostailor.value, archmode: f.arch.value,
+      pgmprdos: f.licensed.checked ? "LICENSED" : "RESTRICTED",
       mode: f.pmode.value, processors: Object.assign(ptEmpty(), Object.fromEntries(Object.entries(procIn).map(([t, [a, b]]) => [t, [+a.value || 0, +b.value || 0]]))),
       cpumodel: f.model.value, mainsize: +f.mainsize.value,
       load: { address: f.ldaddr.value, loadparm: f.ldlp.value, parm: f.ldparm.value, clear: f.ldclear.checked,
