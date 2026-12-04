@@ -32,7 +32,8 @@ Set `HERCULES_BIN` if Hercules is installed somewhere else.
 1. **On each Hercules server**, run `./se.sh` (options: `--port 9950`,
    `--config ~/.hmcse/se_config.json`, `--data ~/.hmcse/se_data`). On first start
    it prints a **setup key**. Open `http://server:9950/`, enter the key, and name
-   the CPC (name, machine type, model, serial). Setup creates the default user
+   the CPC (name, machine type, model, serial; the name defaults to the serial
+   number, which Hercules reports as `CPUSERIAL`). Setup creates the default user
    IDs (see *User IDs and roles* below). The last page shows the SE's **API token**.
 2. **On the HMC machine**, run `./hmc.sh`, open `http://hmc:9960/`, and enter the
    setup key it printed.

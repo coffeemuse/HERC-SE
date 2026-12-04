@@ -281,9 +281,12 @@ function setupWindow(product) {
   const inp = (id, val = "", type = "text") => h("input", { id, type, value: val, autocomplete: "off" });
   const f = {
     key: inp("su-key"), console: inp("su-console", se ? "" : "HMC1"),
-    cpc: inp("su-cpc", "CPC1"), type: inp("su-type", "3906"), model: inp("su-model", "M01"), serial: inp("su-serial", ""),
+    cpc: inp("su-cpc", ""), type: inp("su-type", "3906"), model: inp("su-model", "M01"), serial: inp("su-serial", ""),
     pw: inp("su-pw", "", "password"), pw2: inp("su-pw2", "", "password"),
   };
+  // The CPC name defaults to the serial number (Hercules' CPUSERIAL).
+  const nameHint = () => { f.cpc.placeholder = f.serial.value.trim().toUpperCase() || "the serial number"; };
+  f.serial.addEventListener("input", nameHint); nameHint();
   const err = h("div", { class: "error" });
   const win = WM.create({
     title: `${product} Initial Setup`, width: 560, height: se ? 640 : 510, noClose: true, noMin: true,
@@ -297,7 +300,7 @@ function setupWindow(product) {
           ...field("Console name", f.console, se ? "e.g. CPC1SE" : "e.g. HMC1"),
           ...(se ? [
             h("div", { class: "full" }, h("b", {}, "Central Processor Complex")),
-            ...field("CPC name", f.cpc, "1-8 characters"),
+            ...field("CPC name", f.cpc, "1-8 characters; blank for the serial number"),
             ...field("Machine type", f.type, "reported in the CPU ID, e.g. 3906"),
             ...field("Model", f.model),
             ...field("Serial number", f.serial, "6 hex digits; blank for random"),

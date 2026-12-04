@@ -300,12 +300,13 @@ class SupportElement:
         body = await request.json()
         common.check_setup_key(body)
         cpc = body.get("cpc", {})
-        name = clean(cpc.get("name", ""), "CPC name", 8).upper()
-        if not NAME_RE.match(name):
-            return web.json_response({"error": "CPC name must be 1-8 letters or digits"}, status=400)
         serial = clean(cpc.get("serial", ""), "Serial", 6).upper() or secrets.token_hex(3).upper()
         if not re.match(r"^[0-9A-F]{6}$", serial):
             return web.json_response({"error": "Serial number must be 6 hexadecimal digits"}, status=400)
+        # The CPC name defaults to the serial number (Hercules' CPUSERIAL).
+        name = clean(cpc.get("name", ""), "CPC name", 8).upper() or serial
+        if not NAME_RE.match(name):
+            return web.json_response({"error": "CPC name must be 1-8 letters or digits"}, status=400)
         common.default_users(self.config, body.get("password", ""))
         self.config.data.update({
             "console_name": clean(body.get("console_name", "") or name + "SE", "Console name", 16).upper(),
