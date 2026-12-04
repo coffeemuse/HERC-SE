@@ -113,6 +113,7 @@ class HerculesImage:
         self.cnslport = None
         self.console_sessions = {}   # kind -> user holding the console
         self.mounted = {}            # devnum -> file mounted by Mount Media since activation
+        self.removable = None        # the media library software assigned for the OS (sclproot), if any
         self.offline_chpids = set()  # channel paths configured off since activation
         self.osa_debug = set()       # OSA channel paths with the card trace on
         self.osa_disabled = set()    # OSA channel paths whose port is disabled
@@ -139,6 +140,7 @@ class HerculesImage:
             "disabled_wait": self.disabled_wait,
             "activated_at": self.activated_at,
             "address_match": self.addr_match,
+            "removable_media": self.removable if self.running else None,
         }
 
     def status_text(self) -> str:

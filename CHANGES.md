@@ -23,6 +23,7 @@ their own version under Console Actions → What's New.
 - Export/Import Profile Data, and Backup / Restore Critical Data.
 - Logical partition time offset (Clock type assignment and Time Offset page).
 - Load: store status and a time-out value; Load from Removable Media or Server.
+- Change Removable Media: swap the software in an active image's virtual DVD drive (sclproot), for example to the z/VM RSU media when the installation asks for it, without loading again.
 - Logical Processor Add, and Stop on CP Address Match in the CP Toolbox.
 - Change Object Definition (HMC): a defined CPC's SE address, API token or name.
 - Storage Information and Global OSA Status on the SE.
