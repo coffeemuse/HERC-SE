@@ -86,6 +86,30 @@ const SHOTS = {
     await p.selectOption(`${last} select`, "zvm-rsu.tar");
     await p.waitForTimeout(300);
   }],
+  "81-ctc-page": [SE, async (p) => {
+    await p.evaluate(`profileWindow(${cpc("03E5DE")}, "LINUX01", false)`);
+    await p.waitForTimeout(1200);
+    await p.click(`${last} .nb-tab >> text=CTC`);
+    await p.waitForTimeout(300);
+  }],
+  "82-ctc-connections": [HMC, async (p) => {
+    await p.evaluate("ctcConnections()");
+    await p.waitForTimeout(1500);
+    await p.click(`${last} tbody tr`);
+    await p.waitForTimeout(200);
+  }],
+  "83-shared-osa-port": [SE2, async (p) => {
+    await p.evaluate(`osaSharedPort(${chan("0714C7", "PRODA", "D0")})`);
+    await p.waitForTimeout(1500);
+  }],
+  "84-shared-osa-oat": [SE2, async (p) => {
+    await p.evaluate(`osaEditOat(${chan("0714C7", "PRODB", "D0")})`);
+    await p.waitForTimeout(1500);
+  }],
+  "85-shared-tape": [SE2, async (p) => {
+    await p.evaluate(`mountWindow(${image("0714C7", "PRODB")})`);
+    await p.waitForTimeout(3000);
+  }],
 };
 
 async function logon(browser, url) {

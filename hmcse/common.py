@@ -74,6 +74,8 @@ TASK_ROLES = {
     "io_config": _SYS,                      # Input/Output (I/O) Configuration: IOCDS (SE, CPC Configuration)
     "shared_dasd": _SYS,                    # HMC Shared DASD Server (Hercules extension): view
     "shared_dasd_change": {_S},             # ... and change, start, stop
+    "ctc_connections": _SYS,                # HMC CTC Connections between CPCs (Hercules extension): view
+    "ctc_connections_change": {_S},         # ... and change
     "shared_io": _OPS,                      # Shared I/O device controller (SE, CPC Configuration)
     "storage_info": _OPS,                   # Storage Information (SE, CPC Configuration)
     "osa_facilities": _SYS,                 # OSA Advanced Facilities
@@ -113,6 +115,7 @@ ACTION_TASK = {
     "osa_trace": "osa_facilities", "osa_mac": "osa_facilities",
     "osa_read_trace": "osa_facilities", "osa_port": "osa_facilities", "osa_diag": "osa_facilities",
     "osa_mode": "osa_facilities", "osa_activate": "osa_facilities", "osa_reset": "osa_facilities",
+    "osa_shared": "osa_facilities",
     "osc_drop": "osa_facilities", "osc_logo": "osa_facilities", "osc_ping": "osa_facilities",
     "osc_query": "osa_facilities",
     "address_match": "address_match",

@@ -18,6 +18,7 @@ from . import backup, common, netdiag
 from .common import ACTION_TASK, Console, ConfigFile
 from .console import TelnetConsole
 from .hmc_shared import SharedDasdServer
+from .ctc import HmcCtc
 
 HOST_RE = re.compile(r"^(?=.{1,253}$)[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$")
 
@@ -75,6 +76,7 @@ class SELink:
                     await self.refresh()
                     await self.hmc.publish_inventory()
                     asyncio.create_task(self.hmc.shared.push(self))
+                    asyncio.create_task(self.hmc.ctc.push(force=True))
                     if self.lost:
                         self.lost = False
                         await self.hmc.console.console_message(
@@ -89,9 +91,14 @@ class SELink:
                         if event.get("type") == "hmc_shared_tunnel":
                             asyncio.create_task(self.hmc.shared.tunnel(self, event))
                             continue
+                        if event.get("type") == "ctc_tunnel":
+                            asyncio.create_task(self.hmc.ctc.tunnel(self, event))
+                            continue
                         event["se"] = self.d["id"]
                         if event.get("type") in ("status", "inventory"):
                             self._apply(event)
+                            if self.hmc.ctc.cfg["pairs"]:
+                                asyncio.create_task(self.hmc.ctc.push())     # a CTC partner's state
                         if event.get("type") == "inventory":
                             names = {c["name"] for c in self.cpcs}
                             await self.refresh()
@@ -106,6 +113,8 @@ class SELink:
             self.reachable = False
             if was:
                 await self.hmc.publish_inventory()
+                self.hmc.ctc.lost(self)
+                asyncio.create_task(self.hmc.ctc.push())
             if not self.lost:
                 self.lost = True
                 await self.hmc.console.console_message(
@@ -134,6 +143,7 @@ class HMC:
         self.links: dict[str, SELink] = {}
         self.http: aiohttp.ClientSession | None = None
         self.shared = SharedDasdServer(self)
+        self.ctc = HmcCtc(self)
 
     def cpc_list(self) -> list[dict]:
         out = []
@@ -200,6 +210,7 @@ class HMC:
         r.add_post("/api/cpcs/{cpc}/restore", self.cpc_backup)
         self.backup.routes(r)
         self.shared.routes(r)
+        self.ctc.routes(r)
         r.add_route("*", "/api/cpcs/{cpc}/media", self.media)
         r.add_route("*", "/api/cpcs/{cpc}/media/{name}", self.media)
         r.add_get("/api/cpcs/{cpc}/media/{name}/ins", self.media_ins)
@@ -664,6 +675,7 @@ class HMC:
         if link:
             link.task.cancel()
             await self.shared.withdraw(link)
+            await self.ctc.withdraw(link)
         self.console.log_event(user, f"Removed object definition {id_}")
         await self.publish_inventory()
         return web.json_response({"ok": True})

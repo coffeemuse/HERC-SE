@@ -1,0 +1,21 @@
+*  HERC-SE example: CTC connections between two partitions (FICON CTC)
+*  Each partition's FCTC control unit has CUADD= the MIF image ID of the
+*  partition at the other end; devices with the same unit address pair up:
+*  PRODA 4000-4003 <-> PRODB 4100-4103.
+         ID    MSG1='CTCPAIR Two partitions joined by FCTC',                   *
+               MSG2='Example IOCDS for HERC-SE',SYSTEM=(2828,1)
+         RESOURCE PARTITION=((CSS(0),(PRODA,1),(PRODB,2)))
+         CHPID PATH=(CSS(0),05),SHARED,TYPE=CNC
+         CHPID PATH=(CSS(0),40),SHARED,PART=((PRODA,PRODB)),TYPE=FC
+         CNTLUNIT CUNUMBR=000C,PATH=((CSS(0),05)),UNIT=3505
+         IODEVICE ADDRESS=0009,CUNUMBR=000C,UNIT=3215
+*  PRODA's end: control unit address 2 is PRODB's MIF image ID
+         CNTLUNIT CUNUMBR=4000,PATH=((CSS(0),40)),UNIT=FCTC,CUADD=2,       *
+               UNITADD=((00,4))
+         IODEVICE ADDRESS=(4000,4),CUNUMBR=4000,UNIT=FCTC,UNITADD=00,       *
+               PART=(PRODA)
+*  PRODB's end: control unit address 1 is PRODA's MIF image ID
+         CNTLUNIT CUNUMBR=4100,PATH=((CSS(0),40)),UNIT=FCTC,CUADD=1,       *
+               UNITADD=((00,4))
+         IODEVICE ADDRESS=(4100,4),CUNUMBR=4100,UNIT=FCTC,UNITADD=00,       *
+               PART=(PRODB)
