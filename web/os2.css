@@ -340,3 +340,9 @@ table.details td select, table.details td input[type=text] { font: inherit; }
 .nd-page pre { white-space: pre-wrap; word-break: break-word; }
 .nd-page .listbox { min-height: 0; overflow: auto; }
 .sec-bad td { color: #a00000; }
+.tip-icon svg { width: 48px; height: 48px; }
+.tip-text { margin: 0 0 10px; line-height: 1.4; }
+.wn-body { flex: 1; padding: 4px 10px; overflow: auto; background: #fff; }
+.wn-head { margin: 8px 0 4px; }
+.wn-list { margin: 0 0 6px; padding-left: 22px; }
+.wn-list li { margin: 2px 0; }

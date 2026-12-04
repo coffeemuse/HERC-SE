@@ -77,6 +77,7 @@ TASK_ROLES = {
     "console_info": _ALL,                   # View Console Information (console action)
     "network_diag": _ALL,                   # Network Diagnostic Information (console action)
     "security_log": {_S, _AC, _SV},         # View Security Logs (console action)
+    "whats_new": _ALL,                      # What's New, Tip of the Day (console actions)
     "add_object": {_AC, _SV}, "change_object": {_AC, _SV}, "remove_object": {_AC},
     # Console tasks
     "console_events": _ALL, "user_settings": _ALL, "change_password": _ALL,
@@ -171,6 +172,28 @@ class ConfigFile:
 
 
 STARTED = time.time()
+
+
+def whats_new(path: str | None = None) -> list[dict]:
+    """What's New: CHANGES.md as [{version, groups: [{title, items}]}],
+    newest first."""
+    path = path or os.path.join(os.path.dirname(WEB_DIR), "CHANGES.md")
+    out: list[dict] = []
+    try:
+        with open(path) as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return out
+    for line in lines:
+        if line.startswith("## "):
+            out.append({"version": line[3:].strip(), "groups": []})
+        elif line.startswith("### ") and out:
+            out[-1]["groups"].append({"title": line[4:].strip(), "items": []})
+        elif line.startswith("- ") and out:
+            if not out[-1]["groups"]:
+                out[-1]["groups"].append({"title": "", "items": []})
+            out[-1]["groups"][-1]["items"].append(line[2:].strip())
+    return out
 
 
 def console_info(console) -> dict:
@@ -608,6 +631,10 @@ class Console:
             self.require(request, "security_log")
             return web.json_response(list(self.security))
 
+        async def get_whats_new(request):
+            self.require(request, "whats_new")
+            return web.json_response({"version": __version__, "releases": whats_new()})
+
         async def console_events(request):
             self.require(request)
             return web.json_response(list(self.events))
@@ -637,6 +664,7 @@ class Console:
         app.router.add_post("/api/password", change_password)
         app.router.add_get("/api/console-events", console_events)
         app.router.add_get("/api/security-log", security_log)
+        app.router.add_get("/api/whats-new", get_whats_new)
         app.router.add_get("/api/users-tasks", users_tasks)
         app.router.add_put("/api/welcome-text", put_welcome)
         app.router.add_post("/api/messenger", messenger)

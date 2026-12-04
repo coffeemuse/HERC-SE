@@ -313,12 +313,18 @@ Every task list also has Hardware Messages and Operating System Messages.
   `~/.hmcse/se_config-security.log`), so it outlives a restart; at 1 MB it is
   moved to `.1` and a new one started. It is not part of a backup, and a
   restore leaves it as it is.
+* **Tip of the Day** (Console Actions, all users): a tip about the console
+  when you log on (a different one each day), with Previous and Next Tip.
+  Clear *Show tips at logon* to stop it; it is kept with your user settings.
+* **What's New** (Console Actions, all users): the changes in this console's
+  version, from `CHANGES.md`.
 
   | | |
   |---|---|
   | ![Users and Tasks](screenshots/54-users-tasks.png) | ![Welcome text on the logon window](screenshots/55-welcome-text.png) |
   | ![Console Messenger](screenshots/56-console-messenger.png) | ![View Console Information](screenshots/57-console-info.png) |
   | ![Network Diagnostic Information](screenshots/58-network-diag.png) | ![View Security Logs](screenshots/59-security-logs.png) |
+  | ![Tip of the Day](screenshots/60-tip-of-the-day.png) | ![What's New](screenshots/61-whats-new.png) |
 * You cannot log off while task windows are open. Closing the workplace window
   logs off too, back to the logon window.
 * **Window List** (Ctrl+Esc, or Window List on any window's system menu), as on

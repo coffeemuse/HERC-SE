@@ -1,0 +1,39 @@
+# What's new in HERC-SE
+
+The Support Element and the Hardware Management Console show the section for
+their own version under Console Actions → What's New.
+
+## 1.2.0
+
+### Console actions
+- Users and Tasks: the users logged on to the console, since when, from where, and the task windows each has open; log off a session.
+- Create Welcome Text: a message and a classification label on the logon window (Access Administrator).
+- Console Messenger: chat with another user logged on to the same console, or broadcast to everyone logged on.
+- View Console Information: the console's code level, host and versions; on the SE its CPC and Hercules build, on the HMC the Support Elements it manages.
+- Network Diagnostic Information: ping another host, and the console's interfaces, addresses, routes, ARP cache and TCP connections.
+- View Security Logs: logons, failed logons, user and password changes and refused requests, with the address each came from.
+- Tip of the Day at logon, and this What's New window.
+- Backup Critical Console Data (HMC) and Configure 3270 Emulators (HMC).
+
+### CPCs and images
+- Reset profiles, Power-on Reset, and Activate / Deactivate of a whole CPC.
+- Processor types in the image profile: CPs, zAAPs, zIIPs, IFLs and ICFs, by partition mode.
+- Automatic Activation and Customize Scheduled Operations.
+- Export/Import Profile Data, and Backup / Restore Critical Data.
+- Logical partition time offset (Clock type assignment and Time Offset page).
+- Load: store status and a time-out value; Load from Removable Media or Server.
+- Logical Processor Add, and Stop on CP Address Match in the CP Toolbox.
+- Change Object Definition (HMC): a defined CPC's SE address, API token or name.
+
+### Channels, I/O and media
+- Channel paths (CHPIDs), Configure Channel Path On/Off and Channel Problem Determination.
+- OSA Advanced Facilities, OSA/SF and OSC (OSA-ICC) channels, with 3215 mode.
+- The Media Library, Mount Media and Add Device.
+- System I/O Configuration Analyzer, Monitors Dashboard and a reworked System Activity.
+- Integrated 3270 and ASCII Consoles (HMC).
+
+### Workplace
+- The classic style interface of the SE and HMC operations guides: Views, Work and Tasks areas, task ring, Books and Help.
+- Default user IDs and user roles; task lists and console actions show only what a user's roles allow.
+- Single Object Operations: the SE workplace inside the HMC.
+- Window List (Ctrl+Esc), User Settings, object locking and acceptable status.

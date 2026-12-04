@@ -467,7 +467,11 @@ function startWorkplace(product) {
   };
   setInterval(updateStatusLine, 1000);
   api("GET", "/api/acceptable-status").then((a) => { S.acceptable = a || {}; scheduleRender(); }).catch(() => {});
-  api("GET", "/api/user-settings").then((s) => { S.settings = s || {}; scheduleRender(); }).catch(() => {});
+  api("GET", "/api/user-settings").then((s) => {
+    S.settings = s || {}; scheduleRender();
+    // Tip of the Day at logon, unless the user turned it off.
+    if (!S.session.soo && !S.tipShown && can("whats_new") && setting("tips", true)) { S.tipShown = true; setTimeout(() => tipOfTheDay(true), 600); }
+  }).catch(() => {});
   loadGroups();
   api("GET", "/api/console/messages").then((m) => { S.conMsgs = m || []; scheduleRender(); }).catch(() => {});
   document.addEventListener("keydown", workplaceKey);
@@ -4725,6 +4729,7 @@ function consoleActions() {
   if (can("console_info")) a.push(["View Console Information", ICONS.consoleInfo, viewConsoleInfo]);
   if (can("network_diag")) a.push(["Network Diagnostic Information", ICONS.netDiag, networkDiag]);
   if (can("security_log")) a.push(["View Security Logs", ICONS.securityLog, viewSecurityLogs]);
+  if (can("whats_new")) a.push(["Tip of the Day", ICONS.tip, () => tipOfTheDay(false)], ["What's New", ICONS.whatsNew, whatsNew]);
   if (!S.session.soo) a.push(["Change Password", ICONS.key, changePassword]);
   if (can("user_profiles")) a.push(["User Profiles", ICONS.users, users]);
   if (settingsActions().length) a.push([settingsFolderName(), ICONS.settings, () => { S.consoleFolder = "settings"; render(); }]);
@@ -4863,6 +4868,69 @@ function groupingTask(sel) {
         h("button", { class: "default", onclick: () => win.close() }, "Close"))),
   });
   fill();
+}
+
+// Tip of the Day: a tip at logon (unless turned off) and from Console Actions.
+const TIPS = [
+  "Double-click a view in the Views area to change what the work area shows, or select it and press Enter.",
+  "Drag objects from the work area onto a task in the Tasks area to start the task on all of them.",
+  "Right-click an object for its details, a lock toggle and its task lists; right-click the work area to select or lock everything.",
+  "The task ring arrows at the bottom of the Tasks area step through the task lists.",
+  "Press Ctrl+Esc, or choose Window List from any window's system menu, to see every open window, minimized and hidden ones too.",
+  "User Settings (Console Actions) turns single object selection and hover help on or off, and sets the status colours or gray patterns.",
+  "Lock an object (Toggle lock, or Lock out disruptive tasks in its Details) so Activate, Deactivate, Load and the resets cannot be performed on it by mistake.",
+  "Set an object's acceptable status in its Details; Save as default applies it to every object of its kind.",
+  "The Exceptions view lists the objects whose status is not acceptable. The Views area turns red when a new exception appears.",
+  "Drag Help onto any icon to read about that object or task.",
+  "Books holds this console's guide and the Hercules manuals installed with it.",
+  "On the HMC, Single Object Operations opens the CPC's Support Element workplace in a window, with your HMC user roles.",
+  "Customize Scheduled Operations activates or deactivates a CPC at a set time, once or repeated.",
+  "Export/Import Profile Data saves a CPC's activation profiles to the SE's hard drive or a file, to restore them later or copy them to another CPC.",
+  "Users and Tasks shows who is logged on to this console, from where, and which task windows each has open.",
+  "Console Messenger chats with another user logged on to the same console, or broadcasts a message to all of them.",
+  "Network Diagnostic Information pings another host and shows this console's interfaces, routes and connections.",
+  "Mount Media mounts a tape or disk from the media library on a running image; upload files to the library by dragging them onto it.",
+  "System Activity and the Monitors Dashboard show each image's processor use and channel activity as it happens.",
+  "Closing the workplace window logs off, the same as Logoff in Console Actions.",
+];
+function tipOfTheDay(atLogon) {
+  if (WM.windows && [...WM.windows].some((w) => w.title === "Tip of the Day")) return;
+  let n = Math.floor(Date.now() / 86400000) % TIPS.length;
+  const text = h("p", { class: "tip-text" });
+  const num = h("span", { class: "hint" });
+  const show = () => { text.textContent = TIPS[n]; num.textContent = `Tip ${n + 1} of ${TIPS.length}`; };
+  const again = h("input", { type: "checkbox", id: "tip-again" });
+  again.checked = setting("tips", true);
+  again.onchange = () => { S.settings.tips = again.checked; saveSettings(); };
+  const win = WM.create({
+    title: "Tip of the Day", width: 480, height: 280, icon: ICONS.tip,
+    content: (c) => c.append(
+      h("div", { style: { display: "flex", gap: "12px", flex: 1 } }, h("div", { class: "tip-icon", html: ICONS.tip }),
+        h("div", { style: { flex: 1 } }, h("p", { style: { fontWeight: "bold", margin: "0 0 8px" } }, "Did you know..."), text, num)),
+      h("div", { style: { display: "flex", alignItems: "center", gap: "6px" } }, again, h("label", { for: "tip-again" }, "Show tips at logon")),
+      h("div", { class: "buttons right" },
+        h("button", { onclick: () => { n = (n + TIPS.length - 1) % TIPS.length; show(); } }, "Previous Tip"),
+        h("button", { onclick: () => { n = (n + 1) % TIPS.length; show(); } }, "Next Tip"),
+        h("button", { class: "default", onclick: () => win.close() }, "Close"))),
+  });
+  show();
+}
+
+// What's New: the changes in this console's version, from CHANGES.md.
+async function whatsNew() {
+  const T = "What's New";
+  let r;
+  try { r = await api("GET", "/api/whats-new"); } catch (e) { return showError(e.message, T); }
+  const rel = r.releases.find((x) => x.version.split(" ")[0] === r.version) || r.releases[0];
+  const body = rel
+    ? rel.groups.flatMap((g) => [g.title ? h("h4", { class: "wn-head" }, g.title) : null, h("ul", { class: "wn-list" }, ...g.items.map((i) => h("li", {}, i)))]).filter(Boolean)
+    : [h("p", {}, "No list of changes is installed with this console.")];
+  const win = WM.create({
+    title: T, width: 640, height: 500, icon: ICONS.whatsNew,
+    content: (c) => c.append(h("p", { style: { margin: "0 0 6px" } }, `New in HERC-SE ${r.version}:`),
+      h("div", { class: "listbox sunken wn-body" }, ...body),
+      h("div", { class: "buttons right" }, h("button", { class: "default", onclick: () => win.close() }, "OK"))),
+  });
 }
 
 // View Security Logs: logons, failed logons and security changes on this
