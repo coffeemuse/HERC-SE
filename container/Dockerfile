@@ -54,7 +54,14 @@ RUN sed -i 's/^    addr.sin_addr.s_addr = htonl( INADDR_ANY );$/    addr.sin_add
 # mode: Interrupted system call").  Wait again instead.
 RUN sed -i 's/^        rc = select (ifd\[1\]+1, &selset, NULL, NULL, &tv);$/        do { FD_ZERO (\&selset); FD_SET (ifd[1], \&selset); rc = select (ifd[1]+1, \&selset, NULL, NULL, \&tv); } while (rc < 0 \&\& errno == EINTR);/' tuntap.c && \
     grep -q 'while (rc < 0 && errno == EINTR)' tuntap.c
-RUN ./autogen.sh && ./configure --prefix=/opt/hercules --enable-extpkgs=/opt/extpkgs && \
+# Hercules' own build optimizes for the CPU that builds it (-march=native), so
+# the image crashed with SIGILL (Hercules ended, rc=-4) on older CPUs, such as
+# a GNS3 VM's.  Build for the architecture's baseline instead, so the image
+# runs on any x86-64 (or ARM64) machine.  HERCULES_OPTIMIZATION=yes gives
+# Hercules' automatic flags back, for an image that runs only where it is built.
+ARG HERCULES_OPTIMIZATION="-O3 -fomit-frame-pointer"
+RUN ./autogen.sh && ./configure --prefix=/opt/hercules --enable-extpkgs=/opt/extpkgs \
+      --enable-optimization="$HERCULES_OPTIMIZATION" && \
     make -j"$(nproc)" && make install
 
 # ------------------------------------------------- test guest (optional)
