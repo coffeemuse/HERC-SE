@@ -5894,6 +5894,7 @@ function consoleActions() {
   if (can("console_defaults")) a.push(["Console Default User Settings", ICONS.usersettings, consoleDefaultSettings]);
   if (settingsActions().length) a.push([settingsFolderName(), ICONS.settings, () => { S.consoleFolder = "settings"; render(); }]);
   if (se && can("api_settings")) a.push(["SE API Token", ICONS.key, seToken]);
+  if (!se && can("api_settings")) a.push(["Customize API Settings", ICONS.key, customizeApiSettings]);
   if (!se && can("backup_console")) a.push(["Backup Critical Console Data", ICONS.backup, () => backupWindow(null, false)]);
   if (!se && can("shared_dasd")) a.push(["Shared DASD Server", ICONS.sharedDasd, sharedDasdServer]);
   if (!se && can("ctc_connections")) a.push(["CTC Connections", ICONS.ctc, ctcConnections]);
@@ -5977,6 +5978,54 @@ function userSettings() {
     content: (cl) => cl.append(nb.el, h("div", { class: "buttons right" },
       h("button", { class: "default", onclick: () => { apply(); win.close(); } }, "OK"),
       h("button", { onclick: apply }, "Apply"),
+      h("button", { onclick: () => win.close() }, "Cancel"))),
+  });
+}
+
+// Customize API Settings (HMC): the Web Services API (HMC 2.14.1, API version
+// 2.37) on its HTTPS port, the client addresses that may connect, and the
+// users who may use it.
+async function customizeApiSettings() {
+  const T = "Customize API Settings";
+  let r;
+  try { r = await api("GET", "/api/ws-api-settings"); } catch (e) { return showError(e.message, T); }
+  const enable = h("input", { type: "checkbox", checked: r.enabled });
+  const anyAddr = h("input", { type: "radio", name: "wsapi-addr", checked: !r.addresses.length });
+  const someAddr = h("input", { type: "radio", name: "wsapi-addr", checked: !!r.addresses.length });
+  const addrs = h("textarea", { rows: 4, style: { width: "100%" }, placeholder: "One address or network per line, e.g. 10.1.2.3 or 10.1.0.0/16" });
+  addrs.value = r.addresses.join("\n");
+  const boxes = r.all_users.map((u) => [u, h("input", { type: "checkbox", checked: r.users.includes(u) })]);
+  const state = h("p", { class: "hint" });
+  const show = (x) => state.replaceChildren(x.running ? `Running: HTTPS on port ${x.port}, ${x.sessions.length} API session(s).`
+    : x.enabled ? `Not running: ${x.error || "see the console's hardware messages"}` : `Disabled. When enabled, the API listens on HTTPS port ${x.port}.`);
+  show(r);
+  const nb = notebook([
+    { title: "Web Services", tab: "Web Services", el: h("div", {},
+      h("div", {}, h("label", {}, enable, "Enable the Web Services API")),
+      h("p", { class: "hint" }, "Programs manage the HMC's CPCs and partitions through the HMC Web Services API (as described for HMC 2.14.1, API version 2.37): " +
+        "logon sessions, CPC and partition properties, activation profiles, Activate, Deactivate, Load, Start, Stop, the resets and PSW Restart as jobs, " +
+        "and operating system commands and messages. It uses HTTPS; without a certificate of your own (--ws-api-cert), the HMC makes a self-signed one."),
+      state) },
+    { title: "Connection Rules", tab: "Connections", el: h("div", {},
+      h("div", {}, h("label", {}, anyAddr, "Accept connections from any address")),
+      h("div", {}, h("label", {}, someAddr, "Accept connections only from these addresses:")), addrs) },
+    { title: "User Access Administration", tab: "User Access", el: h("div", {},
+      h("p", {}, "Users allowed to use the Web Services API. What each may do is set by its user roles, as for its tasks on the console."),
+      h("div", { class: "listbox sunken", style: { padding: "4px" } }, ...boxes.map(([u, b]) => h("div", {}, h("label", {}, b, u))))) },
+  ]);
+  const save = async () => {
+    try {
+      const x = await api("PUT", "/api/ws-api-settings", { enabled: enable.checked, users: boxes.filter(([, b]) => b.checked).map(([u]) => u),
+        addresses: someAddr.checked ? addrs.value.split(/[\s,]+/).filter(Boolean) : [] });
+      show(x);
+      return true;
+    } catch (e) { showError(e.message, T); return false; }
+  };
+  const win = WM.create({
+    title: T, width: 620, height: 470, icon: ICONS.key,
+    content: (c) => c.append(nb.el, h("div", { class: "buttons right" },
+      h("button", { class: "default", onclick: async () => { if (await save()) win.close(); } }, "OK"),
+      h("button", { onclick: save }, "Apply"),
       h("button", { onclick: () => win.close() }, "Cancel"))),
   });
 }

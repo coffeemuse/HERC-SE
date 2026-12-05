@@ -475,6 +475,58 @@ columns.
 | ![Tree style: Systems Management on the HMC](screenshots/86-tree-systems.png) | ![Tree style: a CPC's partitions on the SE](screenshots/87-tree-partitions.png) |
 | ![Tree style: Tasks Index](screenshots/88-tree-tasks-index.png) | |
 
+### HMC Web Services API
+
+The HMC serves the **Web Services API** of the *Hardware Management Console Web
+Services API* reference (HMC 2.14.1, API version 2.37) for its CPCs, which run in
+classic (PR/SM) mode, so programs and tools written for an HMC can manage them.
+It is off until **Customize API Settings** (HMC console action, System Programmer
+or Access Administrator) enables it:
+
+* **Web Services:** enable it. It listens on HTTPS port 6794, as an HMC does
+  (`--ws-api-port` changes it). Without `--ws-api-cert` and `--ws-api-key`, the
+  HMC makes a self-signed certificate next to its configuration file (this needs
+  `openssl`), so clients must trust it or skip verification.
+* **Connections:** any address, or only the addresses and networks listed.
+* **User Access:** the users allowed to log on to the API. What each may do is
+  set by its user roles, as for the console's tasks; others get 403, reason 1.
+
+What it provides:
+
+| Area | Operations |
+|---|---|
+| General | Query API Version, Logon, Logoff, Get Notification Topics, Query Job Status, Delete Completed Job Status |
+| Console | Get Console Properties, List Permitted Logical Partitions, hardware messages |
+| CPC | List CPC Objects, Get CPC Properties, Activate CPC (with a reset profile), Deactivate CPC; list and get reset, image and load activation profiles |
+| Logical partition | List Logical Partitions of CPC, Get Logical Partition Properties, Activate, Deactivate, Load, Start, Stop, Reset Normal, Reset Clear, PSW Restart, Send OS Command, List OS Messages, hardware messages |
+
+It follows the reference's conventions: the `X-API-Session` header, JSON bodies
+checked field by field, the standard error body (`http-status`, `reason`,
+`message`, `request-method`, `request-uri`), and long operations returning a job
+(`202` with `job-uri`) that Query Job Status reports on. The operations that need
+`force` on an operating partition (Deactivate, Load, the resets) fail their job
+with 500, reason 263 without it, as on an HMC. Object ids are UUIDs that stay the
+same across restarts.
+
+For example, with IBM's Python client `zhmcclient`:
+
+```python
+import zhmcclient
+session = zhmcclient.Session("hmc.example", "SYSPROG", "PASSWORD", verify_cert=False)
+cpc = zhmcclient.Client(session).cpcs.find(name="03E5DE")
+lpar = cpc.lpars.find(name="TEST02")
+lpar.activate(wait_for_completion=True)
+lpar.load(load_address="0A80", wait_for_completion=True)
+```
+
+Not provided: JMS notifications (the topic names are returned, but there is no
+message broker), the metrics and inventory services, changing properties and
+profiles, DPM, ensembles, zBX, and the console's user management. Partitions
+report no operating system name, type or level, and Load needs a load address
+(the HMC does not keep the last one used).
+
+![Customize API Settings](screenshots/94-customize-api-settings.png)
+
 ## User IDs and roles
 
 As in the operations guides (Appendix A, *Tasks and default user IDs*), first-run
