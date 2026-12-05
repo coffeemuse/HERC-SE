@@ -55,13 +55,18 @@ function handleEvent(ev) {
   if (ev.type === "messenger") { messengerEvent(ev); return; }
   if (ev.type === "inventory") { refreshCpcs(); }
   else if (ev.type === "groups") { loadGroups(); }
+  else if (ev.type === "ui_style") {
+    const before = uiStyle();
+    S.session.ui_style = ev.ui_style;
+    if (uiStyle() !== before) rebuildWorkplace();
+  }
   else if (ev.type === "conmsg") { S.conMsgs.push(ev.msg); if (S.conMsgs.length > 500) S.conMsgs.shift(); S.conUnread++; scheduleRender(); }
   else if (ev.type === "status") {
     const cpc = S.cpcs.find((c) => c.id === evCpcId(ev));
     if (cpc) {
       const i = cpc.images.findIndex((x) => x.name === ev.image);
       if (i >= 0) {
-        const keep = { description: cpc.images[i].description, numcpu: cpc.images[i].numcpu, maxcpu: cpc.images[i].maxcpu, mainsize: cpc.images[i].mainsize, archmode: cpc.images[i].archmode, processors: cpc.images[i].processors, mode: cpc.images[i].mode };
+        const keep = { description: cpc.images[i].description, numcpu: cpc.images[i].numcpu, maxcpu: cpc.images[i].maxcpu, mainsize: cpc.images[i].mainsize, archmode: cpc.images[i].archmode, processors: cpc.images[i].processors, mode: cpc.images[i].mode, chpids: cpc.images[i].chpids };
         cpc.images[i] = Object.assign({}, ev.summary, keep);
       }
       cpc.status = cpcStatus(cpc);
@@ -404,63 +409,90 @@ const VIEWS = [
 
 let areas = {};
 
-function startWorkplace(product) {
+// The workplace window's contents in the user's style (User Settings > UI
+// Style): the classic workplace, or the tree style (tree.js).  The Access
+// Administrator sets the console's default style and whether users may change
+// theirs (Console Default User Settings).
+const consoleStyle = () => Object.assign({ default: "classic", allow: true }, S.session.ui_style || {});
+const uiStyle = () => {
+  const c = consoleStyle();
+  const mine = c.allow ? S.settings.style : null;
+  return (mine || c.default) === "tree" ? "tree" : "classic";
+};
+function buildWorkplace(c) {
+  c.replaceChildren();
+  c.className = "client";
+  if (uiStyle() === "tree") treeWorkplace(c);
+  else classicWorkplace(c);
+}
+function rebuildWorkplace() {
+  if (!S.workplace) return;
+  S.sel.clear();
+  buildWorkplace(S.workplace.client);
+  render();
+}
+
+function classicWorkplace(c) {
+  const saved = JSON.parse(localStorage.getItem("workplaceLayout") || "{}");
+    c.classList.add("workplace");
+    areas.views = h("div", { class: "area-body", onclick: () => { S.focusArea = "views"; } });
+    areas.workTitle = h("span");
+    areas.work = h("div", { class: "area-body watermarked", onclick: (e) => {
+      S.focusArea = "work";
+      if (e.target === areas.work && S.sel.size) { S.sel.clear(); render(); }
+    } });
+    areas.work.addEventListener("contextmenu", (e) => { e.preventDefault(); workMenu(e); });
+    areas.taskTitle = h("span");
+    areas.tasks = h("div", { class: "area-body watermarked", onclick: () => { S.focusArea = "tasks"; } });
+    areas.tasks.addEventListener("contextmenu", (e) => { e.preventDefault(); taskListMenu(e); });
+    const ring = h("div", { class: "task-ring" },
+      h("button", { class: "arrow", title: "Task ring backward", onclick: () => ringStep(-1) }, "◄"),
+      h("button", { class: "arrow", title: "Task ring forward", onclick: () => ringStep(1) }, "►"));
+    const left = h("div", { class: "wp-left" },
+      h("div", { class: "area views sunken", style: { height: (saved.views || 190) + "px" } },
+        h("div", { class: "area-title" }, h("span", {}, "Views")), areas.views),
+      h("div", { class: "splitter h" }),
+      h("div", { class: "area work sunken" }, h("div", { class: "area-title" }, areas.workTitle), areas.work));
+    const tasks = h("div", { class: "area tasks sunken", style: { width: (saved.tasks || 380) + "px" } },
+      h("div", { class: "area-title" }, areas.taskTitle), areas.tasks, ring);
+    c.append(left, h("div", { class: "splitter v" }), tasks);
+    // The borders between the three areas can be dragged.
+    const viewsArea = left.firstChild;
+    dragSplit(left.querySelector(".splitter.h"), (dx, dy, st) => { viewsArea.style.height = Math.max(90, st.h + dy) + "px"; },
+      () => ({ h: viewsArea.offsetHeight }));
+    dragSplit(c.querySelector(".splitter.v"), (dx, dy, st) => { tasks.style.width = Math.max(180, st.w - dx) + "px"; },
+      () => ({ w: tasks.offsetWidth }));
+    // Hints in the status line.
+    viewsArea.addEventListener("mouseenter", () => setHint("Change the contents of the work area by double-clicking on a view icon."));
+    left.lastChild.addEventListener("mouseenter", () => setHint(workHint()));
+    tasks.addEventListener("mouseenter", () => setHint("Select objects in the work area, then double-click a task or drag the objects onto it. Right-click for other task lists."));
+    function dragSplit(el, move, init) {
+      el.addEventListener("mousedown", (e) => {
+        e.preventDefault();
+        const sx = e.clientX, sy = e.clientY, st = init();
+        const mm = (ev) => move(ev.clientX - sx, ev.clientY - sy, st);
+        const mu = () => {
+          document.removeEventListener("mousemove", mm); document.removeEventListener("mouseup", mu);
+          localStorage.setItem("workplaceLayout", JSON.stringify({ views: viewsArea.offsetHeight, tasks: tasks.offsetWidth }));
+        };
+        document.addEventListener("mousemove", mm); document.addEventListener("mouseup", mu);
+      });
+    }
+}
+
+async function startWorkplace(product) {
+  // The user's settings come first: they choose the workplace's style.
+  try { S.settings = (await api("GET", "/api/user-settings")) || {}; } catch { /* the defaults */ }
   const v = S.session.version ? ` (Version ${S.session.version})` : "";
   const title = S.session.mode === "se"
     ? `${S.session.console_name || "SE"}: Support Element Workplace${v}`
     : `${S.session.console_name || "HMC"}: Hardware Management Console Workplace${v}`;
-  const saved = JSON.parse(localStorage.getItem("workplaceLayout") || "{}");
   S.workplace = WM.create({
     title, status: true, x: 0, y: 0, width: 4000, height: 4000, icon: ICONS.hmc, workplace: true,
     // Closing the workplace logs off (back to the logon window), with the
     // same checks as Logoff.
     onClose: () => { logoff(); return false; },
-    content: (c) => {
-      c.classList.add("workplace");
-      areas.views = h("div", { class: "area-body", onclick: () => { S.focusArea = "views"; } });
-      areas.workTitle = h("span");
-      areas.work = h("div", { class: "area-body watermarked", onclick: (e) => {
-        S.focusArea = "work";
-        if (e.target === areas.work && S.sel.size) { S.sel.clear(); render(); }
-      } });
-      areas.work.addEventListener("contextmenu", (e) => { e.preventDefault(); workMenu(e); });
-      areas.taskTitle = h("span");
-      areas.tasks = h("div", { class: "area-body watermarked", onclick: () => { S.focusArea = "tasks"; } });
-      areas.tasks.addEventListener("contextmenu", (e) => { e.preventDefault(); taskListMenu(e); });
-      const ring = h("div", { class: "task-ring" },
-        h("button", { class: "arrow", title: "Task ring backward", onclick: () => ringStep(-1) }, "◄"),
-        h("button", { class: "arrow", title: "Task ring forward", onclick: () => ringStep(1) }, "►"));
-      const left = h("div", { class: "wp-left" },
-        h("div", { class: "area views sunken", style: { height: (saved.views || 190) + "px" } },
-          h("div", { class: "area-title" }, h("span", {}, "Views")), areas.views),
-        h("div", { class: "splitter h" }),
-        h("div", { class: "area work sunken" }, h("div", { class: "area-title" }, areas.workTitle), areas.work));
-      const tasks = h("div", { class: "area tasks sunken", style: { width: (saved.tasks || 380) + "px" } },
-        h("div", { class: "area-title" }, areas.taskTitle), areas.tasks, ring);
-      c.append(left, h("div", { class: "splitter v" }), tasks);
-      // The borders between the three areas can be dragged.
-      const viewsArea = left.firstChild;
-      dragSplit(left.querySelector(".splitter.h"), (dx, dy, st) => { viewsArea.style.height = Math.max(90, st.h + dy) + "px"; },
-        () => ({ h: viewsArea.offsetHeight }));
-      dragSplit(c.querySelector(".splitter.v"), (dx, dy, st) => { tasks.style.width = Math.max(180, st.w - dx) + "px"; },
-        () => ({ w: tasks.offsetWidth }));
-      // Hints in the status line.
-      viewsArea.addEventListener("mouseenter", () => setHint("Change the contents of the work area by double-clicking on a view icon."));
-      left.lastChild.addEventListener("mouseenter", () => setHint(workHint()));
-      tasks.addEventListener("mouseenter", () => setHint("Select objects in the work area, then double-click a task or drag the objects onto it. Right-click for other task lists."));
-      function dragSplit(el, move, init) {
-        el.addEventListener("mousedown", (e) => {
-          e.preventDefault();
-          const sx = e.clientX, sy = e.clientY, st = init();
-          const mm = (ev) => move(ev.clientX - sx, ev.clientY - sy, st);
-          const mu = () => {
-            document.removeEventListener("mousemove", mm); document.removeEventListener("mouseup", mu);
-            localStorage.setItem("workplaceLayout", JSON.stringify({ views: viewsArea.offsetHeight, tasks: tasks.offsetWidth }));
-          };
-          document.addEventListener("mousemove", mm); document.addEventListener("mouseup", mu);
-        });
-      }
-    },
+    content: (c) => buildWorkplace(c),
   });
   S.workplace.el.classList.add("maximized");
   // Users and Tasks: tell the console which task windows are open.
@@ -468,16 +500,13 @@ function startWorkplace(product) {
   const reportTasks = () => api("POST", "/api/users-tasks/mine",
     { tasks: [...WM.windows].filter((w) => w !== S.workplace && !w.isWindowList).map((w) => String(w.title || "")) }).catch(() => {});
   WM.onchange = () => {
-    if (S.view === "active") scheduleRender();
+    if (S.view === "active" || uiStyle() === "tree") scheduleRender();
     clearTimeout(tasksTimer); tasksTimer = setTimeout(reportTasks, 500);
   };
   setInterval(updateStatusLine, 1000);
   api("GET", "/api/acceptable-status").then((a) => { S.acceptable = a || {}; scheduleRender(); }).catch(() => {});
-  api("GET", "/api/user-settings").then((s) => {
-    S.settings = s || {}; scheduleRender();
-    // Tip of the Day at logon, unless the user turned it off.
-    if (!S.session.soo && !S.tipShown && can("whats_new") && setting("tips", true)) { S.tipShown = true; setTimeout(() => tipOfTheDay(true), 600); }
-  }).catch(() => {});
+  // Tip of the Day at logon, unless the user turned it off.
+  if (!S.session.soo && !S.tipShown && can("whats_new") && setting("tips", true)) { S.tipShown = true; setTimeout(() => tipOfTheDay(true), 600); }
   loadGroups();
   api("GET", "/api/console/messages").then((m) => { S.conMsgs = m || []; scheduleRender(); }).catch(() => {});
   document.addEventListener("keydown", workplaceKey);
@@ -604,6 +633,7 @@ function render() {
   if (!S.workplace) return;
   applyBackground();
   applyColors();
+  if (uiStyle() === "tree") { treeRender(); updateStatusLine(); return; }
   const unread = {
     hw: [...S.hwUnread.values()].reduce((a, b) => a + b, 0) + S.conUnread,
     os: [...S.osUnread.values()].reduce((a, b) => a + b, 0),
@@ -1016,6 +1046,7 @@ function expandImages(objs, pred = () => true) {
 async function runTask(id, sel = selected()) {
   const t = TASKS[id];
   if (!can(id)) return showError(`Your user ID is not authorized to perform ${t.label}.`, t.label);
+  countLaunch(id);
   if (!taskApplies(t, sel)) {
     const kinds = t.target === "both" ? ["cpc", "image"] : [].concat(t.target);
     const what = kinds.map((k) => ({ cpc: "CPCs", image: "images", cp: "CPs" }[k])).join(" or ");
@@ -1058,6 +1089,13 @@ async function runTask(id, sel = selected()) {
      power_on_reset: porWindow, auto_activation: autoActivation, scheduled_operations: scheduledOperations, profile_data: (sel) => sel.filter((o) => o.kind === "cpc").forEach((o) => profileData(o.cpc)),
      backup_critical: (sel) => sel.filter((o) => o.kind === "cpc").forEach((o) => backupWindow(o.cpc, false)),
      restore_critical: (sel) => sel.filter((o) => o.kind === "cpc").forEach((o) => backupWindow(o.cpc, true)), profiles: openProfiles, new_profile: newProfile, display: openDisplay, address_match: addressMatch, hercules: openHercules })[id](sel);
+}
+
+// How many times the user has opened each task (Tasks Index, tree style).
+function countLaunch(id) {
+  const n = S.settings.taskCounts || (S.settings.taskCounts = {});
+  n[id] = (n[id] || 0) + 1;
+  saveSettings();
 }
 
 // Object Locking Settings > Relock after a task has been run.
@@ -5853,6 +5891,7 @@ function consoleActions() {
   if (!S.session.soo) a.push(["Change Password", ICONS.key, changePassword]);
   if (can("user_profiles")) a.push(["User Profiles", ICONS.users, users]);
   if (can("password_profiles")) a.push(["Password Profiles", ICONS.passwordRules, passwordProfiles]);
+  if (can("console_defaults")) a.push(["Console Default User Settings", ICONS.usersettings, consoleDefaultSettings]);
   if (settingsActions().length) a.push([settingsFolderName(), ICONS.settings, () => { S.consoleFolder = "settings"; render(); }]);
   if (se && can("api_settings")) a.push(["SE API Token", ICONS.key, seToken]);
   if (!se && can("backup_console")) a.push(["Backup Critical Console Data", ICONS.backup, () => backupWindow(null, false)]);
@@ -5881,6 +5920,9 @@ function userSettings() {
   const sortDefault = h("input", { type: "radio", name: "us-sort", checked: setting("sort", "default") !== "name" });
   const sortName = h("input", { type: "radio", name: "us-sort", checked: setting("sort", "default") === "name" });
   const gray = h("input", { type: "checkbox", checked: setting("gray", false) });
+  const tree = h("input", { type: "radio", name: "us-style", checked: uiStyle() === "tree" });
+  const classic = h("input", { type: "radio", name: "us-style", checked: uiStyle() !== "tree" });
+  const pad = h("input", { type: "checkbox", checked: setting("treePad", {}).hidden !== true });
   const c = colors();
   const pick = (v) => h("input", { type: "color", value: v });
   const main = { good: pick(c.good), bad: pick(c.bad), hw: pick(c.hw), os: pick(c.os) };
@@ -5892,6 +5934,12 @@ function userSettings() {
       h("p", { class: "hint" }, "When this is not checked, clicking objects adds them to the selection, and Select all is available on the work area's pop-up menu."),
       h("div", {}, h("label", {}, hover, "Show hover help")),
       h("p", { class: "hint" }, "Hover help is a short description shown when the pointer rests on an icon for a few seconds.")) },
+    consoleStyle().allow ? { title: "UI Style", tab: "UI Style", el: h("div", {},
+      h("fieldset", {}, h("legend", {}, "User interface style"),
+        h("div", {}, h("label", {}, tree, "Tree style")),
+        h("div", {}, h("label", {}, classic, "Classic style"))),
+      h("p", { class: "hint" }, "The tree style has a navigation pane of your systems and the console's tasks, a work pane with a table of the selected resources, and a tasks pad of the tasks for the objects you select. The classic style has the Views, work and tasks areas."),
+      h("div", {}, h("label", {}, pad, "Show the tasks pad (tree style)"))) } : null,
     { title: "Classic Style", tab: "Classic Style", el: h("div", {},
       h("fieldset", {}, h("legend", {}, "Console actions order"),
         h("div", {}, h("label", {}, sortDefault, "Default order")),
@@ -5917,14 +5965,49 @@ function userSettings() {
       statusColors: Object.fromEntries(allStatuses.map((s) => [s, sc[s].value])),
     });
     if (single.checked && S.sel.size > 1) S.sel.clear();
+    S.settings.treePad = Object.assign({}, setting("treePad", {}), { hidden: !pad.checked });
+    const before = uiStyle();
+    if (consoleStyle().allow) S.settings.style = tree.checked ? "tree" : "classic";
+    const changed = uiStyle() !== before;
     saveSettings();
-    render();
+    if (changed) rebuildWorkplace(); else render();
   };
   const win = WM.create({
     title: "User Settings", width: 600, height: 520, icon: ICONS.usersettings,
     content: (cl) => cl.append(nb.el, h("div", { class: "buttons right" },
       h("button", { class: "default", onclick: () => { apply(); win.close(); } }, "OK"),
       h("button", { onclick: apply }, "Apply"),
+      h("button", { onclick: () => win.close() }, "Cancel"))),
+  });
+}
+
+// Console Default User Settings (Access Administrator), UI Style page: the
+// style users get unless they choose their own, and whether they may.
+function consoleDefaultSettings() {
+  const c = consoleStyle();
+  const allow = h("input", { type: "checkbox", checked: c.allow });
+  const tree = h("input", { type: "radio", name: "cd-style", checked: c.default === "tree" });
+  const classic = h("input", { type: "radio", name: "cd-style", checked: c.default !== "tree" });
+  const save = async () => {
+    try {
+      const before = uiStyle();
+      S.session.ui_style = await api("PUT", "/api/ui-style", { default: tree.checked ? "tree" : "classic", allow: allow.checked });
+      if (uiStyle() !== before) rebuildWorkplace();
+      return true;
+    } catch (e) { showError(e.message, "Console Default User Settings"); return false; }
+  };
+  const nb = notebook([{ title: "UI Style", tab: "UI Style", el: h("div", {},
+    h("div", {}, h("label", {}, allow, "Allow user to change the UI style")),
+    h("p", { class: "hint" }, "When this is checked, User Settings has a UI Style page where each user chooses the tree or the classic style. When it is not, every user has the default style."),
+    h("fieldset", {}, h("legend", {}, "Default UI style"),
+      h("div", {}, h("label", {}, tree, "Tree style")),
+      h("div", {}, h("label", {}, classic, "Classic style"))),
+    h("p", { class: "hint" }, "The style of users who have not chosen one. Users who chose a style keep it while they are allowed to change it.")) }]);
+  const win = WM.create({
+    title: "Console Default User Settings", width: 560, height: 400, icon: ICONS.usersettings,
+    content: (cl) => cl.append(nb.el, h("div", { class: "buttons right" },
+      h("button", { class: "default", onclick: async () => { if (await save()) win.close(); } }, "OK"),
+      h("button", { onclick: save }, "Apply"),
       h("button", { onclick: () => win.close() }, "Cancel"))),
   });
 }
@@ -6385,6 +6468,8 @@ async function logoff() {
 // Online help: topics on the left, text on the right.  Drop the Help icon on
 // any icon (or any icon on Help) for help about it.
 const HELP = {
+  tree: ["The tree style user interface",
+    "The task bar, across the top, has a button for each open task window: click one to bring it forward. At its right are your user ID (User Settings), Help and Logoff.\n\nThe navigation pane (left) holds the nodes: Welcome; System Management (Systems Management on the HMC) with each CPC, its processors, channels and partitions, and on the HMC the custom groups; SE or HMC Management and Service Management, the console's own tasks; and Tasks Index, every task you can perform. Its toolbar goes back and forward, returns to your home page or sets it, and expands or collapses every node. The status bar under it shows the Exceptions, Hardware Messages and Operating System Messages indicators while there are any, and Status Overview.\n\nThe work pane (right) shows a table of the resources of the selected node, on resource tabs. Select objects in the Select column, then a task in the tasks pad under the table; or right-click an object's name, or use the Tasks menu, for its task groups. Click a name for the object's details. Click a column heading to sort, type in Filter to filter, and use + and - to show a CPC's partitions.\n\nUser Settings > UI Style switches between the tree style and the classic style."],
   workplace: ["The workplace",
     "The workplace has three areas.\n\nViews (upper left) holds the views of your objects. Its background shows the status of the system: green when there are no new exceptions, red when an object has gone to a status that is not acceptable.\n\nThe work area (lower left) shows the contents of the view you open: groups and objects, exceptions, active tasks, console actions, task lists or books.\n\nThe tasks area (right) shows the tasks of the current task list. Use the ring buttons in its lower right corner, or right-click it, to change task lists.\n\nDrag the borders between the areas to resize them."],
   "view:groups": ["Groups",
