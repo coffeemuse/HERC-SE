@@ -320,7 +320,7 @@ class HMC:
         user, _ = self.console.require(request, "console3270" if kind == "3270" else "consoleAscii")
         link, cpc_name = self.link_for(request.match_info["cpc"])
         image = request.match_info["image"]
-        ws = web.WebSocketResponse(heartbeat=30, max_msg_size=1 << 20)
+        ws = common.BrowserWebSocket(heartbeat=30, max_msg_size=1 << 20)
         await ws.prepare(request)
         url = re.sub(r"^http", "ws", link.base) + f"/api/cpcs/{cpc_name}/images/{image}/console/{kind}"
         try:
@@ -395,7 +395,7 @@ class HMC:
             e = self.emulators()[int(request.match_info["index"])]
         except (ValueError, IndexError):
             raise web.HTTPNotFound(text='{"error":"No such 3270 emulator host"}', content_type="application/json")
-        ws = web.WebSocketResponse(heartbeat=30, max_msg_size=1 << 20)
+        ws = common.BrowserWebSocket(heartbeat=30, max_msg_size=1 << 20)
         await ws.prepare(request)
         tel = TelnetConsole(e["port"], "3270", "", host=e["host"])
         try:
@@ -588,7 +588,7 @@ class HMC:
         return await self._relay(request, link.base + path, link.headers(user))
 
     async def _soo_ws(self, request, link, path, headers):
-        ws = web.WebSocketResponse(heartbeat=30)
+        ws = common.BrowserWebSocket(heartbeat=30)
         await ws.prepare(request)
         url = re.sub(r"^http", "ws", link.base) + path
         try:

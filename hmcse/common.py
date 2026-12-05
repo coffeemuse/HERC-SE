@@ -226,6 +226,35 @@ def console_info(console) -> dict:
     }
 
 
+class BrowserWebSocket(web.WebSocketResponse):
+    """A WebSocket to a browser, pinged every second while it is open.
+
+    Relays in front of the console may close a connection that carries
+    nothing for a short while: GNS3's HTTP console (a Docker node's console
+    port) relays each connection through docker exec and closes it after 2
+    seconds without data, and lets 4 run at once.  The pings keep the
+    console's event stream, the integrated consoles and Single Object
+    Operations open through it; browsers answer them by themselves."""
+
+    PING = 1.0
+
+    async def prepare(self, request):
+        writer = await super().prepare(request)
+        if not getattr(self, "_pinger", None):
+            self._pinger = asyncio.create_task(self._ping())
+        return writer
+
+    async def _ping(self):
+        try:
+            while not self.closed:
+                await asyncio.sleep(self.PING)
+                if self.closed:
+                    break
+                await self.ping()
+        except Exception:       # noqa: BLE001 - the connection ended
+            pass
+
+
 class Hub:
     """Fans events out to the browser sessions that are connected."""
 
@@ -714,7 +743,7 @@ class Console:
 
         async def events_ws(request):
             user, _ = self.require(request)
-            ws = web.WebSocketResponse(heartbeat=30)
+            ws = BrowserWebSocket(heartbeat=30)
             await ws.prepare(request)
             ws.hmcse_user = user
             self.hub.clients.add(ws)
