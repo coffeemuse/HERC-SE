@@ -119,11 +119,17 @@ Leave *Additional directories to make persistent* empty: `/data` is kept already
 
 ## 4. Give each node an address
 
-Right-click each node > **Edit config** (the node's `/etc/network/interfaces`) and
-set a static address, for example:
+Each node's network settings are its `/etc/network/interfaces`, which GNS3
+applies when the node **starts**: set them with the node stopped, or stop and start
+it after a change.
+
+* GNS3 GUI (2.2): right-click the node > **Edit config**.
+* GNS3 web UI: right-click the node > **Edit config** too; if your version does not
+  have it, change the file from the VM instead (below).
+
+Replace the file's contents with a static address, for example for SE1:
 
 ```
-# SE1
 auto eth0
 iface eth0 inet static
     address 10.0.0.11
@@ -138,28 +144,70 @@ for layer-3 QDIO partitions on a shared OSA port. With a NAT node, `iface eth0
 inet dhcp` takes an address from it instead; a static address is easier to find
 again for the HMC's object definitions.
 
+From the VM, the file is in the project, under the node's folder; for SE1 of a
+project, with the node stopped:
+
+```sh
+ls /opt/gns3/projects/<project id>/project-files/docker/                  # one folder per node (its node id)
+nano /opt/gns3/projects/<project id>/project-files/docker/<node id>/etc/network/interfaces
+```
+
+(The project id is in the web UI's address bar, `.../project/<project id>`; the
+node id is in the node's information, right-click > **Show node information**.)
+
+Check it once the node runs, on the VM:
+
+```sh
+docker exec GNS3.SE1.<project id> ip -br addr        # eth0 should have 10.0.0.11/24
+```
+
+GNS3 names each node's container `GNS3.<node name>.<project id>`; `docker ps`
+lists them.
+
 ## 5. Start the nodes and set the consoles up
 
-1. Start the nodes. Double-click one (or right-click > **Web console**) to open
-   its console in your browser, through GNS3's HTTP console port. With a Cloud
-   node, `http://10.0.0.11:9950` (SE1), `http://10.0.0.12:9950` (SE2) and
+1. **Open the consoles.** Start the nodes and double-click one (or right-click >
+   **Console**): GNS3 opens the console's web page through its HTTP console
+   port, `http://<VM address>:<console port>`. With a Cloud node,
+   `http://10.0.0.11:9950` (SE1), `http://10.0.0.12:9950` (SE2) and
    `http://10.0.0.10:9960` (HMC1) also work.
-2. Each console starts with **first-run setup**, which asks for a setup key. The
-   console printed it to its log: right-click the node > **Auxiliary console**
-   and run
+2. **Find each setup key.** Each console starts with first-run setup, which asks
+   for a setup key that the console printed to its log. GNS3's web UI opens the
+   web page for **Auxiliary console** too, so read the key from the VM's shell
+   (the VM's console menu > **Shell**, or `ssh gns3@<VM address>`, password
+   `gns3`):
 
    ```sh
-   grep "setup key" /data/console.log
+   docker exec GNS3.SE1.<project id> grep "setup key" /data/console.log
    ```
 
-   On an SE, setup also asks for the CPC: leave the name blank to name it after
-   its serial number. The containers of `compose.yaml` use 2818 / M05 / 3E5DE for
-   SE1 and 2828 / H13 / 714C7 for SE2. Setup creates the operations guides'
-   default user IDs (SYSPROG / PASSWORD and the others; see README.md).
-3. **Define the SEs on the HMC.** On each SE, log on as SYSPROG and open Console
-   Actions > **SE API Token**; copy the token. On the HMC, log on as ACSADMIN and
-   open Object Definition > **Add Object Definition**: the SE's address
-   (`http://10.0.0.11:9950`) and its token. Defined CPCs then shows the CPC.
+   Or all of them at once:
+
+   ```sh
+   for c in $(docker ps --format '{{.Names}}' | grep '^GNS3\.'); do echo "$c: $(docker exec $c grep -h 'setup key' /data/console.log 2>/dev/null | tail -1 | awk '{print $NF}')"; done
+   ```
+
+   (In the GNS3 GUI, right-click > **Auxiliary console** opens a shell in the
+   container, where `grep "setup key" /data/console.log` works too.)
+3. **Set up each SE.** Enter the key and the CPC. Leave the CPC name blank to name
+   it after its serial number. The **serial number is six hexadecimal digits**:
+   the CPCs of `compose.yaml` are
+
+   | Node | Machine type | Model | Serial number |
+   |---|---|---|---|
+   | SE1 | 2818 | M05 | `03E5DE` |
+   | SE2 | 2828 | H13 | `0714C7` |
+
+   Leave the password blank for the operations guides' default user IDs
+   (SYSPROG / PASSWORD and the others; see README.md). **Setup Complete** then
+   shows the SE's **API token**: copy it for step 5. (SYSPROG or ACSADMIN can
+   show it again later: Console Actions > **SE API Token**.)
+4. **Set up the HMC** with its key (the console name defaults to HMC1).
+5. **Define the SEs on the HMC.** Log on to the HMC as **ACSADMIN**; in the Task
+   List view, open **Object Definition** > **Add Object Definition**, and enter
+   the SE's address (`http://10.0.0.11:9950`) and its API token. The HMC answers
+   "CPC 03E5DE was added", and Defined CPCs shows the CPC. Do the same for SE2
+   (`http://10.0.0.12:9950`). Then log on as SYSPROG to operate the CPCs.
 
 Unlike `compose.yaml`, nothing else is prepared: create image profiles with the
 SE's Customize Activation Profiles (Operational Customization). The Ubuntu 20.04
@@ -204,10 +252,23 @@ import the project.
   first. It is harmless.
 * **First-run setup refuses the key:** use the latest key in `/data/console.log`;
   a new one is printed each time the console starts unconfigured.
+* **"Serial number must be 6 hexadecimal digits":** give all six, with leading
+  zeros (`03E5DE`, not `3E5DE`).
+* **Auxiliary console shows the web page:** the GNS3 web UI opens the HTTP console
+  for it. Use `docker exec -it GNS3.<node name>.<project id> bash` on the VM for a
+  shell in the container (add `-u hercules` for the user the consoles run as).
+* **A node has no address:** its network settings apply when it starts; stop and
+  start it after Edit config, and check with `docker exec GNS3.<node name>.<project
+  id> ip -br addr`.
 * **The HMC shows the CPC as "No communication":** check that the HMC can reach
-  the SE (`/gns3/bin/busybox wget -qO- http://10.0.0.11:9950/api/session` in the
-  HMC's auxiliary console prints a line of JSON), the SE address in Change Object
-  Definition, and the token.
+  the SE: on the VM, `docker exec GNS3.HMC1.<project id> python3 -c "import
+  urllib.request; print(urllib.request.urlopen('http://10.0.0.11:9950/api/session').status)"`
+  prints 200. Then check the SE address in Change Object Definition, and the token.
+* **Start again from first-run setup:** on the VM, `docker exec GNS3.<node
+  name>.<project id> sh -c 'rm -rf /data/*'`, then stop and start the node (it
+  prints a new setup key). On an SE, removing only `/data/se_config.json` keeps the
+  media. An SE set up again has a new API token: update it on the HMC with Change
+  Object Definition.
 * **The web console loses its live updates:** GNS3's HTTP console relays each
   connection through `docker exec`; if it is unreliable for you, use a Cloud node
   and the nodes' own addresses (step 3).
