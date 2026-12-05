@@ -1,0 +1,183 @@
+# Running HERC-SE in GNS3
+
+These steps put the Support Elements and the HMC of this image into a GNS3 project
+as Docker nodes, so they can sit on a GNS3 network with routers, switches and other
+hosts. They work from the `docker` branch (the released code) and the `docker-dev`
+branch (the development code); only the branch you build from and the image tag
+differ.
+
+How GNS3 runs a Docker node, and what that means here:
+
+* GNS3 runs the container on the **GNS3 VM** (or on a Linux GNS3 server), from an
+  image in that machine's Docker. So the image is built (or loaded) there.
+* The container gets **no Docker network**: its interfaces (`eth0`, `eth1`, ...)
+  are the node's GNS3 links, configured from the node's network configuration.
+* It runs **privileged, with every capability**, so the SE has what `compose.yaml`
+  gives it (`/dev/net/tun` and NET_ADMIN, for OSA channels and shared OSA ports)
+  without any setting.
+* The image's `/data` volume, which holds the console's configuration, profiles
+  and media, is kept in the GNS3 project. Closing the project removes the
+  containers; opening it again creates them from the image, with `/data` as it
+  was.
+* There is no `setup` service, as in `compose.yaml`: each console's first-run
+  setup, and defining the SEs on the HMC, are done by hand (step 5).
+
+## 1. Build the image where GNS3 runs containers
+
+On the GNS3 VM: open its console and choose **Shell** (or `ssh gns3@<VM address>`,
+password `gns3`). Give the VM at least 4 GB of memory and 20 GB of free disk
+first: the build compiles Hercules, and the Hercules step is "killed" with less.
+The VM needs internet access for the build.
+
+```sh
+git clone --depth 1 --branch docker https://github.com/vinatron/HERC-SE.git herc-se
+cd herc-se
+docker build -f container/Dockerfile -t herc-se:latest .
+```
+
+For the development code, clone `--branch docker-dev` instead and tag the image
+`herc-se:dev`. Both can be on the VM at once, each with its own templates.
+
+To build on another machine instead, build there with the same command, then copy
+the image over:
+
+```sh
+docker save herc-se:latest | gzip > herc-se.tar.gz
+scp herc-se.tar.gz gns3@<VM address>:
+ssh gns3@<VM address> 'gunzip -c herc-se.tar.gz | docker load'
+```
+
+The image is built for the machine's architecture (x86-64 or ARM64), so build it
+on, or for, the same kind of machine as the GNS3 VM. `docker images herc-se` on the
+VM should list it.
+
+## 2. Create two templates: SE and HMC
+
+In the GNS3 GUI (2.2): **Edit > Preferences > Docker > Docker containers > New**
+(in GNS3 3.0, create a new Docker container template the same way from the
+templates list). Create one template for the Support Element and one for the HMC:
+
+| Field | Support Element | HMC |
+|---|---|---|
+| Server | the GNS3 VM (or your Linux server) | the same |
+| Image | existing image `herc-se:latest` | `herc-se:latest` |
+| Name | `HERC-SE SE` | `HERC-SE HMC` |
+| Network adapters | 2 (eth0: management, eth1: OSA uplink; see step 6) | 1 |
+| Start command | `se` | `hmc` |
+| Console type | `http` | `http` |
+| Environment | `BACKGROUND=s390` (or `zseries`, `s370`, `none`, `auto`) | nothing |
+
+Then edit each template (**Configure template**) and set:
+
+* **HTTP port in the container:** `9950` for the SE, `9960` for the HMC.
+* **HTTP path:** `/`
+* **Category:** End devices, and a symbol of your choice.
+
+Leave *Additional directories to make persistent* empty: `/data` is kept already.
+
+## 3. Draw the topology
+
+1. Drag two **HERC-SE SE** nodes and one **HERC-SE HMC** node into the project,
+   and an **Ethernet switch**. Rename them, for example SE1, SE2 and HMC1.
+2. Link `eth0` of each to the switch. The HMC reaches the SEs over this network,
+   so they must be on the same link (or routed to each other).
+3. To use the consoles from your own browser and 3270 emulators (not only through
+   GNS3's web console), connect the switch to a **Cloud** node bound to a network
+   interface of the GNS3 VM that your PC can reach. A **NAT** node gives the
+   nodes internet access and DHCP addresses, but those addresses are reachable
+   only from the GNS3 VM itself.
+
+## 4. Give each node an address
+
+Right-click each node > **Edit config** (the node's `/etc/network/interfaces`) and
+set a static address, for example:
+
+```
+# SE1
+auto eth0
+iface eth0 inet static
+    address 10.0.0.11
+    netmask 255.255.255.0
+    gateway 10.0.0.1
+    up echo 1 > /proc/sys/net/ipv4/ip_forward
+```
+
+Use 10.0.0.12 for SE2 and 10.0.0.10 for HMC1 (the HMC does not need the `up`
+line). The `up` line turns IP forwarding on in the SE, as `compose.yaml` does,
+for layer-3 QDIO partitions on a shared OSA port. With a NAT node, `iface eth0
+inet dhcp` takes an address from it instead; a static address is easier to find
+again for the HMC's object definitions.
+
+## 5. Start the nodes and set the consoles up
+
+1. Start the nodes. Double-click one (or right-click > **Web console**) to open
+   its console in your browser, through GNS3's HTTP console port. With a Cloud
+   node, `http://10.0.0.11:9950` (SE1), `http://10.0.0.12:9950` (SE2) and
+   `http://10.0.0.10:9960` (HMC1) also work.
+2. Each console starts with **first-run setup**, which asks for a setup key. The
+   console printed it to its log: right-click the node > **Auxiliary console**
+   and run
+
+   ```sh
+   grep "setup key" /data/console.log
+   ```
+
+   On an SE, setup also asks for the CPC: leave the name blank to name it after
+   its serial number. The containers of `compose.yaml` use 2818 / M05 / 3E5DE for
+   SE1 and 2828 / H13 / 714C7 for SE2. Setup creates the operations guides'
+   default user IDs (SYSPROG / PASSWORD and the others; see README.md).
+3. **Define the SEs on the HMC.** On each SE, log on as SYSPROG and open Console
+   Actions > **SE API Token**; copy the token. On the HMC, log on as ACSADMIN and
+   open Object Definition > **Add Object Definition**: the SE's address
+   (`http://10.0.0.11:9950`) and its token. Defined CPCs then shows the CPC.
+
+Unlike `compose.yaml`, nothing else is prepared: create image profiles with the
+SE's Customize Activation Profiles (Operational Customization). The Ubuntu 20.04
+s390x installer is in the image, for a profile's load address:
+`/opt/guest/ubuntu/boot.ins`.
+
+## 6. Networking the guests
+
+The consoles' own ports are on each node's `eth0` address: an SE's OSA-ICC (OSC)
+TN3270E and 3215 ports (as set in OSA Advanced Facilities, for example 3270 and
+3215), and the HMC's Web Services API on HTTPS port 6794 once it is enabled in
+Customize API Settings.
+
+A partition's OSA-Express interfaces (Hercules QETH and LCS) are tap interfaces
+inside the SE's container, not GNS3 links. To put a guest on a GNS3 network, use
+a **shared OSA-Express channel** (IOCP Mode; see README.md, "Shared OSA-Express
+channels"): its port is a bridge in the SE container, and **Shared port
+settings** can name an uplink interface. Name the SE node's second adapter,
+`eth1`, as the uplink and link `eth1` to a GNS3 switch or router: the partitions
+on that channel are then on that GNS3 network. (The uplink must not be the
+interface that carries the container's default route, so it is not `eth0`.)
+
+## Updating
+
+Rebuild the image on the GNS3 VM with the same tag (`git pull`, then the `docker
+build` command of step 1). GNS3 makes a node's container when the project opens,
+so close the project and open it again: the nodes run the new image and keep
+their `/data`.
+
+## Moving a project
+
+A GNS3 portable project (File > Export portable project) carries each node's
+`/data` but not the Docker image. On the other GNS3 VM, build or load the image
+(step 1) and create the templates (step 2) with the same image tag before you
+import the project.
+
+## When something does not work
+
+* **The node does not start, "image not found":** the image is not in the Docker
+  of the machine that runs the node (step 1), or the template names another tag.
+* **"Tini is not running as PID 1" in the log:** GNS3's own start script runs
+  first. It is harmless.
+* **First-run setup refuses the key:** use the latest key in `/data/console.log`;
+  a new one is printed each time the console starts unconfigured.
+* **The HMC shows the CPC as "No communication":** check that the HMC can reach
+  the SE (`/gns3/bin/busybox wget -qO- http://10.0.0.11:9950/api/session` in the
+  HMC's auxiliary console prints a line of JSON), the SE address in Change Object
+  Definition, and the token.
+* **The web console loses its live updates:** GNS3's HTTP console relays each
+  connection through `docker exec`; if it is unreliable for you, use a Cloud node
+  and the nodes' own addresses (step 3).

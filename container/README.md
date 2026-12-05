@@ -100,6 +100,13 @@ Log on to the HMC as **SYSPROG**.
    host's port 3215 (`telnet localhost 3215`); at `OSAC1002I Send Session Name +`
    type TPFCON for device 0D00 (TPFCON2 for 0D01).
 
+## GNS3
+
+To put the consoles into a GNS3 project as Docker nodes (on the GNS3 VM), see
+[GNS3.md](GNS3.md): building the image there, SE and HMC templates, addresses,
+first-run setup, and putting partitions on a GNS3 network through a shared OSA
+port's uplink.
+
 ## Code changes
 
 The image holds a copy of the code. After changing it, rebuild and restart:
