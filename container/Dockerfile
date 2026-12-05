@@ -74,7 +74,7 @@ RUN mkdir -p /opt/guest/ubuntu && if [ "$WITH_UBUNTU_GUEST" = "1" ]; then \
 # ------------------------------------------------------------------ runtime
 FROM ubuntu:24.04
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-      python3 python3-aiohttp libltdl7 zlib1g libbz2-1.0 tini iputils-ping libarchive-tools iproute2 \
+      python3 python3-aiohttp libltdl7 zlib1g libbz2-1.0 tini iputils-ping libarchive-tools iproute2 openssl \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --create-home --shell /bin/bash hercules \
     && mkdir -p /data && chown hercules:hercules /data
@@ -96,6 +96,7 @@ ENV HERCULES_BIN=/opt/hercules/bin/hercules \
 # joins shared OSA ports on host bridges with ip, from iproute2).
 WORKDIR /app
 VOLUME /data
-EXPOSE 9950 9960
+# 6794: the HMC Web Services API (HTTPS); openssl makes its self-signed certificate.
+EXPOSE 9950 9960 6794
 ENTRYPOINT ["/usr/bin/tini", "-g", "--", "/app/container/entrypoint.sh"]
 CMD ["se"]
