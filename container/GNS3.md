@@ -196,7 +196,7 @@ lists them.
    | Node | Machine type | Model | Serial number |
    |---|---|---|---|
    | SE1 | 2818 | M05 | `03E5DE` |
-   | SE2 | 2828 | H13 | `0714C7` |
+   | SE2 | 2828 | H06 | `0714C7` |
 
    Leave the password blank for the operations guides' default user IDs
    (SYSPROG / PASSWORD and the others; see README.md). **Setup Complete** then

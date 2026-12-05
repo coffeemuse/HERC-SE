@@ -26,7 +26,7 @@ give Docker Desktop more memory (Settings > Resources) and run the build again.
 | HMC | http://localhost:9960 | both |
 | HMC Web Services API | https://localhost:6794 (once enabled in Customize API Settings) | both |
 | SE 1 (S/390 watermark) | http://localhost:9950 | 03E5DE (2818-M05, serial 03E5DE) |
-| SE 2 (zSeries watermark) | http://localhost:9951 | 0714C7 (2828-H13, serial 0714C7) |
+| SE 2 (zSeries watermark) | http://localhost:9951 | 0714C7 (2828-H06, serial 0714C7) |
 
 The default user IDs of the operations guides are set up on every console:
 
