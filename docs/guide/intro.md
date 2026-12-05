@@ -26,7 +26,7 @@ The screenshots show a documentation lab with two CPCs and one HMC:
 |---|---|---|
 | SE for CPC 03E5DE (a 2818-M05) | port 9950 | partitions LINUX01 (z/VM mode, CPs and a zIIP, OSA and OSA-ICC channels, a DASD with a shadow file, Automatic Operator rules, software zvm-base.tar in its virtual DVD drive) and TEST02; reset profile PRODRST with a Shared I/O device; IOCDS A1; activity profile LINUXONLY |
 | SE for CPC 0714C7 (a 2828-H06) | port 9951 | IOCP Mode (IOCDS A0, reset profile SHRICC): partitions PRODA and PRODB sharing OSA-ICC channel E0 (port 3272) |
-| HMC1 | port 9960 | both SEs defined; a Shared DASD Server whose volume SHR100 (device 0C00) is shared by LINUX01 and PRODA |
+| HMC1 | port 9960 | both SEs defined; a Shared DASD Server whose volume SHR100 (device 0C00) is shared by LINUX01 and PRODA; the Web Services API on HTTPS port 6794, for SYSPROG |
 
 Every user ID has its default password (see *User IDs and roles*). The SE
 screenshots show its workplace watermark; the HMC has none.

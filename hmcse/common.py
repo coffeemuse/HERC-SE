@@ -231,10 +231,17 @@ class Hub:
 
     def __init__(self):
         self.clients: set[web.WebSocketResponse] = set()
+        self.listeners: set = set()      # functions called with each event (Web Services API jobs)
 
     async def publish(self, event: dict, users: set | None = None):
         """Send an event to every connected browser, or only to those of the
         given users (Console Messenger chats)."""
+        if users is None:
+            for fn in list(self.listeners):
+                try:
+                    fn(event)
+                except Exception:       # noqa: BLE001 - a listener must not stop the events
+                    pass
         dead = []
         data = json.dumps(event)
         for ws in list(self.clients):

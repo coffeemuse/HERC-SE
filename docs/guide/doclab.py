@@ -215,6 +215,8 @@ def configure(d):
                                      "label": "INTERNAL USE ONLY"}, ok=None)
     hmc.logon("SYSPROG")
     hmc("PUT", "/api/emulators", {"emulators": [{"host": "127.0.0.1", "port": 3270, "auto": False}]})
+    # The Web Services API, for SYSPROG (Customize API Settings); it listens on 6794.
+    hmc("PUT", "/api/ws-api-settings", {"enabled": True, "users": ["SYSPROG"], "addresses": []})
     # The HMC's Shared DASD Server: one volume for a partition of each CPC.
     for _ in range(50):
         if len([c for c in hmc("GET", "/api/cpcs") if c["se"]["reachable"]]) == 2:

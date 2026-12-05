@@ -551,6 +551,7 @@ const CONSOLE_TASKS = {
   "Object Locking Settings": ["mgmt", "Configuration", "Lock all managed objects, and relock them after a disruptive task"],
   "Workplace Background": ["mgmt", "Configuration", "The Support Element's workplace background for this browser"],
   "SE API Token": ["mgmt", "Security", "The token an HMC uses to manage this Support Element"],
+  "Customize API Settings": ["mgmt", "Security", "The Web Services API: enable it, the client addresses and the users allowed to use it"],
   "Backup Critical Console Data": ["mgmt", "Configuration", "Back up the HMC's critical data (its configuration, users and definitions)"],
   "Shared DASD Server": ["mgmt", "Configuration", "Volumes the HMC keeps and serves to partitions of several CPCs (Hercules extension)"],
   "CTC Connections": ["mgmt", "Configuration", "CTC connections between partitions of different CPCs (Hercules extension)"],

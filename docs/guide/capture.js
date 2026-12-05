@@ -437,6 +437,10 @@ const SHOTS = {
     await p.evaluate(() => { consoleDefaultSettings(); });
     await p.waitForTimeout(800);
   }, { user: "ACSADMIN" }],
+  "94-customize-api-settings": [HMC, async (p) => {
+    await p.evaluate(() => { customizeApiSettings(); });
+    await p.waitForTimeout(1200);
+  }],
   "85-shared-tape": [SE2, async (p) => {
     await p.evaluate(`mountWindow(${image("0714C7", "PRODB")})`);
     await p.waitForTimeout(3000);
