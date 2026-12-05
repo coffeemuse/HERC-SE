@@ -22,12 +22,42 @@ How GNS3 runs a Docker node, and what that means here:
 * There is no `setup` service, as in `compose.yaml`: each console's first-run
   setup, and defining the SEs on the HMC, are done by hand (step 5).
 
-## 1. Build the image where GNS3 runs containers
+## 1. Put the image where GNS3 runs containers
 
 On the GNS3 VM: open its console and choose **Shell** (or `ssh gns3@<VM address>`,
-password `gns3`). Give the VM at least 4 GB of memory and 20 GB of free disk
-first: the build compiles Hercules, and the Hercules step is "killed" with less.
-The VM needs internet access for the build.
+password `gns3`). Then download a ready-made image (quicker), or build one.
+
+### Download a ready-made image
+
+The [releases](https://github.com/vinatron/HERC-SE/releases) have the image built
+for x86-64 GNS3 VMs (amd64), as a file for `docker load`:
+
+| Branch | Release | File | Loads as |
+|---|---|---|---|
+| `docker` (released code) | [docker-image-20261205](https://github.com/vinatron/HERC-SE/releases/tag/docker-image-20261205) | [herc-se.tar.gz](https://github.com/vinatron/HERC-SE/releases/download/docker-image-20261205/herc-se.tar.gz) (122 MB) | `herc-se:latest` |
+| `docker-dev` (development code) | [docker-dev-image-20261205](https://github.com/vinatron/HERC-SE/releases/tag/docker-dev-image-20261205) | [herc-se-dev.tar.gz](https://github.com/vinatron/HERC-SE/releases/download/docker-dev-image-20261205/herc-se-dev.tar.gz) (122 MB) | `herc-se:dev` |
+
+On the GNS3 VM (it needs internet access):
+
+```sh
+curl -fLO https://github.com/vinatron/HERC-SE/releases/download/docker-image-20261205/herc-se.tar.gz
+curl -fLO https://github.com/vinatron/HERC-SE/releases/download/docker-image-20261205/SHA256SUMS
+sha256sum -c --ignore-missing SHA256SUMS
+gunzip -c herc-se.tar.gz | docker load
+```
+
+For the development code, use the `docker-dev-image-20261205` release and
+`herc-se-dev.tar.gz` instead; it loads as `herc-se:dev`, so use that tag in the
+templates of step 2. Without internet access on the VM, download the file on your
+PC and copy it over (`scp herc-se.tar.gz gns3@<VM address>:`). Newer releases,
+when there are some, are on the releases page.
+
+### Or build it
+
+Build it yourself for an ARM64 GNS3 VM, or for code newer than the releases.
+Give the VM at least 4 GB of memory and 20 GB of free disk first: the build
+compiles Hercules, and the Hercules step is "killed" with less. The VM needs
+internet access for the build.
 
 ```sh
 git clone --depth 1 --branch docker https://github.com/vinatron/HERC-SE.git herc-se
