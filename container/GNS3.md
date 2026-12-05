@@ -34,8 +34,8 @@ for x86-64 GNS3 VMs (amd64), as a file for `docker load`:
 
 | Branch | Release | File | Loads as |
 |---|---|---|---|
-| `docker` (released code) | [docker-image-20261205](https://github.com/vinatron/HERC-SE/releases/tag/docker-image-20261205) | [herc-se.tar.gz](https://github.com/vinatron/HERC-SE/releases/download/docker-image-20261205/herc-se.tar.gz) (122 MB) | `herc-se:latest` |
-| `docker-dev` (development code) | [docker-dev-image-20261205](https://github.com/vinatron/HERC-SE/releases/tag/docker-dev-image-20261205) | [herc-se-dev.tar.gz](https://github.com/vinatron/HERC-SE/releases/download/docker-dev-image-20261205/herc-se-dev.tar.gz) (122 MB) | `herc-se:dev` |
+| `docker` (released code) | [docker-image-20261205](https://github.com/vinatron/HERC-SE/releases/tag/docker-image-20261205) | [herc-se.tar.gz](https://github.com/vinatron/HERC-SE/releases/download/docker-image-20261205/herc-se.tar.gz) (91 MB) | `herc-se:latest` |
+| `docker-dev` (development code) | [docker-dev-image-20261205](https://github.com/vinatron/HERC-SE/releases/tag/docker-dev-image-20261205) | [herc-se-dev.tar.gz](https://github.com/vinatron/HERC-SE/releases/download/docker-dev-image-20261205/herc-se-dev.tar.gz) (91 MB) | `herc-se:dev` |
 
 On the GNS3 VM (it needs internet access):
 
@@ -248,6 +248,15 @@ import the project.
 
 * **The node does not start, "image not found":** the image is not in the Docker
   of the machine that runs the node (step 1), or the template names another tag.
+* **Activating an image ends at once, "Hercules ended, rc=-4":** Hercules stopped
+  on an illegal instruction: the image was built for a newer CPU than the GNS3
+  VM's. Images built before 5 December 2026 (and any built with
+  `HERCULES_OPTIMIZATION=yes`) use the building machine's CPU features; download
+  the image again, or rebuild it from the current branch.
+* **The status line says "No connection to the console server - retrying":** GNS3's
+  HTTP console closes connections that are quiet for 2 seconds; images from 5
+  December 2026 on keep them open. With an older image, use a Cloud node and the
+  nodes' own addresses (step 3).
 * **"Tini is not running as PID 1" in the log:** GNS3's own start script runs
   first. It is harmless.
 * **First-run setup refuses the key:** use the latest key in `/data/console.log`;
