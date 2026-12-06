@@ -215,7 +215,7 @@ class SupportElement:
             s["numcpu"] = prof.get("numcpu", 1)
             s["maxcpu"] = max(int(prof.get("maxcpu") or 0), s["numcpu"])
             s["processors"] = ptypes.of_profile(prof)
-            s["mode"] = prof.get("mode", ptypes.DEFAULT_MODE)
+            s["mode"] = ptypes.mode_of(prof)
             s["mainsize"] = prof.get("mainsize", 0)
             s["archmode"] = prof.get("archmode", "z/Arch")
             s["unread_hw"] = 0
@@ -516,10 +516,12 @@ class SupportElement:
             if re.search(r"\s", path):
                 return web.json_response({"error": "The path of the software contains blanks, which Hercules cannot load"}, status=400)
             ld = {"address": path, "loadparm": "", "parm": "", "clear": True, "timeout": 600}
-            result["load"] = await self._start_load(img, ld, user, after=[f"sclproot {dest}" if body.get("assign") else "sclproot NONE"],
+            # SCLP disk I/O: an S/370 image has no SCLP, so nothing to assign
+            assign = bool(body.get("assign")) and profile.get("archmode") != ptypes.S370
+            result["load"] = await self._start_load(img, ld, user, after=[f"sclproot {dest}" if assign else "sclproot NONE"],
                                                     label=f"{name} ({ins})")
-            result["assigned"] = bool(body.get("assign"))
-            img.removable = name if body.get("assign") else None
+            result["assigned"] = assign
+            img.removable = name if assign else None
             await img._emit_status(force=True)
         elif action == "change_media":
             # Change Removable Media: put other software of the media library
@@ -734,7 +736,7 @@ class SupportElement:
         how = body.get("mode")
         if how not in ("change", "save", "both"):
             return bad("Choose Change Running System, Save to Profiles, or Save and Change")
-        mode = profile.get("mode", ptypes.DEFAULT_MODE)
+        mode = ptypes.mode_of(profile)
         err = ptypes.check(mode, new, self.cpc.get("type", ""))
         if err:
             return bad(err)
@@ -1030,7 +1032,7 @@ class SupportElement:
             prof = self.config.data["images"].get(name, {})
             images.append({"name": name, "status": img.status_text(), "archmode": prof.get("archmode", ""),
                            "numcpu": prof.get("numcpu", 1), "mainsize": prof.get("mainsize", 0),
-                           "processors": ptypes.describe(ptypes.of_profile(prof)), "mode": prof.get("mode", ptypes.DEFAULT_MODE),
+                           "processors": ptypes.describe(ptypes.of_profile(prof)), "mode": ptypes.mode_of(prof),
                            "cpu_id": f"{prof.get('lparnum', '01')}{self.cpc.get('serial', '')[-4:]} {prof.get('cpumodel') or self.cpc.get('type', '')}",
                            "devices": len(self.image_devices(name)),
                            "chpids": [c["id"] for c in self.chpids(name)]})
@@ -1047,7 +1049,7 @@ class SupportElement:
         if prof is None:
             raise web.HTTPNotFound(text='{"error":"No such profile"}', content_type="application/json")
         out = dict(prof, name=name)
-        out["mode"] = prof.get("mode", ptypes.DEFAULT_MODE)
+        out["mode"] = ptypes.mode_of(prof)
         out["processors"] = ptypes.of_profile(prof)
         out["processor_types"] = {m: ptypes.allowed(m, self.cpc.get("type", "")) for m in ptypes.MODES}
         out["generated_config"] = build_config(dict(prof, cpuserial=self.cpc.get("serial"), lparname=name))
@@ -1072,7 +1074,8 @@ class SupportElement:
         prof["mainsize"] = int(body.get("mainsize", prof["mainsize"]))
         if not 16 <= prof["mainsize"] <= 65536:
             raise ValueError("Storage must be 16-65536 MB")
-        mode = str(body.get("mode", prof.get("mode") or ptypes.DEFAULT_MODE))
+        # The S/370 mode goes with the S/370 architecture mode (processors.py).
+        mode = ptypes.partition_mode(prof["archmode"], str(body["mode"]) if body.get("mode") else ptypes.mode_of(prof))
         if "processors" in body:
             try:
                 procs = {t: [int(v) for v in (body["processors"].get(t) or [0, 0])][:2] for t in ptypes.TYPE_NAMES}

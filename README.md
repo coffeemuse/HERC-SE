@@ -241,6 +241,7 @@ Every task list also has Hardware Messages and Operating System Messages.
   | Coupling facility | CP, ICF |
   | LINUX Only | CP or IFL (not both) |
   | z/VM | CP, zAAP, zIIP, IFL, ICF |
+  | S/370 | CP |
 
   zAAPs are offered only on machine types that had them (up to the zEC12 and
   zBC12, types 2094-2828); a 3906 has none. Up to 64 processors in all. The
@@ -250,6 +251,15 @@ Every task list also has Hardware Messages and Operating System Messages.
   Details show the type. Image details, CPC details, System Information and the
   Monitors Dashboard show the processors by type. Older profiles are read as
   general CPs in ESA/390 mode.
+
+  The S/370 mode (as PR/SM had on the 3090 and ES/9000) goes with the S/370
+  architecture mode (Processor page), both ways: choosing S/370 in either sets
+  the other, and *Mode* stays S/370 while the architecture mode is S/370. A
+  profile saved before the mode existed is read as S/370 mode. For an S/370
+  image, *Change Removable Media* and *Integrated 3270 Console* do not apply
+  (both use SCLP, which an S/370 has not), and *Load from Removable Media or
+  Server* loads but does not offer to assign the media for the operating
+  system's use.
 * **Logical Processor Add** (System Programmer; Operational Customization) shows an
   image's running and profile numbers of initial and reserved processors of each
   type, and takes new ones, which may only go up. *Change Running System* raises

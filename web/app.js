@@ -943,6 +943,7 @@ function taskListMenu(e) {
 function taskApplies(t, sel) {
   if (t.target === "none" || t.target === "any") return true;
   if (!sel.length) return false;
+  if (t.notS370 && sel.some((o) => o.kind === "image" && o.image?.archmode === "S/370")) return false;
   const kinds = t.target === "both" ? ["cpc", "image"] : [].concat(t.target);
   return sel.every((o) => kinds.includes(o.kind));
 }
@@ -1012,9 +1013,9 @@ const TASKS = {
   change_object: { label: "Change Object Definition", icon: ICONS.changeobj, target: "cpc", help: "Change the Support Element address, API token or name of the selected CPC's definition, for example after its SE moved; the CPC stays in its groups" },
   remove_object: { label: "Remove Object Definition", icon: ICONS.removeobj, target: "none", help: "Show or remove the defined Support Elements" },
   grouping: { label: "Grouping", icon: ICONS.grouping, target: "both", help: "Create, change or delete user-defined groups of CPCs and images" },
-  console3270: { label: "Integrated 3270 Console", icon: ICONS.console3270, target: "image", hmcOnly: true, help: "The image's integrated 3270 console (the SCLP 3270 interface, Hercules' SYSG device), through the SE (one per image)" },
+  console3270: { label: "Integrated 3270 Console", icon: ICONS.console3270, target: "image", hmcOnly: true, notS370: true, help: "The image's integrated 3270 console (the SCLP 3270 interface, Hercules' SYSG device), through the SE (one per image). Not for S/370 images, which have no SCLP." },
   consoleAscii: { label: "Integrated ASCII Console", icon: ICONS.consoleAscii, target: "image", hmcOnly: true, help: "The image's integrated ASCII console (the SCLP ASCII interface, SYSC), through the SE (one per image). Hercules has no SYSC device yet, so a 3215 or 1052 line-mode console stands in for it" },
-  change_media: { label: "Change Removable Media", icon: ICONS.loadMedia, target: "image", help: "Put other software of the media library in the virtual DVD drive of an active image (the media assigned for the operating system's use), for example the z/VM RSU when the installation asks for it, or take the media out. The image is not loaded again." },
+  change_media: { label: "Change Removable Media", icon: ICONS.loadMedia, target: "image", notS370: true, help: "Put other software of the media library in the virtual DVD drive of an active image (the media assigned for the operating system's use), for example the z/VM RSU when the installation asks for it, or take the media out. The image is not loaded again. Not for S/370 images, which have no SCLP." },
   load_media: { label: "Load from Removable Media or Server", icon: ICONS.loadMedia, target: "image", help: "Load system software or a utility program from software in the media library: an ISO image of a CD/DVD, or an archive, with .ins files. Optionally assign the media for the operating system's use (SCLP disk I/O)." },
   lp_add: { label: "Logical Processor Add", icon: ICONS.cpAdd, target: "image", help: "Add initial or reserved processors (CPs, zIIPs, IFLs, ICFs, and zAAPs where the machine has them) to an image: on the running system without reactivating it, in its activation profile, or both" },
   store_status: { label: "Store Status", icon: ICONS.store, target: ["image", "cp"], action: "store_status", help: "Store CP status at the save areas" },
@@ -1522,7 +1523,8 @@ function openLoadMedia(sel) {
         h("p", {}, "Select the source of the software to load."),
         h("fieldset", {}, h("legend", {}, "Source"),
           h("div", {}, h("label", {}, lib1, "Media library")),
-          h("div", {}, h("label", {}, lib2, "Media library and assign for operating system use"))),
+          // assigning uses SCLP disk I/O, which an S/370 image does not have
+          o.image.archmode === "S/370" ? null : h("div", {}, h("label", {}, lib2, "Media library and assign for operating system use"))),
         h("p", {}, "Software in the media library (ISO images and archives):"),
         soft.length ? pick : h("p", { class: "hint" }, "There is no software in the media library. Upload an ISO image or an archive with the Media Library task."),
         h("div", { style: { flex: 1 } }),
@@ -1617,7 +1619,7 @@ const PTYPES = [["CP", "CP", "Central processors"], ["zAAP", "AP", "zSeries appl
   ["zIIP", "IP", "System z integrated information processors"], ["IFL", "IL", "Integrated facilities for Linux"],
   ["ICF", "CF", "Internal coupling facility processors"]];
 const PMODES = { "ESA/390": ["CP", "zAAP", "zIIP"], "ESA/390 TPF": ["CP"], "Coupling facility": ["CP", "ICF"],
-  "LINUX Only": ["CP", "IFL"], "z/VM": ["CP", "zAAP", "zIIP", "IFL", "ICF"] };
+  "LINUX Only": ["CP", "IFL"], "z/VM": ["CP", "zAAP", "zIIP", "IFL", "ICF"], "S/370": ["CP"] };
 const ZAAP_MACHINES = new Set(["2094", "2096", "2097", "2098", "2817", "2818", "2827", "2828"]);
 const ptAllowed = (mode, machine) => (PMODES[mode] || PMODES["ESA/390"]).filter((t) => t !== "zAAP" || ZAAP_MACHINES.has(String(machine)));
 const ptOfCode = (code) => (PTYPES.find((x) => x[1] === code) || ["CP"])[0];
@@ -5000,8 +5002,18 @@ async function profileWindow(cpc, name, isNew) {
       (PMODES[f.pmode.value].includes("zAAP") && !types.includes("zAAP") ? `Machine type ${cpc.type} has no zAAPs. ` : "") +
       "Initial and reserved processors together are at most 64.";
   }
-  f.pmode.onchange = procRows;
-  procRows();
+  // The S/370 mode goes with the S/370 architecture mode, both ways (hmcse/processors.py).
+  function linkModes(from) {
+    if (from === "mode" && f.pmode.value === "S/370") f.arch.value = "S/370";
+    if (f.arch.value === "S/370") f.pmode.value = "S/370";
+    else if (f.pmode.value === "S/370") f.pmode.value = "ESA/390";
+    f.pmode.disabled = f.arch.value === "S/370";
+    procRows();
+    fillOsCons();
+  }
+  f.pmode.onchange = () => linkModes("mode");
+  f.arch.addEventListener("change", () => linkModes("arch"));
+  linkModes("init");
   const preview = h("pre", { class: "mono sunken", style: { background: "#fff", padding: "6px", margin: 0, maxHeight: "220px", overflow: "auto", userSelect: "text" } }, prof.generated_config || "(shown after the profile is saved)");
   // CTC page: the image's CTC connections (CTCE) on this CPC, one row each,
   // kept once for the CPC and shown in both images' profiles
@@ -5034,7 +5046,7 @@ async function profileWindow(cpc, name, isNew) {
         h("tbody", {}, ...ctcRemote.map((r) => h("tr", {}, h("td", {}, r.devnum), h("td", {}, r.partner), h("td", {}, r.ficon ? "Yes" : "No"), h("td", {}, r.hmc))))))) : null);
   const nb = notebook([
     { title: "General", el: h("div", { class: "form" }, ...field("Profile name", h("b", {}, name)), ...field("Description", f.desc),
-        ...field("Partition number", f.lparnum, "hex, 01-7F"), ...field("Mode", f.pmode, "decides the processor types"),
+        ...field("Partition number", f.lparnum, "hex, 01-7F"), ...field("Mode", f.pmode, "decides the processor types; S/370 goes with the S/370 architecture mode"),
         ...field("Operating system", f.ostailor, "tailors Hercules tracing"),
         ...field("Licensed mode", h("label", {}, f.licensed, " Run licensed operating systems (z/OS, z/VM, z/VSE, z/TPF)"),
           "Hercules extension (PGMPRDOS LICENSED). Off, Hercules stops the partition's processors when such a system starts. Turn it on only if you hold a license to run that system here; it takes effect at the next activation."),

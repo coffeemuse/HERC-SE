@@ -13,6 +13,11 @@ General page):
   Coupling facility  CPs, ICFs
   LINUX Only         CPs or IFLs
   z/VM               CPs, zAAPs, zIIPs, IFLs, ICFs
+  S/370              CPs
+
+The S/370 mode (as PR/SM had on the 3090 and ES/9000) goes with the S/370
+architecture mode, both ways: an image of the S/370 architecture is in S/370
+mode, whatever mode its profile was saved with, and only it can be.
 
 zAAPs exist only up to the zEC12 and zBC12; later machines (z13 on) have
 none.  Hercules has the same engine types (ENGINES statement and command:
@@ -41,8 +46,10 @@ MODES = {
     "Coupling facility": ["CP", "ICF"],
     "LINUX Only": ["CP", "IFL"],
     "z/VM": ["CP", "zAAP", "zIIP", "IFL", "ICF"],
+    "S/370": ["CP"],
 }
 DEFAULT_MODE = "ESA/390"
+S370 = "S/370"          # the mode, and the architecture mode it goes with
 
 # Machine types with zAAPs: z9 EC/BC, z10 EC/BC, z196, z114, zEC12, zBC12.
 ZAAP_MACHINES = {"2094", "2096", "2097", "2098", "2817", "2818", "2827", "2828"}
@@ -54,6 +61,25 @@ def allowed(mode: str, machine: str) -> list:
     if str(machine) not in ZAAP_MACHINES:
         types = [t for t in types if t != "zAAP"]
     return types
+
+
+def mode_of(profile: dict) -> str:
+    """An image profile's partition mode: S/370 for the S/370 architecture
+    mode (a profile saved before that mode existed has ESA/390)."""
+    if profile.get("archmode") == S370:
+        return S370
+    mode = profile.get("mode") or DEFAULT_MODE
+    return DEFAULT_MODE if mode == S370 else mode
+
+
+def partition_mode(archmode: str, mode: str) -> str:
+    """The partition mode a profile is saved with: S/370 for the S/370
+    architecture mode; ValueError for the S/370 mode with another one."""
+    if archmode == S370:
+        return S370
+    if mode == S370:
+        raise ValueError("The S/370 mode is for the S/370 architecture mode")
+    return mode
 
 
 def of_profile(profile: dict) -> dict:
