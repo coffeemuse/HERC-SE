@@ -186,7 +186,7 @@ While testing gap 3, Deactivate sometimes hung for good with the image's 3270 co
 
 The Hercules used to test the fixes is built from SDL Hyperion `develop` at commit `ad45f430` (1 April 2026). `develop` builds from commit `ab094dc4` (25 January 2026) until the fix in `126ece58` (20 April 2026) stringize the external GUI messages on Linux (`EXTGUIMSG`), so the status stream is C source text with no line ends. The status reader died about 90 seconds after activation every time, and the SE showed no processor status. `master` was never affected.
 
-The fix (commit "Keep reading Hercules' output past a line longer than 64 KiB") skips such lines, and both readers go on to the end of the stream. With the same Hercules build, both readers now reach end of file at Deactivate, which takes 2.4 s. The README warns against those builds.
+The fix (commit "Keep reading Hercules' output past a line longer than 64 KiB") skips such lines, and both readers go on to the end of the stream. A second commit of that pull request skips such a line whole, however late its line end comes, and reports it in Hardware Messages as SE0088W, once for each stream in an activation; the number leaves SE0085W to SE0087W to this branch. This branch's copy is the first commit only. With the same Hercules build, both readers now reach end of file at Deactivate, which takes 2.4 s. The README warns against those builds.
 
 ## Minor items
 
