@@ -271,6 +271,17 @@ class SessionTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn(bytes([E_DEVICE_TYPE, E_REJECT, E_REASON, 3]), answer)     # INV-NAME
         self.assertEqual(self.herc.ttypes, [])
 
+    async def test_terminal_type_naming_another_device_is_refused(self):
+        # Hercules takes a device from "@..." in the terminal type and reads the
+        # type as a C string: this one would have reached 0400, which is not served.
+        c = self.client()
+        answer = await c.tn3270e("IBM-3278-2@0400\x00", lu="0010")
+        self.assertIn(bytes([E_DEVICE_TYPE, E_REJECT, E_REASON, 4]), answer)       # INV-DEVICE-TYPE
+        with self.assertRaises(ConnectionError):
+            await c.until(bytes([IAC, EOR]))
+        self.assertEqual(self.herc.ttypes, [])
+        self.assertEqual(self.srv.sessions, {})
+
     async def test_device_on_a_channel_path_configured_off_is_refused(self):
         self.img.offline_chpids.add("00")
         c = self.client()
