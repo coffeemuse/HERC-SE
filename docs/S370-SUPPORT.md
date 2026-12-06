@@ -21,7 +21,9 @@ The tests ran in a throwaway container setup against HERC-SE 1.2.0, with no chan
 | Gap 2 | Operating system console setting: SCLP or integrated 3215-C/1052-C | Done. Through an SE running MVS/CE v2.1.2: an Operator's command was answered, an anchored Automatic Operator reply rule fired, nothing reached SCLP; an ESA/390 image still uses SCLP. |
 | Gap 3 | Local 3270 devices served by a TN3270 listener | Not started |
 | Gap 4 | TN3270E FUNCTIONS before the logo | Not started; separate pull request (affects every OSA-ICC session, not only S/370) |
-| Minor | Media Library DASD extensions, Hercules configuration errors in Hardware Messages, S/370 partition mode | Not started |
+| Item 5 | Media Library DASD extensions | Done. The extensions now follow `DASD_TYPES`, so the FBA types (`.3370`, `.9336` ...) are covered too. MVS/CE's `sortw1.2314` is listed as DASD by an SE. |
+| Item 6 | Hercules configuration errors in Hardware Messages | Not started |
+| Item 7 | S/370 partition mode; z-only tasks hidden for S/370 images | Not started |
 
 ## Test setup
 

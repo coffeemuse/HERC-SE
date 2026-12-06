@@ -858,7 +858,8 @@ The HMC passes everything through to the right SE, streaming large files.
   default, optionally formatted for Linux), **New Tape** (a standard-labelled
   scratch tape, or an empty unlabelled one), **Download** (for example a tape a job
   wrote) and **Delete**. A file mounted on an active image cannot be deleted.
-  File types follow the extension: `.cckd .ckd .fba ...` DASD, `.aws .het .fkt` tape,
+  File types follow the extension: `.cckd .ckd .fba ...` and a DASD device type
+  (`.3390`, `.3350`, `.2314`, `.3370` ...) DASD, `.aws .het .fkt` tape,
   `.txt .jcl .ebc` cards, `.prt .lst` printer output.
 * **Add Device...** on the I/O page of an activation profile: device number, type
   (3390/3380 DASD, 3490/3480/3420/3590 tape, 3505 reader, 3525 punch, 1403 printer,

@@ -23,9 +23,13 @@ from .hercules import HERCULES_BIN
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
 OPTION_RE = re.compile(r"^[A-Za-z0-9=._:+-]{1,40}$")
 
+DASD_TYPES = {"2305", "2311", "2314", "3330", "3340", "3350", "3375", "3380", "3390", "9345",
+              "0671", "3310", "3370", "9313", "9332", "9335", "9336"}
+
 KINDS = {
-    "dasd": (".cckd", ".cckd64", ".ckd", ".ckd64", ".cfba", ".cfba64", ".fba", ".fba64", ".dasd",
-             ".3390", ".3380", ".3350", ".3330", ".9345", ".dsk"),
+    # Hercules' image formats, and a file named for its device type (mvsres.3350, sortw1.2314)
+    "dasd": (".cckd", ".cckd64", ".ckd", ".ckd64", ".cfba", ".cfba64", ".fba", ".fba64", ".dasd", ".dsk",
+             *("." + t for t in sorted(DASD_TYPES))),
     "tape": (".aws", ".het", ".fkt", ".tdf", ".tap", ".tape"),
     "card": (".txt", ".ebc", ".jcl", ".deck", ".crd", ".card", ".rdr"),
     "print": (".prt", ".lst", ".lis", ".print"),
@@ -36,8 +40,6 @@ KINDS = {
 
 # Device types and the media they use.
 TAPE_TYPES = {"3410", "3411", "3420", "3422", "3430", "3480", "3490", "3590", "8809", "9347", "9348"}
-DASD_TYPES = {"2305", "2311", "2314", "3330", "3340", "3350", "3375", "3380", "3390", "9345",
-              "0671", "3310", "3370", "9313", "9332", "9335", "9336"}
 CARD_TYPES = {"1442", "2501", "3505", "3525"}
 PRINT_TYPES = {"1403", "3203", "3211"}
 
