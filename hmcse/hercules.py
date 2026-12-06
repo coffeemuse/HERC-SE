@@ -85,6 +85,8 @@ def build_config(profile: dict) -> str:
 
 
 _IFACE_OPENED = re.compile(r"HHC00901I \d:([0-9A-Fa-f]{4}) \S+: Interface (\S+), type \S+ opened")
+# Input to an integrated console; Hercules logs the input itself on the next line.
+_CONSOLE_INPUT = re.compile(r"HHC00013I '.*' input entered for console \d+:([0-9A-Fa-f]{4}):")
 
 def drop_ambient_caps():
     """In a Hercules process before it starts: drop any ambient capability
@@ -128,6 +130,8 @@ class HerculesImage:
         self._tasks = []
         self._last_status_emit = 0.0
         self._os_partial = ""
+        self.os_console = None       # integrated console OS commands go to: {"devnum", "prefix"}; None: SCLP
+        self._echo_next = False      # the next log line is Hercules' echo of input to that console
         self.activated_at = None
         self.cnslport = None
         self.console_sessions = {}   # kind -> user holding the console
@@ -160,6 +164,7 @@ class HerculesImage:
             "disabled_wait": self.disabled_wait,
             "activated_at": self.activated_at,
             "address_match": self.addr_match,
+            "os_console": self.os_console["devnum"] if self.os_console else "",
             "removable_media": self.removable if self.running else None,
         }
 
@@ -278,7 +283,13 @@ class HerculesImage:
                 self._capture = None
 
     async def os_command(self, text: str, priority: bool = False):
-        """Send text to the operating system through the SCLP console."""
+        """Send text to the operating system: through its integrated console
+        when it uses one (os_console.py), otherwise the SCLP console."""
+        if self.os_console:
+            # Hercules echoes the input (HHC00013I), and _log_line shows that
+            # echo; a 3215 or 1052 has no priority messages.
+            await self.send(self.os_console["prefix"] + text)
+            return
         await self.send(("!" if priority else ".") + text)
         await self._os(("Priority message: " if priority else "> ") + text, echo=True)
 
@@ -290,13 +301,27 @@ class HerculesImage:
             raw = await stream.readline()
             if not raw:
                 break
-            line = raw.decode("latin-1").rstrip("\r\n")
-            if line.startswith("HHC"):
-                await self._handle_hhc(line)
-            else:
-                await self._os(line)
+            await self._log_line(raw.decode("latin-1").rstrip("\r\n"))
+
+    async def _log_line(self, line: str):
+        """One line of Hercules' log: a Hercules message, or the operating
+        system's console output."""
+        if line.startswith("HHC"):
+            await self._handle_hhc(line)
+            return
+        c = self.os_console
+        if c and self._echo_next:              # what was entered on the integrated console
+            self._echo_next = False
+            await self._os("> " + line, echo=True)
+            return
+        if c and line.startswith(c["prefix"]):  # Hercules puts the console's prefix in front of its output
+            line = line[len(c["prefix"]):]
+        await self._os(line)
 
     async def _handle_hhc(self, line: str):
+        m = _CONSOLE_INPUT.match(line)
+        if m and self.os_console:
+            self._echo_next = m.group(1).upper() == self.os_console["devnum"]
         m = _IFACE_OPENED.match(line)
         if m:                                   # an OSA (LCS, QETH) or CTCI device's host interface
             self.ifaces[m.group(1).upper().zfill(4)] = m.group(2)
@@ -471,6 +496,8 @@ class HerculesImage:
             t.cancel()
         self.state = "not_activated"
         self.cpus = {}
+        self.os_console = None
+        self._echo_next = False
         self.run_numcpu = self.run_maxcpu = 0
         self.psw = ""
         self.mips = 0.0

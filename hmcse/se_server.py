@@ -33,7 +33,7 @@ from .hmc_shared import SEEndpoint
 from .ctc import CtcSE
 from .osaport import OsaPorts
 from .tapelock import TapeLock
-from . import iocp
+from . import iocp, os_console
 from .schedule import Scheduler
 from .profile_data import ProfileData
 from .activity import ActivityProfiles
@@ -63,6 +63,7 @@ DEFAULT_PROFILE = {
     "console3270": "",
     "console_ascii": "",
     "osc3215": [],
+    "os_console": "",
     "time_offset": None,
 }
 
@@ -671,6 +672,7 @@ class SupportElement:
             await img._hw("SE0064W", f"I/O configuration: {text}")
         for text in busy:
             await img._hw("SE0084W", text)
+        await self._use_os_console(img, profile, lines)       # before the Automatic Operator's replies
         if self.hao.rules(img.name):
             await self.hao.apply(img)                              # Automatic Operator (Hercules extension)
         await self.osa.osc.start(img)
@@ -681,6 +683,25 @@ class SupportElement:
             await asyncio.sleep(1.5)
             return await self._start_load(img, ld, user)
         return None
+
+    async def _use_os_console(self, img, profile: dict, lines: list):
+        """Choose the console an activated image's operating system commands
+        go to (os_console.py): an integrated console, with the command prefix
+        Hercules gave it, or the SCLP console."""
+        setting = profile.get("os_console", "")
+        devnum = os_console.device(setting, profile.get("archmode", "z/Arch"), profile_devices(lines))
+        img.os_console = None
+        if devnum:
+            prefix = os_console.prefix(await img.query(f"devlist {devnum}", limit=2), devnum)
+            if prefix:
+                img.os_console = {"devnum": devnum, "prefix": prefix}
+            else:
+                await img._hw("SE0085W", f"Operating System Messages: Hercules reports no integrated console {devnum}; "
+                                         "operating system commands go to the SCLP console")
+        elif setting not in ("", "sclp"):
+            await img._hw("SE0085W", f"Operating System Messages: {setting} is not a 3215-C or 1052-C device of image "
+                                     f"{img.name}; operating system commands go to the SCLP console")
+        await img._emit_status(force=True)
 
     async def deactivate_image(self, img):
         await self.osa.osc.stop(img)
@@ -1102,6 +1123,8 @@ class SupportElement:
                 if v and not re.match(r"^[0-9A-F]{1,4}$", v):
                     raise ValueError("A console device must be a hexadecimal device number")
                 prof[key] = v.zfill(4) if v else ""
+        if "os_console" in body:
+            prof["os_console"] = os_console.check_setting(body["os_console"])
         if "time_offset" in body:
             prof["time_offset"] = time_offset(body["time_offset"])
         return prof

@@ -6,8 +6,11 @@ operating system console output included, and runs a command when a message
 matches a rule's target (a POSIX extended regular expression; $1-$9 in the
 command stand for its capturing groups).  Here each rule's command is one of:
 
-  reply     text sent to the operating system (Hercules' "." SCP command),
-  priority  a priority message to the operating system ("!"),
+  reply     text sent to the operating system (Hercules' "." SCP command,
+            or the integrated console's prefix when the image uses one:
+            see os_console.py),
+  priority  a priority message to the operating system ("!"; ordinary
+            input on an integrated console, which has no priority),
   command   a Hercules command (System Programmer and Service only, who can
             enter Hercules commands anyway).
 
@@ -58,10 +61,20 @@ def check_rules(rules) -> list:
     return out
 
 
-def to_posix(target: str) -> str:
+def _ere_literal(text: str) -> str:
+    return "".join("\\" + c if c in ".[]()*+?{}|^$\\" else c for c in text)
+
+
+def to_posix(target: str, prefix: str = "") -> str:
     """A target for Hercules, which uses POSIX extended expressions (glibc):
     \\w \\s and their capitals work there, \\d and \\D do not, so they become
-    [0-9] and [^0-9] (0-9 inside a bracket expression)."""
+    [0-9] and [^0-9] (0-9 inside a bracket expression).
+
+    prefix: the command prefix of the image's integrated console.  Hercules
+    logs that console's output with the prefix in front ("/ IEE102I ..."),
+    and Operating System Messages shows it without, so an anchor (^) also
+    takes the prefix and the blanks after it."""
+    anchor = "^" + _ere_literal(prefix) + " *" if prefix else "^"
     out, i, bracket = [], 0, False
     while i < len(target):
         c = target[i]
@@ -77,12 +90,21 @@ def to_posix(target: str) -> str:
             bracket = True
         elif c == "]" and bracket and out and out[-1] not in ("[", "[^"):
             bracket = False
+        elif c == "^" and not bracket:
+            out.append(anchor)
+            i += 1
+            continue
         out.append(c)
         i += 1
     return "".join(out)
 
 
-def command(rule: dict) -> str:
+def command(rule: dict, prefix: str = "") -> str:
+    """The Hercules command for a rule.  prefix: the command prefix of the
+    image's integrated console, which replies go to instead of SCLP; it has
+    no priority messages, so a priority message is ordinary input there."""
+    if prefix and rule["action"] in ("reply", "priority"):
+        return prefix + rule["text"]
     return ACTIONS[rule["action"]] + rule["text"]
 
 
@@ -98,13 +120,14 @@ class AutomaticOperator:
         if not img.running:
             return []
         errors = []
+        prefix = img.os_console["prefix"] if img.os_console else ""     # integrated console (S/370)
         lines = await img.query("hao clear", quiet=0.2, limit=2)
         img.hao_index = []
         for i, rule in enumerate(self.rules(img.name)):
             if not rule.get("enabled", True):
                 continue
-            out = await img.query(f"hao tgt {to_posix(rule['target'])}", quiet=0.2, limit=2)
-            out += await img.query(f"hao cmd {command(rule)}", quiet=0.2, limit=2)
+            out = await img.query(f"hao tgt {to_posix(rule['target'], prefix)}", quiet=0.2, limit=2)
+            out += await img.query(f"hao cmd {command(rule, prefix)}", quiet=0.2, limit=2)
             bad = [l for l in out if re.match(r"^HHC\d{5}E", l)]
             if bad:
                 errors.append(f"Rule {i + 1}: {bad[0].split(' ', 1)[-1]}")

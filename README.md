@@ -317,7 +317,16 @@ Every task list also has Hardware Messages and Operating System Messages.
   ![3270 emulator session](screenshots/36-3270-emulator.png)
 
 * **Operating System Messages** is the SCLP console (Linux `ttysclp0`). Commands
-  are sent as SCP commands; tick *Priority* for priority messages.
+  are sent as SCP commands; tick *Priority* for priority messages. Operating
+  systems of the S/370 era (MVS 3.8j, VM/370, DOS/VS) have no SCLP console, so for
+  an S/370 image the window uses its integrated console instead: the
+  lowest-numbered 3215-C or 1052-C, with that device's Hercules command prefix
+  (`/` by default). An Operator can then enter MVS commands; the console's output
+  is shown without the prefix, each command once (`> D A,L`), and there is no
+  *Priority*. *Operating system console* on the profile's I/O page chooses:
+  Automatic (as above, and SCLP for ESA/390 and z/Arch), SCLP, or a particular
+  3215-C or 1052-C, in any architecture mode. If that console cannot be used at
+  activation, commands go to SCLP and SE0085W says why.
 * **Automatic Operator** (*Automatic Operator...* in Operating System Messages; a
   Hercules extension, not a task of the guides) keeps rules that answer the
   image's messages, operating system console output included, with Hercules'
@@ -333,6 +342,10 @@ Every task list also has Hardware Messages and Operating System Messages.
   refuses is reported as SE0070W. Hercules uses POSIX extended expressions: the
   SE turns `\d` and `\D` into `[0-9]` and `[^0-9]` for it. Everyone who can read
   the messages can see the rules; System Programmer and Service change them.
+  On an image that uses an integrated console, replies and priority messages
+  are entered on that console, and the SE adds the console's prefix to the
+  expression's anchors (`^`) for Hercules, so a rule matches the messages as the
+  window shows them. *Test*, like Hercules, ignores a message's leading blanks.
 
   ![Automatic Operator](screenshots/75-automatic-operator.png)
 

@@ -1292,6 +1292,15 @@ async function osWindow(o) {
   const out = h("div", { class: "console-out" });
   const cmd = h("input", { type: "text", style: { flex: 1 }, placeholder: "Command to the operating system" });
   const prio = h("input", { type: "checkbox" });
+  const prioLabel = h("label", {}, prio, "Priority");
+  // An image that uses an integrated console (3215-C, 1052-C; hmcse/os_console.py)
+  // has no priority messages.
+  const useConsole = (dev) => {
+    prioLabel.style.display = dev ? "none" : "";
+    if (dev) prio.checked = false;
+    cmd.placeholder = dev ? `Command to the operating system (console ${dev})` : "Command to the operating system";
+  };
+  useConsole(o.image.os_console || "");
   const history = [];
   let hpos = 0;
   const send = async () => {
@@ -1313,13 +1322,17 @@ async function osWindow(o) {
     while (out.childElementCount > 3000) out.firstChild.remove();
     if (atBottom) out.scrollTop = out.scrollHeight;
   };
-  const listener = (ev) => { if (ev.type === "osmsg" && evCpcId(ev) + "/" + ev.image === key) append(ev.msg); };
+  const listener = (ev) => {
+    if (evCpcId(ev) + "/" + ev.image !== key) return;
+    if (ev.type === "osmsg") append(ev.msg);
+    else if (ev.type === "status") useConsole(ev.summary.os_console || "");
+  };
   const win = WM.create({
     title: `Operating System Messages - ${objName(o)}`, width: 760, height: 480, icon: ICONS.osmsg,
     onClose: () => { S.listeners.delete(listener); openOsWindows.delete(key); },
     content: (c) => c.append(out,
       h("div", { style: { display: "flex", gap: "6px", alignItems: "center", paddingTop: "6px" } },
-        h("label", {}, "Command:"), cmd, h("label", {}, prio, "Priority"),
+        h("label", {}, "Command:"), cmd, prioLabel,
         h("button", { class: "default", onclick: send }, "Send"),
         h("button", { title: "Hercules extension: rules that answer messages", onclick: () => automaticOperator(o) }, "Automatic Operator..."),
         h("button", { onclick: () => win.close() }, "Close"))),
@@ -1365,7 +1378,7 @@ async function automaticOperator(o) {
     test();
   }
   function test() {
-    const msg = sample.value;
+    const msg = sample.value.replace(/^\s+/, "");    // Hercules matches a message without its leading blanks
     if (!msg) { result.textContent = ""; return; }
     const hits = [];
     for (const [i, r] of rules.entries()) {
@@ -4888,6 +4901,20 @@ function newProfile(sel) {
   });
 }
 
+// The integrated consoles (3215-C, 1052-C) of a profile's device statements,
+// lowest device number first: hmcse/os_console.py chooses among them.
+const OS_CONSOLE_TYPES = ["3215-C", "1052-C"];
+function integratedConsoles(text) {
+  const out = [];
+  for (const l of text.split("\n")) {
+    const p = l.trim().split(/\s+/);
+    if (p.length < 2 || p[0].startsWith("#") || !OS_CONSOLE_TYPES.includes(p[1].toUpperCase())) continue;
+    const m = /^(?:\d+:)?([0-9A-Fa-f]{1,4})/.exec(p[0]);     // the first device of a group (0009.2)
+    if (m) out.push({ devnum: m[1].toUpperCase().padStart(4, "0"), type: p[1].toUpperCase() });
+  }
+  return out.sort((a, b) => a.devnum.localeCompare(b.devnum));
+}
+
 async function profileWindow(cpc, name, isNew) {
   let prof = {
     description: "", archmode: "z/Arch", mainsize: 1024, numcpu: 1, cpumodel: cpc.type || "3906", lparnum: "01", ostailor: "LINUX",
@@ -4919,8 +4946,23 @@ async function profileWindow(cpc, name, isNew) {
     devices: h("textarea", { rows: 11, style: { width: "100%" } }, (prof.devices || []).join("\n")),
     conAscii: T("p-cascii", prof.console_ascii, { maxlength: 4, style: { width: "6em" } }),
     osc3215: T("p-osc3215", (prof.osc3215 || []).join(" "), { style: { width: "12em" } }),
+    osCons: h("select", { id: "p-oscons" }),
     stmts: h("textarea", { rows: 6, style: { width: "100%" } }, (prof.statements || []).join("\n")),
   };
+  // Operating system console (I/O page): Automatic, SCLP, or one of the
+  // integrated consoles (3215-C, 1052-C) in the device statements.
+  let osConsWanted = prof.os_console || "";
+  function fillOsCons() {
+    const cons = integratedConsoles(f.devices.value);
+    const auto = f.arch.value === "S/370" && cons.length ? `${cons[0].type} ${cons[0].devnum}` : "SCLP";
+    const opts = [["", cpc.iocds ? "Automatic" : `Automatic (${auto})`], ["sclp", "SCLP"], ...cons.map((c) => [c.devnum, `${c.type} ${c.devnum}`])];
+    if (osConsWanted && !opts.some(([v]) => v === osConsWanted)) opts.push([osConsWanted, osConsWanted]);
+    f.osCons.replaceChildren(...opts.map(([v, t]) => h("option", { value: v, selected: v === osConsWanted }, t)));
+  }
+  f.osCons.addEventListener("change", () => { osConsWanted = f.osCons.value; });
+  f.devices.addEventListener("input", fillOsCons);
+  f.arch.addEventListener("change", fillOsCons);
+  fillOsCons();
   // Clock type assignment (General page) and the Time Offset page
   const off = prof.time_offset || null;
   const clockStd = h("input", { type: "radio", name: "p-clock", checked: !off });
@@ -5024,7 +5066,8 @@ async function profileWindow(cpc, name, isNew) {
         h("div", { class: "buttons" }, h("button", { onclick: () => addDevice(cpc, f.devices) }, "Add Device...")),
         h("div", { class: "form", style: { marginTop: "8px" } },
           ...field("Integrated ASCII console substitute", f.conAscii, "a 3215 or 1052 (not -C) used while Hercules has no SYSC; blank: the first one"),
-          ...field("OSA-ICC 3215 channels", f.osc3215, "CHPIDs whose 3215s are OSC channels in 3215 mode (CHPARM=40), e.g. 0E"))) },
+          ...field("OSA-ICC 3215 channels", f.osc3215, "CHPIDs whose 3215s are OSC channels in 3215 mode (CHPARM=40), e.g. 0E"),
+          ...field("Operating system console", f.osCons, "where Operating System Messages and the Automatic Operator's replies go. Automatic: an S/370 image's lowest-numbered 3215-C or 1052-C, otherwise SCLP"))) },
     { title: "CTC Connections", tab: "CTC", el: ctcPage },
     { title: "Advanced", el: h("div", {}, h("p", { class: "hint" }, "Extra Hercules configuration statements."), f.stmts, h("p", {}, "Generated configuration:"), preview) },
   ]);
@@ -5048,6 +5091,7 @@ async function profileWindow(cpc, name, isNew) {
         hours: +tz.hours.value || 0, minutes: +tz.minutes.value || 0 } : null,
       console_ascii: f.conAscii.value,
       osc3215: f.osc3215.value.replace(/,/g, " ").split(/\s+/).filter(Boolean),
+      os_console: f.osCons.value,
       devices: f.devices.value.split("\n").filter((l) => l.trim() && !l.trim().startsWith("#")),
       statements: f.stmts.value.split("\n").filter((l) => l.trim()),
       ctc: ctcRows.map((r) => ({ devnum: r.devnum.value.trim(), partner: r.partner.value, partner_devnum: r.pdev.value.trim(), ficon: r.ficon.checked })),
@@ -5345,6 +5389,7 @@ async function addDevice(cpc, textarea) {
     const n = DEVICE_GROUPS[type.value];
     const line = [d.padStart(4, "0") + (n ? "." + n : ""), type.value, file, options.value.trim()].filter(Boolean).join(" ");
     textarea.value = textarea.value.replace(/\s*$/, "") + (textarea.value.trim() ? "\n" : "") + line;
+    textarea.dispatchEvent(new Event("input"));
     win.close();
   }
 }

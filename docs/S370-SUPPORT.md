@@ -18,7 +18,7 @@ The tests ran in a throwaway container setup against HERC-SE 1.2.0, with no chan
 | Item | Change | Status |
 | --- | --- | --- |
 | Gap 1 | `LPARNUM BASIC` for S/370 images | Done. MVS/CE v2.1.2 IPLed under Hercules 4.10 from the generated configuration: TSO started (IKT005I); the old `LPARNUM 02` header still gives wait 064 reason 005. ESA/390 and z/Arch keep their partition number. Not yet re-run through an SE. |
-| Gap 2 | Operating system console setting: SCLP or integrated 3215-C/1052-C | Not started |
+| Gap 2 | Operating system console setting: SCLP or integrated 3215-C/1052-C | Done. Through an SE running MVS/CE v2.1.2: an Operator's command was answered, an anchored Automatic Operator reply rule fired, nothing reached SCLP; an ESA/390 image still uses SCLP. |
 | Gap 3 | Local 3270 devices served by a TN3270 listener | Not started |
 | Gap 4 | TN3270E FUNCTIONS before the logo | Not started; separate pull request (affects every OSA-ICC session, not only S/370) |
 | Minor | Media Library DASD extensions, Hercules configuration errors in Hardware Messages, S/370 partition mode | Not started |
@@ -100,6 +100,15 @@ The Automatic Operator has the same split. Its *reply* action uses SCLP and does
 - `os_command()` sends `/text` instead of `.text`, and *Priority* is hidden.
 - The Automatic Operator's *reply* action sends `/text`.
 - The Operator roles keep their usual Operating System Messages permission. They need no Hercules Command access.
+
+**As built.**
+
+- *Operating system console* on the image profile's I/O page: Automatic (the default), SCLP, or one of the profile's 3215-C or 1052-C devices. Automatic is an S/370 image's lowest-numbered 3215-C or 1052-C, and SCLP for every ESA/390 and z/Arch image, so existing profiles behave as before (`hmcse/os_console.py`).
+- At activation, before the Automatic Operator rules go to Hercules, the SE asks Hercules for the console's command prefix (`devlist`). The prefix is the device statement's argument, `/` by default, and may be longer than one character. If the console cannot be used, commands go to SCLP and SE0085W says why.
+- Commands from Operating System Messages (SE and HMC) and the Web Services API's Send OS Command are sent with the prefix. *Priority* is hidden for these images, and a priority flag is ignored: a 3215 has no priority messages.
+- Hercules writes every line of the console's output with the prefix in front, and echoes input on a line of its own after HHC00013I. The window shows the output without the prefix and each input once (`> D A,L`), whether it came from the window, an Automatic Operator rule or a `/` command in Hercules Command.
+- Automatic Operator *reply* and *priority* rules are entered on the console. Hercules matches the logged line, prefix included, so the SE adds the prefix to each `^` anchor (`^IEA101A` becomes `^/ *IEA101A`): a rule is written against the messages as the window shows them. The rule editor's *Test* now ignores leading blanks, as Hercules does.
+- Tests: `tests/test_os_console.py`, `tests/test_image_os_console.py` and `tests/test_hao.py`, which include guards for the SCLP behaviour. Through an SE running MVS/CE v2.1.2 (S/370, the console left on Automatic): OPERATOR's `D T`, sent with *Priority* ticked, was answered with IEE136I; the anchored rule `^IKT005I TCAS IS INITIALIZED` replied `D A,L` and MVS answered with IEE102I; nothing reached SCLP. An ESA/390 image with a 3215-C still sent its commands to SCLP.
 
 ## Gap 3: the 3270 master console at 010 cannot be reached
 

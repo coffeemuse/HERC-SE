@@ -24,6 +24,7 @@ their own version under Console Actions → What's New.
 - Logical partition time offset (Clock type assignment and Time Offset page).
 - Licensed mode (image profile, Hercules extension): PGMPRDOS LICENSED per partition, to run z/OS, z/VM, z/VSE or z/TPF.
 - S/370 images run Hercules in basic mode (LPARNUM BASIC), as no S/370 had LPAR mode: MVS 3.8j stopped in wait 064 reason 005 under it. The SE still uses the image's partition number (MIF image ID, PCHID views).
+- Operating system console (image profile, I/O page): an S/370 image sends Operating System Messages commands and Automatic Operator replies to its integrated console (3215-C or 1052-C, with its Hercules command prefix) instead of SCLP, which S/370-era systems do not have, so Operators can enter MVS 3.8j, VM/370 and DOS/VS commands. The console's output is shown without the prefix and each command once; anchored Automatic Operator rules match the messages as shown. Automatic by default (SCLP for ESA/390 and z/Arch); SCLP or a particular console can be chosen. SE0085W when the console cannot be used.
 - Load: store status and a time-out value; Load from Removable Media or Server.
 - Change Removable Media: swap the software in an active image's virtual DVD drive (sclproot), for example to the z/VM RSU media when the installation asks for it, without loading again.
 - Logical Processor Add, and Stop on CP Address Match in the CP Toolbox.
