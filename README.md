@@ -771,6 +771,30 @@ Programmer to operate the hardware.
   |---|---|
   | ![Shared OSC channel: Edit sessions configuration](screenshots/78-shared-osc-sessions.png) | ![Shared OSC channel: Display client connections](screenshots/79-shared-osc-clients.png) |
 
+* **Local 3270 devices (System/370 consoles and terminals).** A 3270 display or
+  3287 printer on a channel path that is not an OSC channel, such as MVS 3.8's
+  master console `0010 3270` on channel 0 beside the card readers and printers,
+  can be served by the SE to TN3270 clients, as a local (non-SNA) 3274 control
+  unit attached one on a 370. List the devices under *Local 3270 devices* on the
+  profile's I/O page (`0010`, or ranges such as `00C0-00C3`) and give *Local 3270
+  port* (`3271`, or `address:port`; every address of the SE when none is given).
+  Both are empty by default, and any architecture mode may use them.
+  * While the image is active the SE listens on the port. A client names its
+    device with its LU name, the device number, as with plain Hercules:
+    `c3270 0010@se-host:3271`, or a TN3270 client's terminal type
+    `IBM-3278-2@0010`. Without an LU name it gets the first free display (a
+    printer client, the first free 3287). A device in use, not in the list, or
+    on a channel path that is configured off is refused.
+  * The client is connected to the device on Hercules' console port with its own
+    terminal type, and the connection ends when the client leaves, so the
+    operating system sees the terminal come and go as with plain Hercules.
+    Hercules' screen naming the device is shown until the system writes.
+  * A device on an OSC channel is left to the OSA-ICC, and a device that is not
+    a 3270 or 3287 of the image is left out (SE0087W). Hardware Messages records
+    the port served, and each client that connects, leaves or is refused (SE0086I).
+  * The HMC's *3270 emulator* sessions can reach the port too; with no LU name
+    they get the first free display.
+
 * **Shared OSA-Express channels (IOCP Mode).** An OSD or OSE channel path that
   more than one partition of its channel subsystem can use
   (`CHPID PATH=(CSS(0),D0),SHARED,TYPE=OSE`) has one port for all of them, as
@@ -1230,6 +1254,10 @@ boots under Hercules and runs interactively in Operating System Messages.
   is the operating system's console or terminal. Use client IP addresses and IP
   filters in the session table, or a host address on a private network, to limit
   who can connect.
+* The local 3270 port (I/O page) accepts TN3270 clients from anywhere that can
+  reach it, with no logon of its own, and its devices are often the operating
+  system's master console. Give it an address on a private network, or the
+  loopback address with an SSH tunnel, to limit who can connect.
 * The default passwords are published in the guides. Enter your own password at
   setup, or change all five default user IDs' passwords before the console is
   reachable from a network.

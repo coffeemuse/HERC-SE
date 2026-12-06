@@ -33,7 +33,7 @@ from .hmc_shared import SEEndpoint
 from .ctc import CtcSE
 from .osaport import OsaPorts
 from .tapelock import TapeLock
-from . import iocp, os_console
+from . import iocp, local3270, os_console
 from .schedule import Scheduler
 from .profile_data import ProfileData
 from .activity import ActivityProfiles
@@ -64,6 +64,8 @@ DEFAULT_PROFILE = {
     "console_ascii": "",
     "osc3215": [],
     "os_console": "",
+    "local3270": [],
+    "local3270_port": "",
     "time_offset": None,
 }
 
@@ -158,6 +160,7 @@ class SupportElement:
             self._make_image(name)
         self.media = MediaLibrary(self)
         self.osa = OsaFacilities(self)
+        self.local3270 = {}             # image name -> local3270.LocalServer while it is active
         self.osaport = OsaPorts(self)
         self.tapelock = TapeLock(self)
         self.reset = ResetProfiles(self)
@@ -664,6 +667,7 @@ class SupportElement:
         img.osa_debug = set()
         img.osa_disabled = set()
         await self.osa.osc.stop(img)      # cards left from an image that ended on its own
+        await self._stop_local3270(img)
         async with self.tapelock.lock:    # serially shared tape: one image per tape file
             lines, busy, empty = await self.tapelock.activation_lines(img.name, lines)
             prof["devices"] = self.shadow.add_sf(img.name, lines)     # DASD shadow files (Hercules extension)
@@ -679,6 +683,7 @@ class SupportElement:
         if self.hao.rules(img.name):
             await self.hao.apply(img)                              # Automatic Operator (Hercules extension)
         await self.osa.osc.start(img)
+        await self._start_local3270(img, profile)
         self.osaport.poke()
         asyncio.create_task(self.ctc.check_exposed(img, lines))
         ld = profile.get("load", {})
@@ -706,8 +711,33 @@ class SupportElement:
                                      f"{img.name}; operating system commands go to the SCLP console")
         await img._emit_status(force=True)
 
+    async def _start_local3270(self, img, profile: dict):
+        """Serve the image's local 3270 devices (local3270.py) to TN3270
+        clients while it is active."""
+        if not profile.get("local3270") or not profile.get("local3270_port"):
+            return
+        served, problems = local3270.eligible(profile["local3270"], self.image_devices(img.name))
+        for text in problems:
+            await img._hw("SE0087W", f"Local 3270: {text}; it is not served")
+        if not served:
+            return
+        host, port = local3270.listen_address(profile["local3270_port"])
+        srv = local3270.LocalServer(img, (host, port), served)
+        err = await srv.start()
+        if err:
+            await img._hw("SE0087W", f"Local 3270: {err}; devices {' '.join(served)} are not served")
+            return
+        self.local3270[img.name] = srv
+        await img._hw("SE0086I", f"Local 3270 devices {' '.join(served)} served on {host}:{port}")
+
+    async def _stop_local3270(self, img):
+        srv = self.local3270.pop(img.name, None)
+        if srv:
+            await srv.stop()
+
     async def deactivate_image(self, img):
         await self.osa.osc.stop(img)
+        await self._stop_local3270(img)
         await img.deactivate()
         img.removable = None
         self.osaport.poke()
@@ -1129,6 +1159,12 @@ class SupportElement:
                 prof[key] = v.zfill(4) if v else ""
         if "os_console" in body:
             prof["os_console"] = os_console.check_setting(body["os_console"])
+        if "local3270" in body:
+            prof["local3270"] = local3270.check_devices(body["local3270"])
+        if "local3270_port" in body:
+            prof["local3270_port"] = local3270.check_listen(body["local3270_port"])
+        if prof["local3270"] and not prof["local3270_port"]:
+            raise ValueError("Give the local 3270 port: the port the SE serves the local 3270 devices on")
         if "time_offset" in body:
             prof["time_offset"] = time_offset(body["time_offset"])
         return prof
@@ -1289,6 +1325,8 @@ class SupportElement:
             await self.osaport.stop()        # the shared OSA ports' bridges
         except Exception:
             pass
+        for srv in self.local3270.values():
+            await srv.stop()
         for img in self.images.values():
             if img.running:
                 try:

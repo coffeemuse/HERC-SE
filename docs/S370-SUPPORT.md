@@ -19,10 +19,11 @@ The tests ran in a throwaway container setup against HERC-SE 1.2.0, with no chan
 | --- | --- | --- |
 | Gap 1 | `LPARNUM BASIC` for S/370 images | Done. MVS/CE v2.1.2 IPLed under Hercules 4.10 from the generated configuration: TSO started (IKT005I); the old `LPARNUM 02` header still gives wait 064 reason 005. ESA/390 and z/Arch keep their partition number. Not yet re-run through an SE. |
 | Gap 2 | Operating system console setting: SCLP or integrated 3215-C/1052-C | Done. Through an SE running MVS/CE v2.1.2: an Operator's command was answered, an anchored Automatic Operator reply rule fired, nothing reached SCLP; an ESA/390 image still uses SCLP. |
-| Gap 3 | Local 3270 devices served by a TN3270 listener | Not started |
+| Gap 3 | Local 3270 devices served by a TN3270 listener | Done (design below). Through an SE running MVS/CE v2.1.2 with s3270 on 010 as LU 0010: TN3270E session with the keyboard unlocked, IEA101A answered on the 3270, `K S,DEL=RD` typed there answered there (IEE163I); `D T` typed there is read by MVS, but its IEE136I did not come within 30 s: with the 3270 as master console, VTAM's IEA000I messages for the 32 unconnected 3270s at 0400-041F fill it, and MVS then writes no more messages anywhere (009 and the hardcopy log, which Hercules writes without the SE, stop at the same time), so that is MVS console behaviour, not the relay; a second client for 0010 and a client with no LU name refused; 0009 (3215-C) and 0400 (OSA-ICC channel) left out with SE0087W; plain TN3270 reconnect; Deactivate ends the session and closes the port. An ESA/390 image without the fields logs nothing new. |
 | Gap 4 | TN3270E FUNCTIONS before the logo | Not started; separate pull request (affects every OSA-ICC session, not only S/370) |
 | Item 5 | Media Library DASD extensions | Done. The extensions now follow `DASD_TYPES`, so the FBA types (`.3370`, `.9336` ...) are covered too. MVS/CE's `sortw1.2314` is listed as DASD by an SE. |
 | Item 6 | Hercules configuration errors in Hardware Messages | Done. Cause: the `devlist 0000` query the SE runs right after starting Hercules read its whole start-up output, errors included, and kept it out of the log. Its errors (severity E and S) are now hardware messages; information and routine warnings stay out. Through an SE: a bad statement gave HHC01441E, a missing volume HHC00401E and HHC01463E. |
+| Found in testing | The SE stopped reading Hercules' output after a line longer than 64 KiB, and Deactivate could then hang | Done, separate commit (`hmcse/hercules.py`); not S/370 specific, so it can go in its own pull request. See below. |
 | Item 7 | S/370 partition mode; z-only tasks for S/370 images | Done. An S/370 mode (CPs only) linked to the S/370 architecture mode both ways. Change Removable Media and Integrated 3270 Console are greyed for S/370 images, as tasks that do not apply are; Load from Removable Media stays (its `.ins` load works in S/370 mode, tested) without the SCLP "assign" choice. Integrated ASCII Console stays: its 3215 stand-in may serve an S/370 guest (not tested). Checked through an SE and in a headless browser. |
 
 ## Test setup
@@ -127,6 +128,20 @@ In the test, MVS carried on using the 3215-C at 009 as its console, so the syste
 
 **Suggested fix.** Add a *local 3270 devices* list to the image profile's I/O page, by device number, like the existing *OSA-ICC 3215 channels* field. The SE would serve those devices from a TN3270 listener on any channel, with LU names and client IP filters as OSA-ICC sessions have. For 370 images this stands in for a local 3274 control unit, the authentic attachment for that era, rather than OSA-ICC, which 370s never had.
 
+### Gap 3 design
+
+Chosen: the SE serves local 3270s itself (rather than the HMC's Integrated 3270 Console opening the master console, which would reach one device per image and only from an HMC). Letting OSA-ICC take the 3270s of a mixed channel was ruled out: it changes what an OSC channel is for every architecture mode. So was opening Hercules' console port to the network, which bypasses the SE's access control.
+
+- **Profile, I/O page.** *Local 3270 devices*: device numbers or ranges (`0010`, `00C0-00C3`). *Local 3270 port*: the port the SE listens on while the image is active (`3271`, or `address:port`; all addresses when no address is given). Both empty by default, which leaves an image as before; any architecture mode may use them.
+- **Which devices.** At activation each device named must be a 3270 or 3287 of the image (in IOCP Mode, of the IOCDS) on a channel path that is not an OSA-ICC (OSC) channel, whose devices the OSA-ICC session table owns. Others are left out with a hardware message.
+- **Choosing a device.** The LU name is the device number (`0010`, `010` and `10` all name 0010): TN3270E clients give it with CONNECT, TN3270 clients as `IBM-3278-2@0010`, as for plain Hercules. Without one, a client gets the first free device of the list that suits it (a 3287 for a printer terminal type, otherwise a 3270). A device in use, unknown, or on a channel path configured off is refused (TN3270E DEVICE-TYPE REJECT).
+- **The session.** The SE connects the client to its device on Hercules' console port, with the client's terminal type, and ends that connection when the client leaves: as plain Hercules does, so the operating system sees the terminal come and go. Hercules' own screen naming the device is passed through, as with plain Hercules; a local 3274 had no OSA-ICC logo.
+- **TN3270E.** The SE answers the client's FUNCTIONS REQUEST before relaying anything from the host, so x3270-family clients do not lose the first screen (the problem of gap 4). This is done in the new code; the OSA-ICC code is left for gap 4's pull request.
+- **Messages.** SE0086I when the SE starts serving the devices, and when a client connects, leaves or is refused; SE0087W when it cannot listen, or leaves a device out.
+- **Code.** A new module, `hmcse/local3270.py`, using the OSA-ICC module's TN3270 server side (`ClientLink`) and Hercules connection (`HerculesLeg`); started and stopped with the image in `hmcse/se_server.py`; the two fields in `web/app.js`.
+
+Left for later: client IP filters, keeping the device connected when the client leaves (as Defer Host Disconnect does for OSA-ICC), LU names other than the device number, a view of who is connected, and the HMC Integrated 3270 Console for S/370 images.
+
 ## Gap 4: OSA-ICC sends its logo before TN3270E negotiation ends
 
 The emulated OSA-ICC writes its logo screen before the TN3270E FUNCTIONS negotiation is complete. s3270 4.x discards it with *EOR received when not in 3270 mode, ignored*. The logo carried the only keyboard-restore, so the keyboard stays locked: s3270's `Connect()` never returned, and an x3270 or c3270 user would see a blank, locked screen. This is not specific to S/370; it affects every OSA-ICC session from an x3270-family client.
@@ -147,6 +162,14 @@ tn3270 Now operating in connected-tn3270e mode.
 **Workaround.** Connect in plain TN3270 mode, for example `N:localhost:3270` in x3270, c3270 or s3270. The logo then arrives correctly. Press Clear before Enter: Enter on the unformatted logo screen sends the logo text to VTAM, which TSO rejected as logon input (IKJ56712I INVALID KEYWORD).
 
 **Suggested fix.** In the OSA-ICC session start-up in `hmcse/osc.py`, send `FUNCTIONS IS` in reply to the client's `FUNCTIONS REQUEST` before writing the logo. Or hold the logo until negotiation is done, including a client that never sends FUNCTIONS. The same order should be checked in `osc3215.py` and the HMC's TN3270 client paths.
+
+## Found in testing: Hercules output lines longer than 64 KiB
+
+While testing gap 3, Deactivate sometimes hung for good with the image's 3270 connected. The cause was neither the new code nor S/370. The SE reads Hercules' log (stdout) and status (stderr) with `StreamReader.readline()`, which raises `ValueError` for a line longer than 64 KiB. The reader then stopped, silently. Once Hercules had written enough more, the pipe was no longer read, so Hercules' exit was never seen. Python releases from December 2022 (gh-100133, 3.11 onward) until July 2026 (gh-119710) make asyncio's `Process.wait()` also wait for the pipes to close, and the Python 3.14.4 used here is one of them, so Deactivate waited for ever.
+
+The Hercules used for these tests is built from SDL Hyperion `develop` as of April 2026. Builds from 25 January to 20 April 2026 (commit `ab094dc4` to `126ece58`) stringize the external GUI messages on Linux (`EXTGUIMSG`), so the status stream is C source text with no line ends. The status reader died about 90 seconds after activation every time, and the SE showed no processor status. `master` was never affected.
+
+The fix (commit "Keep reading Hercules' output past a line longer than 64 KiB") skips such lines, and both readers go on to the end of the stream. With the same Hercules build, both readers now reach end of file at Deactivate, which takes 2.4 s. The README warns against those builds.
 
 ## Minor items
 
@@ -176,5 +199,6 @@ The changes, in priority order. Each is small and local to the files named.
 - Tape mounts (3420 at 100-103 and 310-313).
 - Shadow-file checkpoint and back-out on 3350 volumes.
 - CTC connections and Shared I/O between two MVS images, for example JES2 NJE or VTAM over CTC.
-- IOCP Mode with an S/370 image, including the gap 3 workaround.
+- IOCP Mode with an S/370 image, including the gap 3 workaround, and local 3270 devices in IOCP Mode.
+- Local 3287 printers (TN3270E printer sessions) and an HMC 3270 emulator session on the local 3270 port (unit tested only).
 - Logon through the HMC's Single Object Operations.
