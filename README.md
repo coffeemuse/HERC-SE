@@ -326,7 +326,10 @@ Every task list also has Hardware Messages and Operating System Messages.
   *Priority*. *Operating system console* on the profile's I/O page chooses:
   Automatic (as above, and SCLP for ESA/390 and z/Arch), SCLP, or a particular
   3215-C or 1052-C, in any architecture mode. If that console cannot be used at
-  activation, commands go to SCLP and SE0085W says why.
+  activation, commands go to SCLP and SE0085W says why. Hercules' prompts for
+  input on that console (HHC00010A) and its echoes of input (HHC00013I) are
+  console traffic, so they are kept out of Hardware Messages
+  (`SHOW_OS_CONSOLE_PROMPTS` in `hmcse/hercules.py` shows them again).
 * **Automatic Operator** (*Automatic Operator...* in Operating System Messages; a
   Hercules extension, not a task of the guides) keeps rules that answer the
   image's messages, operating system console output included, with Hercules'

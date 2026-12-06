@@ -87,6 +87,14 @@ def build_config(profile: dict) -> str:
 _IFACE_OPENED = re.compile(r"HHC00901I \d:([0-9A-Fa-f]{4}) \S+: Interface (\S+), type \S+ opened")
 # Input to an integrated console; Hercules logs the input itself on the next line.
 _CONSOLE_INPUT = re.compile(r"HHC00013I '.*' input entered for console \d+:([0-9A-Fa-f]{4}):")
+# An integrated console waits for input.
+_CONSOLE_PROMPT = re.compile(r"HHC00010A Enter '.*' input for console \d+:([0-9A-Fa-f]{4})")
+
+# Hercules' prompt for input (HHC00010A) and echo of input (HHC00013I) on the
+# integrated console an image's operating system commands go to (os_console.py)
+# are console traffic, not hardware events, and Operating System Messages shows
+# the input; so they are kept out of Hardware Messages.  True shows them there.
+SHOW_OS_CONSOLE_PROMPTS = False
 
 def drop_ambient_caps():
     """In a Hercules process before it starts: drop any ambient capability
@@ -322,6 +330,9 @@ class HerculesImage:
         m = _CONSOLE_INPUT.match(line)
         if m and self.os_console:
             self._echo_next = m.group(1).upper() == self.os_console["devnum"]
+        m = m or _CONSOLE_PROMPT.match(line)
+        if m and self.os_console and m.group(1).upper() == self.os_console["devnum"] and not SHOW_OS_CONSOLE_PROMPTS:
+            return
         m = _IFACE_OPENED.match(line)
         if m:                                   # an OSA (LCS, QETH) or CTCI device's host interface
             self.ifaces[m.group(1).upper().zfill(4)] = m.group(2)

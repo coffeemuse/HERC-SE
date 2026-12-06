@@ -6,7 +6,9 @@ Run from the repository root:  python3 -m unittest discover -s tests
 
 import tempfile
 import unittest
+from unittest import mock
 
+from hmcse import hercules
 from hmcse.hercules import HerculesImage
 
 
@@ -91,6 +93,44 @@ class LogTest(ImageTest):
         await self.img._log_line("D A,L")
         await self.img._log_line("/ IEE102I 19.46.52 26.339 ACTIVITY 260")
         self.assertEqual(self.shown(), [("D A,L", False), ("/ IEE102I 19.46.52 26.339 ACTIVITY 260", False)])
+
+
+class HardwareMessagesTest(ImageTest):
+    PROMPT = "HHC00010A Enter '/' input for console 0:0009"
+    INPUT = "HHC00013I '/' input entered for console 0:0009: \"D A,L\""
+
+    def hw(self):
+        return [m["id"] for m in self.img.hw_messages]
+
+    async def test_prompt_and_input_of_the_os_console_are_kept_out(self):
+        self.integrated()
+        await self.img._log_line(self.PROMPT)
+        await self.img._log_line(self.INPUT)
+        self.assertEqual(self.hw(), [])
+
+    async def test_input_is_still_shown_in_os_messages_when_kept_out(self):
+        self.integrated()
+        await self.img._log_line(self.INPUT)
+        await self.img._log_line("D A,L")
+        self.assertEqual(self.shown(), [("> D A,L", True)])
+
+    async def test_another_consoles_prompt_and_input_still_shown(self):
+        self.integrated()
+        await self.img._log_line("HHC00010A Enter '@' input for console 0:001F")
+        await self.img._log_line("HHC00013I '@' input entered for console 0:001F: \"X\"")
+        self.assertEqual(self.hw(), ["HHC00010A", "HHC00013I"])
+
+    async def test_sclp_image_still_shows_them(self):
+        await self.img._log_line(self.PROMPT)
+        await self.img._log_line(self.INPUT)
+        self.assertEqual(self.hw(), ["HHC00010A", "HHC00013I"])
+
+    async def test_switch_shows_them_again(self):
+        self.integrated()
+        with mock.patch.object(hercules, "SHOW_OS_CONSOLE_PROMPTS", True):
+            await self.img._log_line(self.PROMPT)
+            await self.img._log_line(self.INPUT)
+        self.assertEqual(self.hw(), ["HHC00010A", "HHC00013I"])
 
 
 class SummaryTest(ImageTest):
