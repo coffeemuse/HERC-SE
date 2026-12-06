@@ -67,7 +67,12 @@ def osc_mode(devs) -> str:
     return ""
 OPT_TN3270E = 40
 E_ASSOCIATE, E_CONNECT, E_DEVICE_TYPE, E_FUNCTIONS, E_IS, E_REASON, E_REJECT, E_REQUEST, E_SEND = range(9)
-R_DEVICE_IN_USE, R_INV_NAME, R_UNSUPPORTED = 1, 3, 7
+R_DEVICE_IN_USE, R_INV_NAME, R_INV_DEVICE_TYPE, R_UNSUPPORTED = 1, 3, 4, 7
+# A client's terminal type goes on to Hercules with the session's device
+# number after it ("IBM-3278-2-E@0400"), and Hercules takes the device from
+# what follows the first "@" and reads the type as a C string: a type with an
+# "@" and a NUL in it named any other device of the image.
+TTYPE_RE = re.compile(r"IBM-[A-Z0-9-]{1,28}", re.I)
 FUNCTIONS_WAIT = 2.0      # seconds a TN3270E client has to send FUNCTIONS REQUEST before the session starts
 
 MAX_SESSIONS = 120
@@ -1038,6 +1043,9 @@ class ClientLink:
                 self.ttype = body[:k].decode("ascii", "replace")
             else:
                 self.ttype = body.decode("ascii", "replace")
+            if self.ttype and not TTYPE_RE.fullmatch(self.ttype):
+                await self.reject(R_INV_DEVICE_TYPE)
+                raise ConnectionResetError("not a 3270 terminal type")
             return self.ttype, self.lu
         self.write(bytes([IAC, DO, OPT_TTYPE]))
         await self.writer.drain()
@@ -1047,7 +1055,7 @@ class ClientLink:
         ev = await self.expect(lambda e: e[0] == "sb" and e[1][:2] == bytes([OPT_TTYPE, 0]), 10)
         t = ev[1][2:].decode("ascii", "replace")
         self.ttype, _, self.lu = t.partition("@")
-        if not self.ttype.upper().startswith("IBM-"):
+        if not TTYPE_RE.fullmatch(self.ttype):
             raise ConnectionResetError("not a 3270 client")
         self.write(bytes([IAC, DO, OPT_EOR, IAC, WILL, OPT_EOR, IAC, DO, OPT_BINARY, IAC, WILL, OPT_BINARY]))
         await self.writer.drain()
