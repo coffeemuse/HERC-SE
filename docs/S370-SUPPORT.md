@@ -17,7 +17,7 @@ The tests ran in a throwaway container setup against HERC-SE 1.2.0, with no chan
 
 | Item | Change | Status |
 | --- | --- | --- |
-| Gap 1 | `LPARNUM BASIC` for S/370 images | In progress |
+| Gap 1 | `LPARNUM BASIC` for S/370 images | Done. MVS/CE v2.1.2 IPLed under Hercules 4.10 from the generated configuration: TSO started (IKT005I); the old `LPARNUM 02` header still gives wait 064 reason 005. ESA/390 and z/Arch keep their partition number. Not yet re-run through an SE. |
 | Gap 2 | Operating system console setting: SCLP or integrated 3215-C/1052-C | Not started |
 | Gap 3 | Local 3270 devices served by a TN3270 listener | Not started |
 | Gap 4 | TN3270E FUNCTIONS before the logo | Not started; separate pull request (affects every OSA-ICC session, not only S/370) |
@@ -54,7 +54,7 @@ With the workaround for gap 1, these worked with MVS/CE and need no change:
 | OSA-ICC TN3270 server on an all-3270 channel (0400-041F) | MVS/CE logon screen; TSO logon as IBMUSER reached READY |
 | Mount Media on a card reader | `hello.jcl` mounted on 00C with `ascii eof`; JES2 ran it in under a second |
 | Printer output in the Media Library | 1403 at 00E wrote `prt00e.prt`, downloadable from the library |
-| Automatic DASD shadow files | `sf=` added to every compressed volume; MVS ran normally on them (checkpoint and back-out not exercised) |
+| Automatic DASD shadow files | `sf=` added to every compressed volume. No shadow file exists until a checkpoint (`sf+`), so MVS wrote to the volumes themselves; checkpoint and back-out not exercised |
 | Hercules Command with a `/` prefix | `/D A,L` answered with IEE102I |
 
 HERC-SE's operating model still fits a 370 shop: image profiles, roles, object locking, scheduled operations, backups and a browser console reachable from anywhere.

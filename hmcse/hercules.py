@@ -57,7 +57,10 @@ def build_config(profile: dict) -> str:
         f"CPUMODEL  {profile.get('cpumodel', '3906')}",
         f"CPUSERIAL {profile.get('cpuserial', '000001')}",
         f"LPARNAME  {profile.get('lparname', profile.get('name', 'IMAGE1'))[:8]}",
-        f"LPARNUM   {profile.get('lparnum', '01')}",
+        # No S/370 had LPAR mode (MVS 3.8j stops in wait 064 under it), so an
+        # S/370 image runs in basic mode.  The SE still uses the profile's
+        # partition number for itself (MIF image ID, PCHID views).
+        "LPARNUM   " + ("BASIC" if profile.get("archmode") == "S/370" else str(profile.get("lparnum", "01"))),
         "PANOPT    RATE=500",
         # Console port for the HMC's integrated consoles; only the SE on this
         # machine connects to it.
