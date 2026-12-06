@@ -364,7 +364,9 @@ Every task list also has Hardware Messages and Operating System Messages.
   On an image that uses an integrated console, replies and priority messages
   are entered on that console, and the SE adds the console's prefix to the
   expression's anchors (`^`) for Hercules, so a rule matches the messages as the
-  window shows them. *Test*, like Hercules, ignores a message's leading blanks.
+  window shows them. An anchor on a Hercules message (`^HHC...`), which has no
+  prefix, is left as it is, and so is one the prefix already follows
+  (`^/ *IEA101A`). *Test*, like Hercules, ignores a message's leading blanks.
 
   ![Automatic Operator](screenshots/75-automatic-operator.png)
 

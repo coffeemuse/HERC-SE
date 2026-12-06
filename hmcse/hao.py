@@ -73,8 +73,12 @@ def to_posix(target: str, prefix: str = "") -> str:
     prefix: the command prefix of the image's integrated console.  Hercules
     logs that console's output with the prefix in front ("/ IEE102I ..."),
     and Operating System Messages shows it without, so an anchor (^) also
-    takes the prefix and the blanks after it."""
-    anchor = "^" + _ere_literal(prefix) + " *" if prefix else "^"
+    takes the prefix and the blanks after it.  Two anchors stay as they are:
+    one on a Hercules message ("^HHC..."), which has no prefix, and one the
+    prefix already follows ("^/ *IEA101A", as a rule had to be written
+    before the SE added it)."""
+    literal = _ere_literal(prefix)
+    anchor = "^" + literal + " *" if prefix else "^"
     out, i, bracket = [], 0, False
     while i < len(target):
         c = target[i]
@@ -91,7 +95,8 @@ def to_posix(target: str, prefix: str = "") -> str:
         elif c == "]" and bracket and out and out[-1] not in ("[", "[^"):
             bracket = False
         elif c == "^" and not bracket:
-            out.append(anchor)
+            own = prefix and target.startswith(("HHC", prefix, literal), i + 1)
+            out.append("^" if own else anchor)
             i += 1
             continue
         out.append(c)

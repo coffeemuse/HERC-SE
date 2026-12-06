@@ -41,6 +41,17 @@ class TargetTest(unittest.TestCase):
     def test_every_anchor_in_an_alternation(self):
         self.assertEqual(to_posix("^IEA101A|^IEE102I", "/"), "^/ *IEA101A|^/ *IEE102I")
 
+    def test_anchor_on_a_hercules_message_takes_no_prefix(self):
+        # Hercules' own messages are logged without the console's prefix
+        self.assertEqual(to_posix("^HHC00010A Enter", "/"), "^HHC00010A Enter")
+        self.assertEqual(to_posix("^HHC01603I|^IEA101A", "/"), "^HHC01603I|^/ *IEA101A")
+
+    def test_anchor_the_prefix_already_follows_is_unchanged(self):
+        # a rule written with the prefix, as it had to be before the SE added it
+        self.assertEqual(to_posix("^/ *IEA101A", "/"), "^/ *IEA101A")
+        self.assertEqual(to_posix("^/IEA101A", "/"), "^/IEA101A")
+        self.assertEqual(to_posix(r"^\. *IEA101A", "."), r"^\. *IEA101A")
+
     def test_unanchored_target_is_unchanged(self):
         self.assertEqual(to_posix("$HASP426 SPECIFY OPTIONS", "/"), "$HASP426 SPECIFY OPTIONS")
 
