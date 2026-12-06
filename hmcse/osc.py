@@ -68,6 +68,7 @@ def osc_mode(devs) -> str:
 OPT_TN3270E = 40
 E_ASSOCIATE, E_CONNECT, E_DEVICE_TYPE, E_FUNCTIONS, E_IS, E_REASON, E_REJECT, E_REQUEST, E_SEND = range(9)
 R_DEVICE_IN_USE, R_INV_NAME, R_UNSUPPORTED = 1, 3, 7
+FUNCTIONS_WAIT = 2.0      # seconds a TN3270E client has to send FUNCTIONS REQUEST before the session starts
 
 MAX_SESSIONS = 120
 CONSOLE_TYPES = {1: "TN3270", 2: "Operator Console", 3: "Printer"}
@@ -1053,8 +1054,21 @@ class ClientLink:
         return self.ttype, self.lu
 
     async def accept(self, device_name: str):
+        """DEVICE-TYPE IS, then the FUNCTIONS exchange.  RFC 2355 starts the
+        session only once FUNCTIONS is settled, and x3270-family clients drop
+        a record that comes before ("EOR received when not in 3270 mode"):
+        the logo, with its keyboard restore, was lost and the keyboard stayed
+        locked.  A client that sends no FUNCTIONS REQUEST gets the session
+        after FUNCTIONS_WAIT seconds."""
         if self.tn3270e:
             self.write(self.sb(OPT_TN3270E, E_DEVICE_TYPE, E_IS, self.ttype.encode(), E_CONNECT, device_name.encode()))
+            await self.writer.drain()
+            try:
+                await self.expect(lambda e: e[0] == "sb" and e[1][:3] == bytes([OPT_TN3270E, E_FUNCTIONS, E_REQUEST]),
+                                  FUNCTIONS_WAIT)
+            except asyncio.TimeoutError:
+                return
+            self.write(self.sb(OPT_TN3270E, E_FUNCTIONS, E_IS))   # no functions
             await self.writer.drain()
 
     async def reject(self, reason):
