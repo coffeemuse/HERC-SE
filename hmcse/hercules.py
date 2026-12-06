@@ -290,6 +290,17 @@ class HerculesImage:
             finally:
                 self._capture = None
 
+    async def report_startup(self, lines: list):
+        """Hercules' start-up output, as the query the SE runs right after
+        activation reads it (and so keeps it out of Hardware Messages): its
+        errors, a refused statement or a device that failed (HHC01441E,
+        HHC01463E), are hardware messages all the same.  Its information and
+        routine warnings (no crash dumps, not elevated) stay out."""
+        for line in lines:
+            m = _MSGID.match(line)
+            if m and m.group(1)[-1] in "ES":
+                await self._hw(m.group(1), m.group(2))
+
     async def os_command(self, text: str, priority: bool = False):
         """Send text to the operating system: through its integrated console
         when it uses one (os_console.py), otherwise the SCLP console."""

@@ -22,7 +22,7 @@ The tests ran in a throwaway container setup against HERC-SE 1.2.0, with no chan
 | Gap 3 | Local 3270 devices served by a TN3270 listener | Not started |
 | Gap 4 | TN3270E FUNCTIONS before the logo | Not started; separate pull request (affects every OSA-ICC session, not only S/370) |
 | Item 5 | Media Library DASD extensions | Done. The extensions now follow `DASD_TYPES`, so the FBA types (`.3370`, `.9336` ...) are covered too. MVS/CE's `sortw1.2314` is listed as DASD by an SE. |
-| Item 6 | Hercules configuration errors in Hardware Messages | Not started |
+| Item 6 | Hercules configuration errors in Hardware Messages | Done. Cause: the `devlist 0000` query the SE runs right after starting Hercules read its whole start-up output, errors included, and kept it out of the log. Its errors (severity E and S) are now hardware messages; information and routine warnings stay out. Through an SE: a bad statement gave HHC01441E, a missing volume HHC00401E and HHC01463E. |
 | Item 7 | S/370 partition mode; z-only tasks hidden for S/370 images | Not started |
 
 ## Test setup
