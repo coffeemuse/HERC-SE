@@ -18,6 +18,7 @@ their own version under Console Actions → What's New.
 
 ### CPCs and images
 - Reset profiles, Power-on Reset, and Activate / Deactivate of a whole CPC.
+- Hercules' configuration errors at activation (a refused statement, HHC01441E; a device that failed, HHC01463E) are shown in Hardware Messages. The query the SE runs after starting Hercules read its whole start-up output and kept it out of the log, errors included; the information, the routine warnings and the routine error of a Hercules that may not raise its thread priority (HHC00109E) still stay out.
 - Processor types in the image profile: CPs, zAAPs, zIIPs, IFLs and ICFs, by partition mode.
 - Automatic Activation and Customize Scheduled Operations.
 - Export/Import Profile Data, and Backup / Restore Critical Data.

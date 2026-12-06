@@ -25,6 +25,10 @@ HERCULES_BIN = os.environ.get("HERCULES_BIN", "/opt/hercules/bin/hercules")
 _QPROC_LINE = re.compile(r"^HHC17009I PROC (\w\w)(\w\w) (.) +(\d+)%")
 _QPROC_HDR = re.compile(r"^HHC17007I NumCPU = (\d+).*MaxCPU = (\d+)")
 _MSGID = re.compile(r"^(HHC\d{5}[A-Z])\s?(.*)$")
+# Start-up errors that are routine: Hercules without the privilege (root or
+# CAP_SYS_NICE) cannot raise its main thread's priority (HHC00109E), and runs
+# every thread at the lowest priority instead.
+_ROUTINE_STARTUP_ERRORS = {"HHC00109E"}
 _ENGINE_SET = re.compile(r"^HHC00827I Processor \w\w([0-9A-F]{2}): engine [0-9A-F]+ type \d+ set: (\w\w)")
 _BREAK = re.compile(r"^HHC02324I (\w+): PSW=(\w+) (\w+) INST=(\w+)\s+(.*?)\s*$")
 _DISABLED_WAIT = re.compile(r"HHC00809I Processor (\w+): disabled wait state (\S+ \S+)")
@@ -273,6 +277,18 @@ class HerculesImage:
                 return [l for l in self._capture if not l.startswith("HHC01603I")]
             finally:
                 self._capture = None
+
+    async def report_startup(self, lines: list):
+        """Hercules' start-up output, as the query the SE runs right after
+        activation reads it (and so keeps it out of Hardware Messages): its
+        errors, a refused statement or a device that failed (HHC01441E,
+        HHC01463E), are hardware messages all the same.  Its information,
+        routine warnings (no crash dumps, not elevated) and routine errors (a
+        thread priority it may not set) stay out."""
+        for line in lines:
+            m = _MSGID.match(line)
+            if m and m.group(1)[-1] in "ES" and m.group(1) not in _ROUTINE_STARTUP_ERRORS:
+                await self._hw(m.group(1), m.group(2))
 
     async def os_command(self, text: str, priority: bool = False):
         """Send text to the operating system through the SCLP console."""

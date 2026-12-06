@@ -666,7 +666,8 @@ class SupportElement:
             prof["devices"] = self.shadow.add_sf(img.name, lines)     # DASD shadow files (Hercules extension)
             img.mounted = dict(empty)
             await img.activate(prof)
-            await img.query("devlist 0000", limit=1.5)    # the configuration is read before the lock goes
+            startup = await img.query("devlist 0000", limit=1.5)    # the configuration is read before the lock goes
+        await img.report_startup(startup)                # its errors (a refused statement, a failed device)
         for text in problems:
             await img._hw("SE0064W", f"I/O configuration: {text}")
         for text in busy:
