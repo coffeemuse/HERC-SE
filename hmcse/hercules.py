@@ -92,19 +92,29 @@ def drop_ambient_caps():
     except (OSError, AttributeError):
         pass
 
-async def _lines(stream):
+async def _lines(stream, skipped=None):
     """The lines of one of Hercules' output streams, to its end.  A line
-    longer than the stream's limit (64 KiB) is skipped: readline() raises
-    ValueError for it (and drops it), and a reader that stopped there would
-    leave the pipe unread, so that Hercules' exit would never be seen and
-    Process.wait() would not return."""
+    longer than the stream's limit (64 KiB) is skipped whole, however late
+    its line end comes, and skipped() is awaited for it: a reader that
+    stopped there would leave the pipe unread, so that Hercules' exit would
+    never be seen and Process.wait() would not return."""
+    skipping = False
     while True:
         try:
-            raw = await stream.readline()
-        except ValueError:
-            continue
-        if not raw:
+            raw = await stream.readuntil(b"\n")
+        except asyncio.IncompleteReadError as e:        # the end of the stream
+            if e.partial and not skipping:
+                yield e.partial
             return
+        except asyncio.LimitOverrunError as e:
+            await stream.readexactly(e.consumed)        # what has come of the line so far
+            if skipped and not skipping:
+                await skipped()
+            skipping = True
+            continue
+        if skipping:                                    # the rest of that line, with its line end
+            skipping = False
+            continue
         yield raw
 
 
@@ -141,6 +151,7 @@ class HerculesImage:
         self._tasks = []
         self._last_status_emit = 0.0
         self._os_partial = ""
+        self._long_lines = set()     # the output streams an over-long line was reported for (SE0088W)
         self.activated_at = None
         self.cnslport = None
         self.console_sessions = {}   # kind -> user holding the console
@@ -219,6 +230,7 @@ class HerculesImage:
         self.checkstop = False
         self.addr_match = None
         self.ifaces = {}
+        self._long_lines = set()
         await self._hw("SE0001I", f"Activation of image {self.name} started")
         self.proc = await asyncio.create_subprocess_exec(
             HERCULES_BIN, "-f", cfg_path, "EXTERNALGUI",
@@ -297,8 +309,16 @@ class HerculesImage:
 
     # --------------------------------------------------------- stream readers
 
+    async def _long_line(self, stream: str):
+        """A line longer than 64 KiB was skipped (_lines): say so, once for
+        each stream in an activation.  Hercules builds that write the status
+        without line ends do it without end."""
+        if stream not in self._long_lines:
+            self._long_lines.add(stream)
+            await self._hw("SE0088W", f"Hercules wrote a line longer than 64 KiB to its {stream}; the SE skips such lines")
+
     async def _read_log(self):
-        async for raw in _lines(self.proc.stdout):
+        async for raw in _lines(self.proc.stdout, lambda: self._long_line("log")):
             line = raw.decode("latin-1").rstrip("\r\n")
             if line.startswith("HHC"):
                 await self._handle_hhc(line)
@@ -408,7 +428,7 @@ class HerculesImage:
         await self.send("qproc")
 
     async def _read_status(self):
-        async for raw in _lines(self.proc.stderr):
+        async for raw in _lines(self.proc.stderr, lambda: self._long_line("status output")):
             line = raw.decode("latin-1").strip()
             if line.startswith("STATUS="):
                 parts = line[7:].split()

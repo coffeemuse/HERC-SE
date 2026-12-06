@@ -23,7 +23,7 @@ their own version under Console Actions → What's New.
 - Export/Import Profile Data, and Backup / Restore Critical Data.
 - Logical partition time offset (Clock type assignment and Time Offset page).
 - Licensed mode (image profile, Hercules extension): PGMPRDOS LICENSED per partition, to run z/OS, z/VM, z/VSE or z/TPF.
-- Fixed: a line of Hercules output longer than 64 KiB stopped the SE reading that output (silently), and once Hercules had written enough more, Deactivate could wait for ever for Hercules to end. Such lines are now skipped. SDL Hyperion `develop` builds from January to April 2026 write the SE's status stream with no line ends and set this off within minutes.
+- Fixed: a line of Hercules output longer than 64 KiB stopped the SE reading that output (silently), and once Hercules had written enough more, Deactivate could wait for ever for Hercules to end. Such lines are now skipped, and Hardware Messages says so (SE0088W). SDL Hyperion `develop` builds from January to April 2026 write the SE's status stream with no line ends and set this off within minutes.
 - Load: store status and a time-out value; Load from Removable Media or Server.
 - Change Removable Media: swap the software in an active image's virtual DVD drive (sclproot), for example to the z/VM RSU media when the installation asks for it, without loading again.
 - Logical Processor Add, and Stop on CP Address Match in the CP Toolbox.

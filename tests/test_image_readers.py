@@ -1,5 +1,6 @@
 """The readers of Hercules' log (stdout) and status (stderr) go on past a line
-longer than the stream's limit (64 KiB).
+longer than the stream's limit (64 KiB): the line is skipped whole, and
+Hardware Messages says so once (SE0088W).
 
 StreamReader.readline() raises ValueError for such a line.  A reader that
 stopped there left the pipe unread: the image's status stopped changing, and
@@ -52,6 +53,50 @@ class ReaderTest(unittest.IsolatedAsyncioTestCase):
             self.img.proc.stderr.feed_eof()
         await asyncio.gather(hercules(), asyncio.wait_for(self.img._read_status(), 5))
         self.assertEqual(self.img.sios, 7)
+
+    async def test_the_rest_of_an_overlong_line_is_not_read_as_a_line(self):
+        async def hercules():
+            self.img.proc.stderr.feed_data(LONG)
+            await asyncio.sleep(0.05)
+            self.img.proc.stderr.feed_data(LONG)                    # still the same line
+            await asyncio.sleep(0.05)
+            self.img.proc.stderr.feed_data(b"MIPS=99.00\nSIOS=7\n")
+            self.img.proc.stderr.feed_eof()
+        await asyncio.gather(hercules(), asyncio.wait_for(self.img._read_status(), 5))
+        self.assertEqual(self.img.mips, 0.0)        # "MIPS=99.00" ended the over-long line
+        self.assertEqual(self.img.sios, 7)
+
+    async def test_the_rest_of_an_overlong_log_line_is_not_an_os_message(self):
+        async def hercules():
+            self.img.proc.stdout.feed_data(LONG)
+            await asyncio.sleep(0.05)
+            self.img.proc.stdout.feed_data(b"its tail\nIEE136I LOCAL: TIME=05.30.00 DATE=26.340\n")
+            self.img.proc.stdout.feed_eof()
+        await asyncio.gather(hercules(), asyncio.wait_for(self.img._read_log(), 5))
+        self.assertEqual([m["text"] for m in self.img.os_messages], ["IEE136I LOCAL: TIME=05.30.00 DATE=26.340"])
+
+    async def test_reader_ends_when_the_stream_ends_inside_an_overlong_line(self):
+        self.img.proc.stderr.feed_data(b"SIOS=7\n" + LONG + LONG)
+        self.img.proc.stderr.feed_eof()
+        await asyncio.wait_for(self.img._read_status(), 5)
+        self.assertEqual(self.img.sios, 7)
+
+    async def test_a_last_line_without_line_end_is_still_read(self):
+        self.img.proc.stderr.feed_data(b"SIOS=7")
+        self.img.proc.stderr.feed_eof()
+        await asyncio.wait_for(self.img._read_status(), 5)
+        self.assertEqual(self.img.sios, 7)
+
+    async def test_overlong_lines_are_reported_once_for_each_stream(self):
+        self.img.proc.stderr.feed_data(LONG + b"\n" + LONG + b"\nSIOS=7\n")
+        self.img.proc.stderr.feed_eof()
+        self.img.proc.stdout.feed_data(LONG + b"\n")
+        self.img.proc.stdout.feed_eof()
+        await asyncio.wait_for(self.img._read_status(), 5)
+        await asyncio.wait_for(self.img._read_log(), 5)
+        texts = [m["text"] for m in self.img.hw_messages if m["id"] == "SE0088W"]
+        self.assertEqual(texts, ["Hercules wrote a line longer than 64 KiB to its status output; the SE skips such lines",
+                                 "Hercules wrote a line longer than 64 KiB to its log; the SE skips such lines"])
 
     async def test_log_reader_goes_on_after_an_overlong_line(self):
         self.img.proc.stdout.feed_data(LONG + b"\nIEE136I LOCAL: TIME=05.30.00 DATE=26.340\n")

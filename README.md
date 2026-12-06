@@ -44,8 +44,9 @@ HMC needs Hercules too if you use its [Shared DASD Server](#shared-dasd-server-h
 Avoid SDL Hyperion `develop` builds from commit `ab094dc4` (25 January 2026)
 until the fix in `126ece58` (20 April 2026): on Linux they write the status the
 SE reads (Hercules' external GUI interface) as unformatted text, so the SE
-shows no processor status (PSW, wait states, load completion, MIPS). `master`,
-which `build-hercules.sh` and the container build, was not affected.
+shows no processor status (PSW, wait states, load completion, MIPS) and reports
+SE0088W. `master`, which `build-hercules.sh` and the container build, was not
+affected.
 
 Shared OSA-Express channels (IOCP Mode) join the partitions' interfaces on a
 host bridge, which needs `ip` (iproute2) and the CAP_NET_ADMIN capability in
