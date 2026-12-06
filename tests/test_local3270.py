@@ -234,6 +234,15 @@ class SessionTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn(functions_is, got)
         self.assertLess(got.index(functions_is), got.index(HOST_SCREEN))
 
+    async def test_the_first_screen_follows_functions_at_once(self):
+        """FUNCTIONS is answered once, by ClientLink.accept(): a second wait
+        for a FUNCTIONS REQUEST would hold every session for FUNCTIONS_WAIT."""
+        c = self.client()
+        await c.tn3270e("IBM-3278-2-E", "0010")
+        t0 = asyncio.get_running_loop().time()
+        await c.until(HOST_SCREEN)
+        self.assertLess(asyncio.get_running_loop().time() - t0, 1.0)
+
     async def test_without_lu_name_the_first_free_display(self):
         a, b = self.client(), self.client()
         await a.tn3270e("IBM-3278-2-E")

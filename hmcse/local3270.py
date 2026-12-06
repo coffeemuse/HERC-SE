@@ -24,11 +24,9 @@ import re
 import time
 
 from .media import expand_devnums
-from .osc import (ClientLink, HerculesLeg, osc_mode, OPT_TN3270E, E_FUNCTIONS, E_IS, E_REQUEST,
-                  R_DEVICE_IN_USE, R_INV_NAME)
+from .osc import ClientLink, HerculesLeg, osc_mode, R_DEVICE_IN_USE, R_INV_NAME
 
 TYPES = ("3270", "3287")
-FUNCTIONS_WAIT = 2.0        # seconds a TN3270E client has to ask for its functions
 
 _DEVSPEC = re.compile(r"^([0-9A-F]{1,4})(?:-([0-9A-F]{1,4}))?$")
 
@@ -176,8 +174,6 @@ class LocalServer:
                 return
             s = self.sessions[devnum] = {"ip": ip, "link": link, "leg": None, "pump": None, "since": time.time()}
             await link.accept(devnum)
-            if link.tn3270e:
-                await self._functions(link)
             leg_type = "IBM-3287-1" if self.devices[devnum]["type"] == "3287" else (ttype or "IBM-3278-2")
             s["leg"] = HerculesLeg(self.img.cnslport, devnum, leg_type)
             try:
@@ -200,19 +196,6 @@ class LocalServer:
                 self._end(s)
                 if connected:
                     await self.img._hw("SE0086I", f"Local 3270 {devnum}: client at {ip} disconnected")
-
-    @staticmethod
-    async def _functions(link):
-        """Answer the client's TN3270E FUNCTIONS REQUEST (with no functions)
-        before any host data, so that the client does not drop the first
-        screen as arriving before the session began (RFC 2355)."""
-        try:
-            await link.expect(lambda e: e[0] == "sb" and e[1][:3] == bytes([OPT_TN3270E, E_FUNCTIONS, E_REQUEST]),
-                              FUNCTIONS_WAIT)
-        except asyncio.TimeoutError:
-            return
-        link.write(link.sb(OPT_TN3270E, E_FUNCTIONS, E_IS))
-        await link.writer.drain()
 
     @staticmethod
     async def _from_host(s):
