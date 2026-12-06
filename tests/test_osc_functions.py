@@ -37,6 +37,7 @@ class FakeHercules:
     screen as soon as the terminal is connected."""
 
     async def start(self):
+        self.ttypes = []          # the terminal types the card connected with
         self.server = await asyncio.start_server(self.terminal, "127.0.0.1", 0)
         return self.server.sockets[0].getsockname()[1]
 
@@ -46,6 +47,7 @@ class FakeHercules:
         await until(reader, bytes([IAC, WILL, TTYPE]), buf)
         writer.write(bytes([IAC, SB, TTYPE, 1, IAC, SE]))
         await until(reader, bytes([IAC, SE]), buf)
+        self.ttypes.append(bytes(buf[buf.index(bytes([IAC, SB, TTYPE, 0])) + 4:buf.index(bytes([IAC, SE]))]))
         writer.write(bytes([IAC, DO, OPT_EOR, IAC, WILL, OPT_EOR, IAC, DO, BINARY, IAC, WILL, BINARY]))
         writer.write(HOST_SCREEN + END_OF_RECORD)
         await writer.drain()
@@ -86,16 +88,19 @@ class Client:
         self.port = port
         self.buf = bytearray()
 
-    async def tn3270e(self, lu, functions_after=None):
+    async def tn3270e(self, lu, functions_after=None, ttype=b"IBM-3278-2-E", rejected=False):
         """Negotiates TN3270E for the LU; sends FUNCTIONS REQUEST after a
-        pause, or never (None)."""
+        pause, or never (None).  rejected: the card's answer is not DEVICE-TYPE IS."""
         self.reader, self.writer = await asyncio.open_connection("127.0.0.1", self.port)
         await until(self.reader, bytes([IAC, DO, TN3270E]), self.buf)
         self.writer.write(bytes([IAC, WILL, TN3270E]))
         await until(self.reader, bytes([IAC, SB, TN3270E, E_SEND, E_DEVICE_TYPE, IAC, SE]), self.buf)
         self.buf.clear()
-        self.writer.write(bytes([IAC, SB, TN3270E, E_DEVICE_TYPE, E_REQUEST]) + b"IBM-3278-2-E"
+        self.writer.write(bytes([IAC, SB, TN3270E, E_DEVICE_TYPE, E_REQUEST]) + ttype
                           + bytes([E_CONNECT]) + lu.encode() + bytes([IAC, SE]))
+        if rejected:
+            await until(self.reader, bytes([IAC, SE]), self.buf)
+            return
         await until(self.reader, bytes([IAC, SB, TN3270E, E_DEVICE_TYPE, E_IS]), self.buf)
         if functions_after is not None:
             await asyncio.sleep(functions_after)
@@ -109,7 +114,8 @@ class Client:
         self.writer.write(bytes([IAC, WILL, TTYPE]))
         await until(self.reader, bytes([IAC, SB, TTYPE, 1, IAC, SE]), self.buf)
         self.buf.clear()
-        self.writer.write(bytes([IAC, SB, TTYPE, 0]) + ttype.encode() + bytes([IAC, SE]))
+        self.writer.write(bytes([IAC, SB, TTYPE, 0]) + (ttype if isinstance(ttype, bytes) else ttype.encode())
+                          + bytes([IAC, SE]))
 
     async def first_record(self):
         """Everything received up to and including the end of the first data record."""
@@ -119,7 +125,9 @@ class Client:
         self.writer.close()
 
 
-class FunctionsBeforeDataTest(unittest.IsolatedAsyncioTestCase):
+class CardTest(unittest.IsolatedAsyncioTestCase):
+    """One card with one session (LU1, device 0400) and a client for it."""
+
     async def start_card(self, logo=True):
         self.herc = FakeHercules()
         self.img = FakeImage(await self.herc.start())
@@ -144,6 +152,8 @@ class FunctionsBeforeDataTest(unittest.IsolatedAsyncioTestCase):
         self.clients = [c]
         return c
 
+
+class FunctionsBeforeDataTest(CardTest):
     async def test_functions_are_answered_before_the_logo(self):
         c = await self.client()
         await c.tn3270e("LU1", functions_after=0.3)
@@ -174,6 +184,52 @@ class FunctionsBeforeDataTest(unittest.IsolatedAsyncioTestCase):
         await c.tn3270("IBM-3278-2@LU1")
         got = await c.first_record()
         self.assertIn("CPC1".encode("cp037"), got)
+
+
+class TerminalTypeTest(CardTest):
+    """The client's terminal type goes on to Hercules in front of the
+    session's device number ("IBM-3278-2-E@0400").  Hercules takes the device
+    from what follows the first "@" and reads the type as a C string, so a
+    type with an "@" and a NUL in it named another device of the image.  The
+    card refuses a type that is not a plain IBM-... name."""
+
+    REJECT_INV_DEVICE_TYPE = bytes([IAC, SB, TN3270E, E_DEVICE_TYPE, 6, 5, 4, IAC, SE])   # REJECT REASON INV-DEVICE-TYPE
+
+    async def refused(self, c):
+        """The card closes the connection, and never connected to Hercules."""
+        with self.assertRaises(ConnectionError):
+            await until(c.reader, END_OF_RECORD, c.buf)
+        self.assertEqual(self.herc.ttypes, [])
+
+    async def test_tn3270e_type_naming_another_device_is_rejected(self):
+        c = await self.client()
+        await c.tn3270e("LU1", ttype=b"IBM-3278-2@0403\x00", rejected=True)
+        self.assertIn(self.REJECT_INV_DEVICE_TYPE, c.buf)
+        await self.refused(c)
+
+    async def test_tn3270e_type_with_a_device_suffix_is_rejected(self):
+        c = await self.client()
+        await c.tn3270e("LU1", ttype=b"IBM-3278-2@0403", rejected=True)
+        await self.refused(c)
+
+    async def test_tn3270_type_cut_short_by_a_nul_is_refused(self):
+        c = await self.client()
+        await c.tn3270(b"IBM-3278-2\x00x@LU1")
+        await self.refused(c)
+
+    async def test_usual_types_reach_hercules_with_the_session_device(self):
+        c = await self.client(logo=False)
+        types = [b"IBM-3278-2-E", b"IBM-3279-5-E", b"IBM-DYNAMIC", b"ibm-3278-4"]
+        for ttype in types:
+            c.buf.clear()
+            await c.tn3270e("LU1", functions_after=0, ttype=ttype)
+            self.assertIn(HOST_SCREEN, await c.first_record())
+            c.close()
+            for _ in range(100):                    # the session is free again
+                if self.card.sessions[1].state == "Available":
+                    break
+                await asyncio.sleep(0.01)
+        self.assertEqual(self.herc.ttypes, [t + b"@0400" for t in types])
 
 
 if __name__ == "__main__":
