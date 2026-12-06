@@ -92,6 +92,22 @@ def drop_ambient_caps():
     except (OSError, AttributeError):
         pass
 
+async def _lines(stream):
+    """The lines of one of Hercules' output streams, to its end.  A line
+    longer than the stream's limit (64 KiB) is skipped: readline() raises
+    ValueError for it (and drops it), and a reader that stopped there would
+    leave the pipe unread, so that Hercules' exit would never be seen and
+    Process.wait() would not return."""
+    while True:
+        try:
+            raw = await stream.readline()
+        except ValueError:
+            continue
+        if not raw:
+            return
+        yield raw
+
+
 class HerculesImage:
     """One image: a Hercules process plus its live state."""
 
@@ -282,11 +298,7 @@ class HerculesImage:
     # --------------------------------------------------------- stream readers
 
     async def _read_log(self):
-        stream = self.proc.stdout
-        while True:
-            raw = await stream.readline()
-            if not raw:
-                break
+        async for raw in _lines(self.proc.stdout):
             line = raw.decode("latin-1").rstrip("\r\n")
             if line.startswith("HHC"):
                 await self._handle_hhc(line)
@@ -396,11 +408,7 @@ class HerculesImage:
         await self.send("qproc")
 
     async def _read_status(self):
-        stream = self.proc.stderr
-        while True:
-            raw = await stream.readline()
-            if not raw:
-                break
+        async for raw in _lines(self.proc.stderr):
             line = raw.decode("latin-1").strip()
             if line.startswith("STATUS="):
                 parts = line[7:].split()
