@@ -41,6 +41,12 @@ create its network interfaces reliably (the wait for `hercifc` no longer fails w
 a signal interrupts it). The
 HMC needs Hercules too if you use its [Shared DASD Server](#shared-dasd-server-hmc-hercules-extension).
 
+Avoid SDL Hyperion `develop` builds from 25 January to 20 April 2026 (commit
+`ab094dc4` up to `126ece58`): on Linux they write the status the SE reads
+(Hercules' external GUI interface) as unformatted text, so the SE shows no
+processor status (PSW, wait states, load completion, MIPS). `master`, which
+`build-hercules.sh` and the container build, was not affected.
+
 Shared OSA-Express channels (IOCP Mode) join the partitions' interfaces on a
 host bridge, which needs `ip` (iproute2) and the CAP_NET_ADMIN capability in
 the SE. The container gives it to the SE as an ambient capability; on a host
